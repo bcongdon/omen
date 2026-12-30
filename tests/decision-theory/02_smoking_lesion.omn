@@ -14,3 +14,7 @@ fn utility() -> Rat {
 check exact causal { best(under(CDT, EU, HabitChoice, utility())) == [Smoke] }
 check exact evidence { best(under(EDT, EU, HabitChoice, utility())) == [Abstain] }
 check exact functional { best(under(FDT, EU, HabitChoice, utility())) == [Smoke] }
+
+report causal = under(CDT, EU, HabitChoice, utility());
+report evidence = under(EDT, EU, HabitChoice, utility());
+report functional = under(FDT, EU, HabitChoice, utility());

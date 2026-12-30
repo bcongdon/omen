@@ -18,3 +18,5 @@ check possible switcher { accepts(high) && !accepts(low) }
 check always dominance { !accepts(low) || accepts(high) }
 check always identical { accepts(low) == accepts(low) }
 // Expected switchers ~50%, zero dominance violations. A frozen Bool fails switcher.
+
+report switchers = accepts(high) && !accepts(low);

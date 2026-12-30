@@ -81,3 +81,12 @@ check exact ride_values {
 // have answers. EDT has none, which is E-SUPPORT.
 check exact perfect_causal { best(under(CDT, EU, Settle, ride(1))) == [Refuse] }
 check exact perfect_functional { best(under(FDT, EU, Settle, ride(1))) == [Pay] }
+
+report open_causal = under(CDT, EU, Take, open_boxes());
+report open_evidence = under(EDT, EU, Take, open_boxes());
+report open_functional = under(FDT, EU, Take, open_boxes());
+report ride_causal = under(CDT, EU, Settle, ride(fidelity));
+report ride_evidence = under(EDT, EU, Settle, ride(fidelity));
+report ride_functional = under(FDT, EU, Settle, ride(fidelity));
+report perfect_causal = under(CDT, EU, Settle, ride(1));
+report perfect_functional = under(FDT, EU, Settle, ride(1));

@@ -68,3 +68,10 @@ check exact evpi {
         3
     )
 }
+
+report baseline = under(CDT, EU, Invest, early());
+report waiting = under(CDT, EU, Invest, delayed());
+report perfect = under(CDT, EU, Invest, informed());
+report prior_value = compare_actions(EU, Invest, blind());
+report signal_value = compare_actions(EU, Invest, surveyed());
+report evpi = compare_actions(EU, Invest, told());

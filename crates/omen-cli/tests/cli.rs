@@ -75,7 +75,9 @@ fn every_program_checks_cleanly() {
             // Programs that publish hidden state or price an oracle say so.
             let expected: &[&str] = match name.rsplit('/').next().unwrap() {
                 "power_contract_composed.omn" | "offshore_commissioning.omn" => &["W-DECLASSIFY"],
-                n if n.starts_with("05_") => &["W-ORACLE", "W-DECLASSIFY", "W-ORACLE"],
+                n if n.starts_with("05_") => {
+                    &["W-ORACLE", "W-DECLASSIFY", "W-ORACLE", "W-ORACLE", "W-ORACLE"]
+                }
                 n if n.starts_with("08_") => &["W-DECLASSIFY", "W-DECLASSIFY"],
                 _ => &[],
             };

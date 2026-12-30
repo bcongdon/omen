@@ -25,3 +25,6 @@ fn score() -> Rat {
 // Cooperate vs defect. CDT 1.5 vs 3. FDT 3 vs 1.
 check exact causal { best(under(CDT, EU, Play, score())) == [Defect] }
 check exact functional { best(under(FDT, EU, Play, score())) == [Cooperate] }
+
+report causal = under(CDT, EU, Play, score());
+report functional = under(FDT, EU, Play, score());
