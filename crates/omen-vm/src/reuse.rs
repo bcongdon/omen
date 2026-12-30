@@ -12,7 +12,7 @@
 //! records it.
 
 use crate::codec::{self, Reader, put_count, put_text, put_u32, put_u64};
-use crate::machine::{Belief, Fit, FitUse, Group, Scales, Spot, Tally};
+use crate::machine::{Belief, Fit, FitUse, Group, Scales};
 use crate::num::Mode;
 use crate::program::{Inputs, Program};
 use crate::value::Val;
@@ -30,7 +30,7 @@ pub const CHUNK: usize = 1024;
 const MEMORY: usize = 64 << 20;
 
 /// Changes with any encoding in this file or in [`codec`].
-const CODEC: u32 = 1;
+const CODEC: u32 = 2;
 
 /// What a stored object is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -64,11 +64,11 @@ pub fn manifest(store: &dyn Store, kind: Kind) -> Vec<u8> {
     out
 }
 
-/// What one call in one world gives and leaves behind.
+/// What one call in one world gives and leaves behind. What its sites produced
+/// is not here: only graphs ask for that, and it can be a hundred draws a row.
 #[derive(Clone)]
 pub struct Row {
     pub result: Val,
-    pub tallies: Arc<[Tally]>,
     pub beliefs: Arc<[Belief]>,
     pub fits: Arc<[Arc<FitUse>]>,
 }
@@ -134,7 +134,7 @@ fn span(worlds: usize, chunk: usize) -> usize {
 
 /// Memory of a row, roughly.
 fn room(row: &Row) -> usize {
-    codec::size(&row.result) + size_of_val(&*row.tallies) + size_of_val(&*row.beliefs) + 128
+    codec::size(&row.result) + size_of_val(&*row.beliefs) + 128
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -482,18 +482,6 @@ fn flatten(row: &Row, fits: &mut Vec<Arc<FitUse>>, module: &Module) -> Option<(V
     if !codec::flatten(&row.result, &mut shape, &mut leaves) {
         return None;
     }
-    put_count(row.tallies.len(), &mut shape);
-    for tally in row.tallies.iter() {
-        let (kind, name) = match tally.spot {
-            Spot::Site(site) => (0, &module.sites[site.index()]),
-            Spot::Latent(id) => (1, &module.latents[id.index()].id),
-        };
-        shape.push(kind);
-        put_text(name, &mut shape);
-        leaves.push(u64::from(tally.count));
-        shape.push(u8::from(tally.sums.is_some()));
-        leaves.extend(tally.sums.iter().flat_map(|(s, q)| [s.to_bits(), q.to_bits()]));
-    }
     put_count(row.beliefs.len(), &mut shape);
     for belief in row.beliefs.iter() {
         let (kind, name) = match belief.group {
@@ -524,23 +512,6 @@ fn unflatten(
 ) -> Option<Row> {
     let finite = |bits: u64| Some(f64::from_bits(bits)).filter(|x| x.is_finite());
     let result = codec::unflatten(shape, leaves)?;
-    let mut tallies = Vec::new();
-    for _ in 0..shape.count()? {
-        let kind = shape.u8()?;
-        let name = shape.text()?;
-        let spot = match kind {
-            0 => Spot::Site(*names.sites.get(name)?),
-            1 => Spot::Latent(*names.latents.get(name)?),
-            _ => return None,
-        };
-        let count = u32::try_from(leaves.next()?).ok()?;
-        // Squares may overflow, so these are not checked.
-        let sums = match shape.flag()? {
-            true => Some((f64::from_bits(leaves.next()?), f64::from_bits(leaves.next()?))),
-            false => None,
-        };
-        tallies.push(Tally { spot, count, sums, weight: 1.0, mixed: false });
-    }
     let mut beliefs = Vec::new();
     for _ in 0..shape.count()? {
         let kind = shape.u8()?;
@@ -560,8 +531,7 @@ fn unflatten(
     if !shape.done() {
         return None;
     }
-    let (tallies, beliefs, fits) = (tallies.into(), beliefs.into(), used.into());
-    Some(Row { result, tallies, beliefs, fits })
+    Some(Row { result, beliefs: beliefs.into(), fits: used.into() })
 }
 
 /// Columns of leaves by shape. A column that never changes is written once, and
@@ -728,13 +698,6 @@ mod tests {
                 0 => Val::By(Arc::new((Val::Date(90), None))),
                 _ => Val::By(Arc::new((Val::Date(90), Some(Val::Date(world))))),
             },
-            tallies: Arc::from([Tally {
-                spot: Spot::Site(site),
-                count: 2,
-                sums: Some((world as f64, 0.5)),
-                weight: 1.0,
-                mixed: false,
-            }]),
             beliefs: Arc::from([Belief {
                 group: Group::Believe(site),
                 address: 1 << 63,
@@ -761,7 +724,7 @@ mod tests {
                 continue;
             };
             assert!(codec::same(&was.result, &now.result));
-            assert_eq!((&was.tallies, &was.beliefs), (&now.tallies, &now.beliefs));
+            assert_eq!(was.beliefs, now.beliefs);
             assert!(now.beliefs[0].value.is_sign_negative() && was.fits[0].alike(&now.fits[0]));
         }
         assert!(decode(&bytes, 71, &names).is_none());

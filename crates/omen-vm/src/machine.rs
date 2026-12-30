@@ -14,7 +14,7 @@ use omen_diag::{Code, Phase};
 use omen_mir::*;
 use omen_types::Rational;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
@@ -148,10 +148,69 @@ pub enum Spot {
     Latent(LatentId),
 }
 
-/// Values one site produced during one run of one world.
+/// One thing that a watched site produced.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seen {
+    pub spot: Spot,
+    /// Tells it from the other things of its site. Reading a draw again gives
+    /// the same one.
+    pub mark: u64,
+    /// `None` for a value that is not a number.
+    pub number: Option<f64>,
+}
+
+/// What each site produced in one run, in the order it first did.
+#[derive(Default)]
+struct Watch {
+    seen: Vec<Seen>,
+    known: HashSet<u64, BuildHasherDefault<Prefix>>,
+}
+
+impl Watch {
+    fn add(&mut self, seen: Seen) {
+        let (kind, index) = match seen.spot {
+            Spot::Site(id) => (0, id.index()),
+            Spot::Latent(id) => (1, id.index()),
+        };
+        if self.known.insert(mix(seen.mark, (index as u64) << 1 | kind)) {
+            self.seen.push(seen);
+        }
+    }
+
+    fn drain(&mut self) -> Vec<Seen> {
+        self.known.clear();
+        std::mem::take(&mut self.seen)
+    }
+}
+
+/// One word from two, by the finalizer of SplitMix64.
+fn mix(a: u64, b: u64) -> u64 {
+    let stir = |x: u64| {
+        let x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let x = (x ^ x >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let x = (x ^ x >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ x >> 31
+    };
+    stir(a ^ stir(b))
+}
+
+/// The first word of a digest.
+fn word(digest: &[u8; 32]) -> u64 {
+    u64::from_le_bytes(digest[..8].try_into().expect("eight bytes"))
+}
+
+/// A word for a value. Equal words mean equal values, as with any digest.
+fn fingerprint(value: &Val) -> u64 {
+    let mut bytes = Vec::new();
+    crate::codec::put(value, &mut bytes);
+    word(blake3::hash(&bytes).as_bytes())
+}
+
+/// Distinct values that one site produced during one run of one world.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tally {
     pub spot: Spot,
+    /// A draw that the run read several times counts once.
     pub count: u32,
     /// Sum and sum of squares, or `None` for values that are not numbers.
     pub sums: Option<(f64, f64)>,
@@ -246,6 +305,8 @@ struct Path {
     persistence: Num,
     values: Vec<f64>,
     words: rng::Words,
+    /// Names the process in every run of the world.
+    mark: u64,
     trace_prefix: Option<Vec<u8>>,
 }
 
@@ -286,11 +347,11 @@ struct Called {
     args: Vec<Val>,
     result: Answer,
     /// What its sites produced, while someone watches.
-    tallies: Vec<Tally>,
+    seen: Vec<Seen>,
     /// The hidden inputs it read, while someone keeps them.
     beliefs: Vec<Belief>,
     fits: Vec<Arc<FitUse>>,
-    /// Whether tallies and beliefs were kept.
+    /// Whether its beliefs were kept.
     full: bool,
 }
 
@@ -390,8 +451,8 @@ struct Lane {
     verdict: Option<Verdict>,
     beliefs: Option<Vec<Belief>>,
     /// Values by site in the current run, while someone watches.
-    watch: Option<Vec<Tally>>,
-    /// The same for the whole world.
+    watch: Option<Watch>,
+    /// Their sums, for the whole world.
     watched: Vec<Tally>,
     /// Fits used in this world, in order.
     fitted: Vec<Arc<FitUse>>,
@@ -460,8 +521,18 @@ impl Lane {
 
     fn settle(&mut self) {
         let weight = self.weight.to_f64();
-        for mut run in self.watch.iter_mut().flat_map(|w| w.drain(..)) {
-            run.weight = weight;
+        let mut runs: Vec<Tally> = Vec::new();
+        for Seen { spot, number, .. } in self.watch.iter_mut().flat_map(Watch::drain) {
+            let sums = number.map(|v| (v, v * v));
+            match runs.iter_mut().find(|t| t.spot == spot) {
+                Some(run) => {
+                    run.count += 1;
+                    run.sums = run.sums.zip(sums).map(|((s, q), (t, r))| (s + t, q + r));
+                }
+                None => runs.push(Tally { spot, count: 1, sums, weight, mixed: false }),
+            }
+        }
+        for run in runs {
             match self.watched.iter_mut().find(|t| t.spot == run.spot) {
                 Some(known) => known.mixed |= Tally { mixed: known.mixed, ..run } != *known,
                 None => self.watched.push(run),
@@ -469,29 +540,25 @@ impl Lane {
         }
     }
 
-    fn tally(&mut self, op: &Op, value: &Val) {
+    /// Notes what a site produced. `source` is the address of a draw, or tells
+    /// apart the inputs of anything else.
+    fn see(&mut self, op: &Op, source: u64, value: &Val) {
         let Some(watch) = &mut self.watch else { return };
         let spot = match op {
             Op::Latent(id) => Spot::Latent(*id),
-            Op::Sample(_)
-            | Op::Believe(_)
-            | Op::Ar1(_)
-            | Op::Measure(..)
-            | Op::Act(..)
-            | Op::Shadow(..)
-            | Op::Update(..) => match op.site() {
+            _ => match op.site() {
                 Some(site) => Spot::Site(site),
                 None => return,
             },
-            _ => return,
         };
         let number = match value {
             Val::Num(value) => Some(value.to_f64()),
             Val::Bool(value) => Some(f64::from(u8::from(*value))),
             _ => None,
         };
-        let sums = number.map(|v| (v, v * v));
-        merge(watch, Tally { spot, count: 1, sums, weight: 1.0, mixed: false });
+        // Sensors of several hidden states share the noise at one address.
+        let own = number.map_or_else(|| fingerprint(value), f64::to_bits);
+        watch.add(Seen { spot, mark: mix(source, own), number });
     }
 }
 
@@ -512,9 +579,8 @@ enum Begun {
 struct Pending {
     args: Vec<Val>,
     link: Option<usize>,
-    watching: bool,
     believing: bool,
-    before: Option<Vec<Tally>>,
+    before: Option<Watch>,
     recording: bool,
     calls: usize,
     scope: u64,
@@ -560,16 +626,6 @@ pub struct Machine<'p> {
     shared: lanes::Shared,
     /// Compiled stretches of code, for groups of worlds.
     kernels: Option<&'p Kernels<'p>>,
-}
-
-fn merge(watch: &mut Vec<Tally>, new: Tally) {
-    match watch.iter_mut().find(|t| t.spot == new.spot) {
-        Some(known) => {
-            known.count += new.count;
-            known.sums = known.sums.zip(new.sums).map(|((s, q), (t, r))| (s + t, q + r));
-        }
-        None => watch.push(new),
-    }
 }
 
 /// One address was read two ways in one scenario cell.
@@ -687,9 +743,9 @@ impl<'p> Machine<'p> {
         self.lane.beliefs.as_deref().unwrap_or_default()
     }
 
-    /// Starts counting the values that each site produces in a run.
+    /// Starts keeping the values that each site produces in a run.
     pub fn keep_watch(&mut self) {
-        self.lane.watch = Some(Vec::new());
+        self.lane.watch = Some(Watch::default());
     }
 
     /// What each site produced in this world, over all runs so far.
@@ -885,7 +941,7 @@ impl<'p> Machine<'p> {
             self.lane.fitted.extend_from_slice(&known.fits);
             let result = known.result.clone();
             if let Some(watch) = &mut self.lane.watch {
-                known.tallies.iter().for_each(|t| merge(watch, *t));
+                known.seen.iter().for_each(|s| watch.add(*s));
             }
             if let Some(beliefs) = &mut self.lane.beliefs {
                 beliefs.extend_from_slice(&known.beliefs);
@@ -899,13 +955,12 @@ impl<'p> Machine<'p> {
         let plain = self.lane.calls.iter().all(|c| c.cell == cell || c.fits.is_empty());
         let link = if plain && self.reuse.is_some() { self.link(code, base) } else { None };
         if let Some(link) = link
+            // A row does not say what its sites produced.
+            && self.lane.watch.is_none()
             && let Some(row) = self.answer(link)
         {
             for fit in row.fits.iter() {
                 self.announce(link, fit)?;
-            }
-            if let Some(watch) = &mut self.lane.watch {
-                row.tallies.iter().for_each(|t| merge(watch, *t));
             }
             if let Some(beliefs) = &mut self.lane.beliefs {
                 beliefs.extend_from_slice(&row.beliefs);
@@ -918,7 +973,7 @@ impl<'p> Machine<'p> {
                     code,
                     args,
                     result: Answer::One(row.result.clone()),
-                    tallies: row.tallies.to_vec(),
+                    seen: Vec::new(),
                     beliefs: row.beliefs.to_vec(),
                     fits: row.fits.to_vec(),
                     full: true,
@@ -927,17 +982,15 @@ impl<'p> Machine<'p> {
             return Ok(Begun::Known(Answer::One(row.result), place));
         }
         let args = self.stack[base..].to_vec();
-        // A row keeps everything, whether or not anyone looks now.
-        let (watching, believing) = (self.lane.watch.is_some(), self.lane.beliefs.is_some());
+        // A row keeps its beliefs, whether or not anyone looks now.
+        let believing = self.lane.beliefs.is_some();
         if link.is_some() {
-            self.lane.watch.get_or_insert_default();
             self.lane.beliefs.get_or_insert_default();
             self.lane.inside = true;
         }
         let pending = Pending {
             args,
             link,
-            watching,
             believing,
             before: self.lane.watch.as_mut().map(std::mem::take),
             recording,
@@ -958,10 +1011,10 @@ impl<'p> Machine<'p> {
         let beliefs = self.beliefs()[pending.beliefs..].to_vec();
         // This result stands for every call made on the way to it.
         self.lane.calls.truncate(pending.calls);
-        let mut tallies = Vec::new();
+        let mut seen = Vec::new();
         if let (Some(watch), Some(before)) = (&mut self.lane.watch, pending.before) {
-            tallies = std::mem::replace(watch, before);
-            tallies.iter().for_each(|t| merge(watch, *t));
+            seen = std::mem::replace(watch, before).seen;
+            seen.iter().for_each(|s| watch.add(*s));
         }
         let mut fits: Vec<Arc<FitUse>> = Vec::new();
         for fit in &self.lane.fitted[pending.fitted..] {
@@ -971,15 +1024,11 @@ impl<'p> Machine<'p> {
         }
         if let Some(link) = link {
             self.lane.inside = false;
-            if !pending.watching {
-                self.lane.watch = None;
-            }
             if !pending.believing {
                 self.lane.beliefs = None;
             }
             let row = || Row {
                 result: result.value(),
-                tallies: tallies.as_slice().into(),
                 beliefs: beliefs.as_slice().into(),
                 fits: fits.as_slice().into(),
             };
@@ -987,7 +1036,7 @@ impl<'p> Machine<'p> {
         }
         if self.lane.calls.len() < KEPT {
             let (cell, full) = (self.cell, recording || link.is_some());
-            self.lane.calls.push(Called { cell, code, args, result, tallies, beliefs, fits, full });
+            self.lane.calls.push(Called { cell, code, args, result, seen, beliefs, fits, full });
         }
     }
 
@@ -1272,6 +1321,8 @@ impl<'p> Machine<'p> {
         let program = self.program;
         let module = &program.module;
         let mode = self.inputs.mode;
+        // What a site read, for the one who watches it.
+        let mut source = 0;
         let result = match op {
             Op::Const(id) => self.constants[id.index()].clone(),
             Op::Now => Val::Date(self.inputs.now),
@@ -1439,7 +1490,9 @@ impl<'p> Machine<'p> {
                 let persistence = self.number()?;
                 let (day, start) = (self.date()?, self.date()?);
                 let key = self.pop()?;
-                Val::Num(Num::Real(self.walk(own, *site, key, start, day, persistence)?))
+                let (value, mark) = self.walk(own, *site, key, start, day, persistence)?;
+                source = mark;
+                Val::Num(Num::Real(value))
             }
             Op::Measure(sensor, site) => {
                 let release = self.date()?;
@@ -1513,6 +1566,9 @@ impl<'p> Machine<'p> {
             }
             Op::Shadow(policy, _) => {
                 let view = self.pop()?;
+                if self.lane.watch.is_some() {
+                    source = fingerprint(&view);
+                }
                 match self.roles[policy.index()].clone() {
                     Role::Everywhere(plan) => self.follow(&plan, &view)?,
                     _ => self.natural(*policy, view)?,
@@ -1635,7 +1691,15 @@ impl<'p> Machine<'p> {
             }
         };
         if self.lane.watch.is_some() {
-            self.lane.tally(op, &result);
+            match op {
+                Op::Sample(_) | Op::Believe(_) | Op::Measure(..) | Op::Latent(_) => {
+                    self.lane.see(op, word(&self.stream.address().0), &result);
+                }
+                Op::Ar1(_) | Op::Act(..) | Op::Shadow(..) | Op::Update(..) => {
+                    self.lane.see(op, source, &result);
+                }
+                _ => {}
+            }
         }
         self.stack.push(result);
         Ok(())
@@ -1772,7 +1836,7 @@ impl<'p> Machine<'p> {
             Val::Variant(tag, None) => Some(f64::from(*tag)),
             _ => None,
         };
-        let address = u64::from_le_bytes(address[..8].try_into().expect("eight bytes"));
+        let address = word(address);
         kept.extend(value.map(|value| Belief { group, address, value }));
     }
 
@@ -1912,7 +1976,7 @@ impl<'p> Machine<'p> {
         start: i64,
         day: i64,
         persistence: Num,
-    ) -> Run<f64> {
+    ) -> Run<(f64, u64)> {
         if self.inputs.mode == Mode::Exact {
             let message = "An exact check cannot enumerate a Gaussian process.";
             return Err(Fault::new(Code::EType, Phase::Vm, message).context("law", "ar1"));
@@ -1956,13 +2020,14 @@ impl<'p> Machine<'p> {
                 persistence,
                 values: Vec::with_capacity(wanted + 1),
                 words: rng::Words::at(&prefix, 0),
+                mark: word(blake3::hash(&prefix).as_bytes()),
                 trace_prefix: self.trace.is_some().then_some(prefix),
             });
             self.lane.paths.len() - 1
         };
         let path = &mut self.lane.paths[index];
         if let Some(value) = path.values.get(wanted) {
-            return Ok(*value);
+            return Ok((*value, mix(path.mark, wanted as u64)));
         }
         let spread = (1.0 - rho * rho).sqrt();
         while path.values.len() <= wanted {
@@ -1972,6 +2037,7 @@ impl<'p> Machine<'p> {
             path.values.push(next);
         }
         let value = path.values[wanted];
+        let mark = mix(path.mark, wanted as u64);
         if let Some(prefix) = &path.trace_prefix {
             let address = blake3::Hasher::new()
                 .update(b"omen/ar1-trace/1")
@@ -1981,7 +2047,7 @@ impl<'p> Machine<'p> {
             let law = Dist::Named(Law::Normal, vec![Val::Num(persistence)]);
             self.note(address.as_bytes(), &law, &Val::Num(Num::Real(value)));
         }
-        Ok(value)
+        Ok((value, mark))
     }
 
     // ---- pure operations ----------------------------------------------

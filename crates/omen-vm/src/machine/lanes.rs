@@ -62,7 +62,7 @@ impl Machine<'_> {
         lanes.resize_with(lanes.len().max(count), || Box::new(Lane::new()));
         for (lane, world) in lanes.iter_mut().zip(first..).take(count) {
             lane.beliefs = self.lane.beliefs.is_some().then(Vec::new);
-            lane.watch = self.lane.watch.is_some().then(Vec::new);
+            lane.watch = self.lane.watch.is_some().then(Watch::default);
             lane.enter(world);
         }
         self.arrive(first);
@@ -611,7 +611,7 @@ impl Machine<'_> {
                 for lane in each(live) {
                     let own = &mut self.shared.lanes[lane];
                     let action = action.lane(lane);
-                    own.tally(op, &action);
+                    own.see(op, 0, &action);
                     own.acted = Some((*policy, view.lane(lane), action));
                 }
                 action
@@ -620,12 +620,12 @@ impl Machine<'_> {
                 let view = self.take_wide()?;
                 let action = match self.roles[policy.index()].clone() {
                     Role::Everywhere(plan) => self.follow_lanes(&plan, &view, live)?,
-                    _ => self.wide_natural(*policy, view, live)?,
+                    _ => self.wide_natural(*policy, view.clone(), live)?,
                 };
                 for lane in each(live) {
                     let own = &mut self.shared.lanes[lane];
                     if own.watch.is_some() {
-                        own.tally(op, &action.lane(lane));
+                        own.see(op, fingerprint(&view.lane(lane)), &action.lane(lane));
                     }
                 }
                 action

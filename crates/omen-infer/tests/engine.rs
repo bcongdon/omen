@@ -587,6 +587,53 @@ report total = big + small;
     near(of("m.small"), 1.0 / 12.0, 0.1);
 }
 
+/// Summaries of a graph's nodes of one kind.
+fn summaries(source: &str, kind: &str) -> Vec<Value> {
+    let response = respond_xray("m.omn", &files(source), &day(), &[]);
+    assert_eq!(response.exit as u8, 0, "{:#?}", response.diagnostics);
+    let graph = response.graph.unwrap();
+    let nodes = graph["nodes"].as_array().unwrap().iter().filter(|n| n["kind"] == kind);
+    nodes.map(|n| n["summary"].clone()).collect()
+}
+
+#[test]
+fn a_draw_read_again_counts_once_in_a_graph() {
+    // Waiting goes on for all ten days in the worlds with a shortage or much
+    // noise, so they read both draws most. By reads the means would be far off.
+    let source = r#"
+let start = date("2030-01-07");
+let days = weekdays(start, date("2030-01-16"), [Mon, Tue, Wed, Thu, Fri, Sat, Sun]);
+fn short() -> Bool { believe("crews", Bernoulli(guess(0.25, "rate"))) }
+fn noise() -> Real { ar1("noise", start, start, guess(0.5, "persistence")) }
+fn stuck() -> Bool { short() || noise() > 1 }
+report waited = fold(days, None, |found, day| if found == None && !stuck() { Some(day) } else { found }) == None;
+"#;
+    let believe = &summaries(source, "believe")[0];
+    assert_eq!(believe["count"], 10_000);
+    near(believe["mean"].as_f64().unwrap(), 0.25, 0.015);
+    near(believe["variance"].as_f64().unwrap(), 0.1875, 0.01);
+    let kinds = summaries(source, "sample");
+    let noise = &kinds[0];
+    near(noise["mean"].as_f64().unwrap(), 0.0, 0.03);
+    near(noise["variance"].as_f64().unwrap(), 1.0, 0.04);
+}
+
+#[test]
+fn draws_with_keys_of_their_own_all_count_in_a_graph() {
+    // Tries until the first success. Each try is a draw, so the pooled rate is
+    // the law's, while a mean of world means would be 0.46.
+    let source = r#"
+let turns = fact([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20], "count");
+fn hit(n: Int) -> Bool { sample(n, Bernoulli(guess(0.25, "rate")), latent) }
+report tries = fold(turns, 0,
+    |done, n| if done > 0 { done } else if hit(n) || hit(n) { n } else { 0 });
+"#;
+    let sample = &summaries(source, "sample")[0];
+    let count = sample["count"].as_f64().unwrap();
+    near(count, 40_000.0, 1_200.0);
+    near(sample["mean"].as_f64().unwrap(), 0.25, 0.01);
+}
+
 #[test]
 fn weighted_graphs_carry_simulated_values() {
     let source = r#"

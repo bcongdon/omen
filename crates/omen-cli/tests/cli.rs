@@ -197,7 +197,7 @@ fn corpus_models_run_and_draw() {
         // Every path of the others runs through arithmetic or a table, which
         // has no site to record.
         let weighted = edges.iter().any(|e| !e["variance"].is_null());
-        let expected = ["power_contract", "offshore"].iter().any(|n| name.contains(n));
+        let expected = ["power_contract", "offshore", "used_van"].iter().any(|n| name.contains(n));
         assert_eq!(weighted, expected, "{name}");
         // Human `run` names roots without their kind.
         for (op, wanted) in [("run", first.trim_start_matches("report:")), ("xray", first)] {
