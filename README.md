@@ -40,7 +40,7 @@ report van = compare_actions(EU, Choose, profit());
 
 ```text
 $ omen run examples/used_van.omn --as-of 2030-06-01
-omen run  as of 2030-06-01  seed 0  10,000 worlds  model 68821b01
+omen run  as of 2030-06-01  seed 0  10,000 worlds  model 2404d169
 
 used_van.van
   Best: Walk if true else Buy, beats always Buy by 670.9 USD (win 27.1%)

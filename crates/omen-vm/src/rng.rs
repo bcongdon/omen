@@ -200,9 +200,36 @@ pub fn diagnostic_stream(seed: u64, key: &Key) -> Words {
     let mut input = Vec::new();
     encode_address(&mut input, seed, DIAGNOSTIC, 0, "", key);
     input.extend_from_slice(&0u64.to_le_bytes());
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(&input);
-    Words { reader: hasher.finalize_xof(), block: [0; 64], at: 64 }
+    Words::at(&input, 0)
+}
+
+/// Bundle 1 changes only the reserved AR(1) domain. The key is already tagged.
+pub(crate) fn ar1_prefix(
+    seed: u64,
+    world: i64,
+    namespace: &str,
+    key: &[u8],
+    start: i64,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(96 + namespace.len() + key.len());
+    out.extend_from_slice(b"omen/ar1-xof/1");
+    out.extend_from_slice(&seed.to_le_bytes());
+    put_str(SAMPLE, &mut out);
+    put_int(2, world, &mut out);
+    put_str(&format!("omen/ar1:{namespace}"), &mut out);
+    out.push(5);
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(key);
+    put_int(3, start, &mut out);
+    out
+}
+
+impl Words {
+    pub(crate) fn at(input: &[u8], tick: u32) -> Self {
+        let mut reader = blake3::Hasher::new().update(input).finalize_xof();
+        reader.set_position(u64::from(tick) * 8);
+        Self { reader, block: [0; 64], at: 64 }
+    }
 }
 
 /// See [`diagnostic_stream`].
@@ -284,6 +311,30 @@ mod tests {
     const GOLDEN_WORDS: [u64; 2] = [8636322929135508753, 8378515884252179599];
     const GOLDEN_UNIFORM: u64 = 0x3fdd_f698_7c99_2bb6;
     const GOLDEN_DIAGNOSTIC: [u64; 2] = [7177036424374912230, 14842595972620796337];
+
+    #[test]
+    fn ar1_xof_vectors_and_seek() {
+        let mut key = Vec::new();
+        Key::Str("w".into()).encode(&mut key);
+        let bytes = ar1_prefix(7, 3, "a.omn::at", &key, 21915);
+        assert_eq!(bytes.len(), 85);
+        let mut sequential = Words::at(&bytes, 0);
+        let mut first = 0;
+        for (tick, word, uniform) in [
+            (0, 0x8d059105a608503e, 0x3fe1a0b220b4c10b),
+            (1, 0x43dbad5eb6e3ee4f, 0x3fd0f6eb57adb8fa),
+            (7, 0xe33b556b6f6158c9, 0x3fec676aad6dec2b),
+            (8, 0x3b2ec856e4f05d14, 0x3fcd97642b72782c),
+            (63, 0xddb5fa6d1776567f, 0x3febb6bf4da2eecb),
+            (64, 0x02063a020f5c0d26, 0x3f8031d0107ae040),
+            (1048575, 0x5781bbbc8897089d, 0x3fd5e06eef2225c2),
+        ] {
+            assert_eq!(sequential.nth((tick - first) as usize), Some(word));
+            assert_eq!(Words::at(&bytes, tick).next(), Some(word));
+            assert_eq!(unit_uniform(word).to_bits(), uniform);
+            first = tick + 1;
+        }
+    }
 
     #[test]
     fn reset_reuses_the_stream() {

@@ -218,6 +218,8 @@ struct Path {
     start: i64,
     persistence: Num,
     values: Vec<f64>,
+    words: rng::Words,
+    trace_prefix: Option<Vec<u8>>,
 }
 
 /// Branches taken in an exact enumeration, outermost first.
@@ -1326,8 +1328,7 @@ impl<'p> Machine<'p> {
         Ok(value)
     }
 
-    /// A stationary daily process. Innovation `i` has the key `(key, start, i)`
-    /// in a reserved namespace, so any order of queries gives the same path.
+    /// One seekable innovation stream per process, extended in date order.
     fn walk(
         &mut self,
         own: CodeId,
@@ -1360,42 +1361,51 @@ impl<'p> Machine<'p> {
         let found = self.paths.iter().position(|p| {
             p.start == start && p.persistence == persistence && p.namespace == own && p.key == key
         });
-        let index = found.unwrap_or_else(|| {
-            let values = Vec::with_capacity(wanted + 1);
-            self.paths.push(Path { namespace: own, key: key.clone(), start, persistence, values });
-            self.paths.len() - 1
-        });
-        let known = self.paths[index].values.len();
-        if known <= wanted {
+        let index = if let Some(index) = found {
+            index
+        } else {
             let namespace = &self.program.module.codes[own.index()].namespace;
-            self.locate(rng::SAMPLE, "omen/ar1:", namespace);
-            let out = self.stream.buffer();
-            out.push(5);
-            out.extend_from_slice(&3u32.to_le_bytes());
+            self.stream.buffer().clear();
             self.key(&key, site)?;
-            let out = self.stream.buffer();
-            out.push(3);
-            out.extend_from_slice(&start.to_le_bytes());
-            out.push(2);
-            let tick = out.len();
-            let spread = (1.0 - rho * rho).sqrt();
-            for i in known..=wanted {
-                let out = self.stream.buffer();
-                out.truncate(tick);
-                out.extend_from_slice(&(i as i64).to_le_bytes());
-                self.stream.seal();
-                let z = crate::math::normal_quantile(self.stream.uniform(0));
-                let values = &mut self.paths[index].values;
-                let next = values.last().map_or(z, |last| rho * last + spread * z);
-                values.push(next);
-            }
-            if self.trace.is_some() {
-                let law = Dist::Named(Law::Normal, vec![Val::Num(persistence)]);
-                let last = Val::Num(Num::Real(self.paths[index].values[wanted]));
-                self.note(&self.stream.address().0, &law, &last);
-            }
+            let prefix = rng::ar1_prefix(
+                self.inputs.seed,
+                self.world,
+                namespace,
+                self.stream.buffer(),
+                start,
+            );
+            self.paths.push(Path {
+                namespace: own,
+                key,
+                start,
+                persistence,
+                values: Vec::with_capacity(wanted + 1),
+                words: rng::Words::at(&prefix, 0),
+                trace_prefix: self.trace.is_some().then_some(prefix),
+            });
+            self.paths.len() - 1
+        };
+        let path = &mut self.paths[index];
+        if let Some(value) = path.values.get(wanted) {
+            return Ok(*value);
         }
-        let value = self.paths[index].values[wanted];
+        let spread = (1.0 - rho * rho).sqrt();
+        while path.values.len() <= wanted {
+            let word = path.words.next().expect("unbounded innovation stream");
+            let z = crate::math::normal_quantile(rng::unit_uniform(word));
+            let next = path.values.last().map_or(z, |last| rho * last + spread * z);
+            path.values.push(next);
+        }
+        let value = path.values[wanted];
+        if let Some(prefix) = &path.trace_prefix {
+            let address = blake3::Hasher::new()
+                .update(b"omen/ar1-trace/1")
+                .update(prefix)
+                .update(&(wanted as u64).to_le_bytes())
+                .finalize();
+            let law = Dist::Named(Law::Normal, vec![Val::Num(persistence)]);
+            self.note(address.as_bytes(), &law, &Val::Num(Num::Real(value)));
+        }
         Ok(value)
     }
 

@@ -19,7 +19,10 @@ use omen_types::Typed;
 use std::collections::BTreeMap;
 
 /// Written into graphs and results.
-pub const ENGINE: &str = concat!("omen ", env!("CARGO_PKG_VERSION"));
+pub const ENGINE: &str = concat!("omen ", env!("CARGO_PKG_VERSION"), "+rng1");
+
+/// Ordinary v0 draws and the seekable v1 AR(1) innovation stream.
+pub const RNG_BUNDLE_ID: &str = "omen/rng/1";
 
 pub struct Checked {
     /// Present only when there are no errors.

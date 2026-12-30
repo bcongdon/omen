@@ -10,7 +10,7 @@ use omen_types::Rational;
 use serde::{Deserialize, Serialize};
 
 /// Changes whenever the meaning or encoding of a module does.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 
 macro_rules! index {
     ($($(#[$doc:meta])* $name:ident),*) => {$(

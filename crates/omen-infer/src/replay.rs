@@ -164,6 +164,21 @@ mod tests {
     }
 
     #[test]
+    fn old_rng_bundle_cannot_replay() {
+        let mut old = token("check:m.fail");
+        old.engine = "omen 0.1.0".into();
+        let files = std::collections::BTreeMap::from([(
+            "m.omn".into(),
+            "check always fail { false }".into(),
+        )]);
+        let options = crate::Options { replay: Some(old.encode()), ..Default::default() };
+        let response = crate::respond_test("m.omn", &files, &options, &[]);
+        assert_eq!(response.exit as u8, 2);
+        assert_eq!(response.diagnostics[0].code, Code::EReplay);
+        assert_eq!(response.diagnostics[0].context["field"], "engine");
+    }
+
+    #[test]
     fn damaged_tokens_are_refused() {
         let text = token("a").encode();
         let bad = [

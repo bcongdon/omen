@@ -4,6 +4,8 @@ A draw is a pure function of (seed, stage, world, namespace, key). Visit order, 
 theory and scenario are not part of the address. So two branches or two compared policies
 that use the same key get the same underlying noise.
 
+Bundle `omen/rng/1` uses a separate AR(1) innovation stream per world, namespace, key and start day. Persistence changes reuse the innovations. Old process paths require the old engine.
+
 ## Rules
 
 - A key is a string, Int, Date, payload-free enum value, or a tuple of these. No floats.

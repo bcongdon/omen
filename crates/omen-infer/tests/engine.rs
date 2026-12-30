@@ -971,3 +971,21 @@ fn no_sweeps_preserves_the_decision() {
         }
     }
 }
+
+#[test]
+fn process_prefixes_survive_reverse_reads_and_replay() {
+    let source = r#"
+stochastic fn at(day: Date) -> Real { ar1("w", now, day, guess(0.65, "persistence")) }
+check always reverse {
+    let later = at(date("2030-01-09"));
+    let earlier = at(date("2030-01-08"));
+    later == at(date("2030-01-09")) && earlier == at(date("2030-01-08"))
+}
+check possible seen { at(date("2030-01-09")) > 0 }
+"#;
+    let rows = report(&test(source)).checks;
+    assert_eq!(rows[0].status, "pass");
+    let token = rows[1].replay.as_deref().unwrap();
+    let again = replay(source, token, Options::default());
+    assert_eq!(report(&again).checks[0].replay, rows[1].replay);
+}
