@@ -27,6 +27,9 @@ Before changing syntax, typing, semantics, diagnostics, or wire formats, read th
 | `omen-infer` | Exact rational enumerator, world scheduler, conjugate updates, `CDT`/`EDT`/`FDT` & robust rules, `check` runner | CLI/filesystem I/O |
 | `omen-cli` | CLI (`check`, `run`, `test`, `xray`, `guide`, `fmt`), file/snapshot loaders | — |
 | `omen-wasm` | `wasm32-unknown-unknown` `alloc`/`invoke`/`free` ABI + embedded guide | Native OS I/O |
+| `omen-testgen` | Random programs, a second exact interpreter, differential and mutation oracles. Dev only, never published | Nothing may depend on it |
+
+`omen-testgen/src/interp.rs` must stay independent of the engine: never fix a disagreement by copying engine code. `OMEN_TESTGEN_SCALE=20 cargo test -p omen-testgen` searches longer. `fuzz/` is a separate workspace for `cargo fuzz`.
 
 ## Canary–Cluster–Verify (CCV) Workflow
 
@@ -43,5 +46,5 @@ cargo check --target wasm32-unknown-unknown -p omen-wasm
 ## Non-Negotiable Invariants
 
 - **Native & WASM determinism:** All core crates (`omen-diag` through `omen-infer`) must compile cleanly on both native and `wasm32-unknown-unknown` with zero ambient I/O, clocks, or OS randomness.
-- **Litmus & Corpus always green:** As phases come online, every applicable test in `tests/decision-theory/` (8 analytical games) and `tests/corpus/` (3 composed models) must pass.
+- **Litmus & Corpus always green:** As phases come online, every applicable test in `tests/decision-theory/` (8 analytical games) and `tests/corpus/` (3 composed models) must pass, and so must `examples/`, which `README.md` quotes with its output.
 - **No silent semantic shortcuts:** If a spec detail is ambiguous or seems broken during implementation, stop and surface it rather than silently weakening a type, linearity, filtration, or scenario rule.
