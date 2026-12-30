@@ -1758,6 +1758,26 @@ impl<'c, 'a> Flow<'c, 'a> {
         })
     }
 
+    /// The field of a written record that is not public by `day`, or
+    /// all of it.
+    fn late<'e>(&self, view: &'e Expr, seen: &Val, day: Term) -> (&'e Expr, Grade) {
+        let parts: Vec<(&Expr, Val)> = match &view.kind {
+            ExprKind::Record { ty, fields } => match self.cx.env.sig(*ty) {
+                Sig::Struct { fields: order, .. } => {
+                    let index = |name: &String| order.iter().position(|(n, _)| n == name);
+                    fields.iter().filter_map(|(n, e)| Some((e, seen.part(index(n)?)))).collect()
+                }
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        let unproved = |v: &Val| self.clock.by(&v.total().public, day) == Order::Unproved;
+        match parts.into_iter().find(|(_, v)| unproved(v)) {
+            Some((part, value)) => self.late(part, &value, day),
+            None => (view, seen.total()),
+        }
+    }
+
     fn act(&mut self, epoch: &Expr, policy: SymbolId, view: &Expr, expr: &Expr, pc: &Grade) -> Val {
         let when = self.eval(epoch, pc);
         let day = when.term().unwrap_or_else(|| self.clock.opaque());
@@ -1770,7 +1790,8 @@ impl<'c, 'a> Flow<'c, 'a> {
             "Otherwise pass something known by then: a public draw, or a `measure` of the hidden value.",
         ];
         let message = format!("`{name}` must choose at {shown}, but its view comes later.");
-        let mut fine = self.settled(&total, &total.public.clone(), day, view.span, &message, &help);
+        let (late, part) = self.late(view, &seen, day);
+        let mut fine = self.settled(&part, &part.public, day, late.span, &message, &help);
         if fine {
             let message =
                 format!("Whether `{name}` acts at {shown} depends on something not known then.");

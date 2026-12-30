@@ -150,6 +150,34 @@ fn a_late_view_gets_the_same_suggestions() {
 }
 
 #[test]
+fn a_late_part_of_a_view_is_blamed_alone() {
+    let view = |view: &str| {
+        format!(
+            "struct Seen {{ sky: Bool, sales: Bool }}
+            struct Both {{ seen: Seen, rain: Bool }}
+            policy Pair(view: Both) -> Trade {{ Pass }}
+            policy Whole(view: Seen) -> Trade {{ Pass }}
+            report r = under(CDT, EU, {view} == Buy {{ 1 }} else {{ 0 }});"
+        )
+    };
+    for text in [
+        view(
+            "Pair, if (decide @ now Pair(Both {
+                seen: Seen { sky: survey(), sales: demand() }, rain: survey()
+            }))",
+        ),
+        view("Whole, if (decide @ now Whole(Seen { sales: demand(), sky: survey() }))"),
+    ] {
+        let (text, checked) = run(&text);
+        let found = errors(&checked);
+        let [only] = found.as_slice() else { panic!("{found:#?}") };
+        let at = only.primary.as_ref().unwrap();
+        assert_eq!((only.code, &text[at.start..at.end]), (Code::EClairvoyance, "demand()"));
+        assert_eq!(names(only), ["survey()"]);
+    }
+}
+
+#[test]
 fn holes_do_not_hide_or_add_other_errors() {
     let (_, checked) = run("report r = { let x: USD = ?; let y: Share = ?; x };");
     assert_eq!(errors(&checked).len(), 2);
