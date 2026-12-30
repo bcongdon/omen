@@ -551,3 +551,19 @@ fn the_verifier_refuses_what_would_break_the_machine() {
         assert!(problems.contains(why), "wanted `{why}`:\n{problems}");
     }
 }
+
+#[test]
+fn a_fold_that_ignores_its_item_keeps_the_items_sources() {
+    compile(
+        r#"
+fn count() -> Int {
+    fold([sample("x", Bernoulli(guess(0.5, "w")), now)], 0, |n, _| n + 1)
+}
+fn gated() -> Int {
+    if sample("y", Bernoulli(guess(0.5, "w")), now) { fold([0], 0, |n, _| n) } else { 0 }
+}
+report a = count();
+report b = gated();
+"#,
+    );
+}

@@ -1425,8 +1425,13 @@ impl<'c, 'a> Flow<'c, 'a> {
             (&pc.as_control(), "guard", EdgeKind::Control),
         ]);
         let entry = self.node(NodeKind::Step, &args[2], name, &entering, inputs, &[], None);
+        // What depends on the step carries all of the step's sources, or the
+        // graph would lose one when a result ignores the item or the start.
         let through = |mut value: Val| {
-            value.map(&mut |g| *g = std::mem::take(g).through(entry));
+            value.map(&mut |g| {
+                *g = std::mem::take(g).through(entry);
+                g.sources.extend(&entering.sources);
+            });
             value
         };
         let mut item = through(item);
@@ -1483,10 +1488,14 @@ impl<'c, 'a> Flow<'c, 'a> {
         let after = Val::join(start, result);
         let mut total = after.total().with(&length);
         total.deps.insert(entry);
+        total.sources.extend(&entering.sources);
         let inputs = Self::inputs(&[(&total, "step", EdgeKind::Value)]);
         let node = self.node(NodeKind::Fold, expr, "fold", &total, inputs, &[], None);
         let mut after = after.joined(&length.as_control());
-        after.map(&mut |g| *g = std::mem::take(g).through(node));
+        after.map(&mut |g| {
+            *g = std::mem::take(g).through(node);
+            g.sources.extend(&total.sources);
+        });
         after
     }
 
