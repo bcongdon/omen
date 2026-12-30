@@ -61,6 +61,25 @@ fn outcome() -> Rat {
 report umbrella = compare_actions(EU, Carry, outcome());
 ```
 
+`by_policy(P, x)` evaluates `x` once per action and ranks nothing. `x` may be a path, which gives
+one fan chart per action in the same worlds. It takes a `Grid` too, refuses linked shadows
+like `compare_actions`, and goes inside `by_scenario`:
+
+```omn
+enum Pace { Slow, Fast }
+struct Till { month: Int, cash: Rat }
+policy Spend(view: Unit) -> Pace { Slow }
+let cost = fact(0.5, "cost of a fast month");
+fn path(pace: Pace) -> List<Till> {
+    scan([1, 2], Till { month: 0, cash: 1 }, |t, m| {
+        let busy = sample(("busy", m), Bernoulli(guess(0.5, "even odds")), latent);
+        let sold = if busy { if pace == Fast { 2 } else { 1 } } else { 0 };
+        Till { month: m, cash: t.cash + sold - (if pace == Fast { cost } else { 0 }) }
+    })
+}
+report cash = by_policy(Spend, map(path(decide @ now Spend(())), |t| (t.month, t.cash)));
+```
+
 `natural(P, x)` evaluates `x` with shadows of P reading its baseline body, outside any
 comparison. `x` may not contain a `decide` of P.
 
@@ -108,4 +127,6 @@ Scenario rules choose one table before seeing the scenario. Risk functions apply
 whole outcome law (for EDT, after mixing). `best` returns all ties in declaration order
 (false before true). `value` returns the criterion (positive loss for regret).
 `value_of_waiting(a, b)` needs comparable EU studies; include fees in `b`.
+Under `EU`, `CVaR` and `MinimaxRegret` every hidden input has an EVPI: how much the criterion of
+the best plan rises if that input is known before the choice. The other rules have none.
 The choice of theory and rule is a substantive input. State who chose it.

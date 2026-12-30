@@ -37,8 +37,11 @@ check exact calibration { assert_eq(probability(delay()), 0.25) }
 | Misleading median | Show non-completion by the horizon beside any completed-only summary. |
 | No theory in mind | `compare_actions` when nothing predicts the policy. E-POLICY means a linked shadow does, so ask which of CDT, EDT or FDT is meant. |
 | Partly known odds | Bound scenario weights with a sourced `credal` set and rank with `EAdmissible(C)`. Do not collapse the range into a prior. |
-| History in a table | `bootstrap_window` draws one block of whole rows. `xs[i]` needs a position proved in range, from a literal, `month(m) - 1` or `UniformIndex(xs)`. Use `get` otherwise. |
+| History in a table | `bootstrap_window` draws one block of whole rows, `bootstrap_blocks` a path of them. `xs[i]` needs a position proved in range, from a literal, `month(m) - 1` or `UniformIndex(xs)`. Use `get` otherwise. |
 | Balance over time | `scan` over `months(a, b)` with a record state, `S { ..s, cash: … }` for the changed fields. Report `map(path, \|s\| (s.month, s.cash))` for a fan of quantiles and sample worlds. |
+| Bad things come together | `let (a, b) = sample(k, GaussianCopula((law, law), [[1, r], [r, 1]]), latent)`. The correlation is a guess with a source and gets swept. |
+| A fan per action | `by_policy(P, path)` runs every candidate in the same worlds. Put `by_scenario` outside. Do not copy the report per action. |
+| What to learn first | EVPI rows exist for `EU`, `CVaR` and `MinimaxRegret`, by the criterion of the ranking. Zero under `CVaR` can be true: the input may not change the worst worlds. |
 | Counting seats, tons, MWh | Declare it: `unit Seat;`, `unit MWh = 1000 * kWh;`. Operators convert between scales, signatures do not: `convert(x, kWh)`. A price or exchange rate is a sourced value, `fact(42.USD, "…") / 1.MWh`, never a unit. |
 | Prior is not conjugate | `update` takes any law that fits the likelihood. Beta/Bernoulli, Gamma/Poisson, Normal/Normal and Categorical priors stay exact; other pairs need simulation. |
 
