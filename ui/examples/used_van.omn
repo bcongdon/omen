@@ -1,0 +1,23 @@
+// Buy the van on Friday? A mechanic can look at it first.
+let friday = date("2030-06-07");
+let price = fact(6000.USD, "seller's listing");
+let sound_value = guess(8000.USD, "similar vans nearby");
+let repair = guess(5000.USD, "quote for a new gearbox");
+
+fn faulty() -> Bool { believe("gearbox", Bernoulli(guess(0.3, "age and mileage"))) }
+sensor inspection(faulty: Bool) -> Bool because "the mechanic drives it for ten minutes" {
+    Bernoulli(if faulty { guess(0.9, "hit rate") } else { guess(0.1, "false alarms") })
+}
+fn warned() -> Bool { measure(inspection, "inspection", faulty(), friday) }
+
+enum Deal { Buy, Walk }
+policy Choose(warned: Bool) -> Deal {
+    if warned { Walk } else { Buy }
+}
+fn profit() -> USD {
+    match decide @ friday Choose(warned()) {
+        Buy => sound_value - price - if faulty() { repair } else { 0.USD },
+        Walk => 0.USD
+    }
+}
+report van = compare_actions(EU, Choose, profit());

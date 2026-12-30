@@ -114,7 +114,7 @@ export function knobs(file, text) {
     const note = text.slice(...spans[1]).trim().replace(/^"|"$/g, '');
     const before = masked.slice(0, m.index).match(/(?:let\s+([A-Za-z_]\w*)(?:\s*:[^=;]*)?\s*=\s*|([A-Z]\w*)\s*=>\s*)$/);
     const name = before?.[1] ?? before?.[2] ?? null;
-    const law = masked.slice(...spans[0]).match(/^\s*(uniform|normal|triangular)\s*\(/i);
+    const law = masked.slice(...spans[0]).match(/^\s*(uniform|lognormal90|normal|triangular)\s*\(/i);
     const add = (span, part) => {
       const body = masked.slice(...span), plain = PLAIN.exec(body), lit = plain ?? MEASURED.exec(body);
       if (!lit) return;

@@ -14,19 +14,24 @@ boilerplate.
 
 ## What you can model
 
-- **Financial planning and portfolios:** multi-year balances, taxes and tariff lots, correlated
-  historical return windows (`bootstrap_window`), and monthly trajectory fan charts
-  ([`endowment_trajectory.omn`](tests/corpus/endowment_trajectory.omn),
+- **Savings and portfolios:** multi-year balances, money before and after tax as different types,
+  whole blocks of return history (`bootstrap_window`), and allocations that suit the average decade
+  or the worst ones ([`portfolio_glidepath.omn`](examples/portfolio_glidepath.omn),
+  [`endowment_trajectory.omn`](tests/corpus/endowment_trajectory.omn)).
+- **Business plans:** month-by-month cash runways with fan charts, demand scenarios nobody will put
+  odds on, and when a plan first turns a profit
+  ([`saas_runway.omn`](examples/saas_runway.omn),
   [`power_contract_composed.omn`](tests/corpus/power_contract_composed.omn)).
-- **Project timelines and schedules:** workday calendars (`weekdays`), persistent weather or
-  operational delays (`ar1`), recertification rules, and explicit `Pending` mass for runs that miss
-  the deadline ([`offshore_commissioning.omn`](tests/corpus/offshore_commissioning.omn)).
-- **Forecasting and allocation sizing:** live Bayesian updating from observed records
-  (`update prior from Data using ...`), drift sensitivity, and policy grids for Kelly or risk-capped
-  sizing ([`prediction_market_kelly.omn`](tests/corpus/prediction_market_kelly.omn)).
-- **Everyday business and personal decisions:** buy or walk, inspect then decide, lease or buy,
-  staged options, and pricing whether more research is actually worth doing before you commit
-  ([`used_van.omn`](examples/used_van.omn)).
+- **Supply chains and schedules:** persistent delays (`ar1`), workday calendars (`weekdays`), noisy
+  public signals, and explicit `Pending` mass for runs that miss the deadline
+  ([`port_buffer.omn`](examples/port_buffer.omn),
+  [`offshore_commissioning.omn`](tests/corpus/offshore_commissioning.omn)).
+- **Forecasting and sizing:** Bayesian updating from observed records
+  (`update prior from Data using ...`) and policy grids for Kelly or risk-capped stakes
+  ([`forecast_sizing.omn`](examples/forecast_sizing.omn),
+  [`prediction_market_kelly.omn`](tests/corpus/prediction_market_kelly.omn)).
+- **Everyday decisions:** buy or walk, inspect then decide, lease or buy, and whether more research
+  is worth doing before you commit ([`used_van.omn`](examples/used_van.omn)).
 
 ## A quick taste
 
@@ -81,10 +86,11 @@ Spreadsheets collapse once assumptions interact over time, and one-off Python Mo
 bury the model under sampling loops, sensitivity sweeps and plotting glue. Omen keeps the model
 small and handles the decision analysis for you:
 
-- **Batteries for real models.** First-class units (`USD`, `Share`, `USD/Share`, `Days`, `1/Year`)
-  and refinements (`Prob`), calendar helpers (`months`, `weekdays`), record updates, and stateful
-  `fold`/`scan` pipelines. Returning `(Date, value)` pairs automatically produces trajectory fan
-  charts with coupled sample worlds.
+- **Units for your domain.** Declare what you count, scale it exactly, and let the checker do the
+  algebra ([below](#units-you-declare)). The prelude has only money and time.
+- **Batteries for real models.** Refinements (`Prob`), calendar helpers (`months`, `weekdays`),
+  record updates, and stateful `fold`/`scan` pipelines. Returning `(Date, value)` pairs
+  automatically produces trajectory fan charts with coupled sample worlds.
 - **Automatic sensitivity and value of information.** Draws are keyed by common random numbers so
   policies face the same luck. Every comparison reports paired gains, EVPI ("worth learning first")
   and assumption flip thresholds without extra code.
@@ -95,19 +101,38 @@ small and handles the decision analysis for you:
 - **Live updates from data.** Declare typed `data` hooks and pass JSON snapshots via `--data` so
   models update posteriors and re-evaluate decisions as new observations arrive, without editing
   source code.
-- **Fast, deterministic and portable.** A 64-lane SIMD bytecode engine with deterministic multi-core
-  scheduling and optional content-addressed SQLite caching (`--cache` / `--cache-dir`) keeps
-  iterative edits and sweeps snappy. For a given seed, a model produces the exact same bytes
-  natively, in WebAssembly and across thread counts.
+- **Fast, deterministic and portable.** Worlds run 64 at a time by default, natively and in the
+  browser (WASM SIMD128). `--cache` keeps results between edits in SQLite, and a build with
+  `--features jit` adds a Cranelift backend (`--jit`). For a given seed, a model produces the exact
+  same bytes in every mode and at every thread count.
 - **Guardrails that keep growing models trustworthy.** As a model spans files, dates and policies,
   the type checker tracks the invariants that quietly break hand-rolled simulations:
-  - *Units & refinements:* catches `USD + Share` or out-of-range probabilities at compile time.
+  - *Units & refinements:* catches `USD + Seat` or out-of-range probabilities at compile time.
   - *Provenance:* every number is tagged as a `fact`, `guess`, `calibrated` value or `preference`
     with its source, so results always carry the assumptions they rest on.
   - *Timing & sensors:* tracks when events happen and when they become observable, so decisions only
     use information available by their date.
   - *Linear resources:* a `linear struct` such as a tax lot or contract allocation is settled
     exactly once, never accidentally double-counted or dropped.
+
+### Units you declare
+
+```omn
+unit Seat;
+unit Wh;
+unit kWh = 1000 * Wh;
+unit MWh = 1000 * kWh;
+
+let plan = fact(50.USD, "price list") / 1.Seat;
+let power = guess(42.USD, "broker's quote") / 1.MWh;
+let used = fact(500.kWh, "meter");
+report bill = power * used; // 21 USD: scales cancel by themselves
+report total = 1.MWh + used; // 1.5 MWh: the left side sets the unit
+report metered = convert(1.MWh, kWh); // 1000 kWh, where a signature wants kWh
+```
+
+`plan + used` is a compile error, and so is adding pre-tax to after-tax money. A factor must be an
+exact constant, so an exchange rate stays what it is: a value with a source.
 
 ### Catching subtle model bugs before they mislead you
 
@@ -191,7 +216,10 @@ You need Rust 1.88 or later.
 ```sh
 cargo install --path crates/omen-cli
 omen run examples/used_van.omn --as-of 2030-06-01
-omen run tests/corpus/endowment_trajectory.omn --as-of 2030-01-01
+omen run examples/saas_runway.omn --as-of 2030-01-01
+omen run examples/portfolio_glidepath.omn --as-of 2030-01-01
+omen run examples/forecast_sizing.omn --as-of 2030-01-01
+omen test examples/port_buffer.omn
 omen run tests/corpus/power_contract_composed.omn --as-of 2030-01-01 --cache
 omen test tests/decision-theory/01_newcomb.omn
 omen xray tests/corpus/power_contract_composed.omn
@@ -199,7 +227,8 @@ omen guide                     # the whole language, offline
 omen guide E-CLAIRVOYANCE      # one card per error code
 ```
 
-Explore more models in [`tests/corpus`](tests/corpus) (four composed real-world models) and
+Start with [`examples`](examples), which are short and commented. There are more models in
+[`tests/corpus`](tests/corpus) (four composed ones) and
 [`tests/decision-theory`](tests/decision-theory) (eight classic decision-theory problems with exact
 answers). To feed external JSON snapshots into a model, see [HOST_ABI.md](docs/spec/HOST_ABI.md).
 
@@ -212,7 +241,8 @@ answers). To feed external JSON snapshots into a model, see [HOST_ABI.md](docs/s
 - [Decision records](docs/adr), including [ADR 0007](docs/adr/0007-m3-runtime-contracts.md)
   (engine boundaries), [ADR 0008](docs/adr/0008-performance-sqlite-cache-soa-jit.md) (SQLite cache
   and 64-lane SIMD execution), [ADR 0009](docs/adr/0009-holes-and-checked-suggestions.md) (typed
-  holes) and [ADR 0010](docs/adr/0010-lists-as-data-and-trajectories.md) (tables and trajectories)
+  holes), [ADR 0010](docs/adr/0010-lists-as-data-and-trajectories.md) (tables and trajectories) and
+  [ADR 0011](docs/adr/0011-user-and-scaled-units.md) (declared units)
 - [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) (Edition 0 design boundaries) and
   [skills/omen/SKILL.md](skills/omen/SKILL.md) (agent skill)
 

@@ -1,0 +1,98 @@
+// How much of a fictional household's savings should sit in stocks for the next ten years?
+// Every number is invented. Run at 2030-01-01.
+enum Mix { Cautious, Balanced, Growth }
+struct Month { stocks: Real, bonds: Real }
+type Deferred = PreTax<USD>;
+type Spendable = AfterTax<USD>;
+struct Account { year: Int, retirement: Deferred, brokerage: Spendable }
+
+// Each row keeps one month's stock and bond returns together.
+let history = fact(
+    [
+        Month { stocks: 0.031, bonds: 0.002 },
+        Month { stocks: -0.012, bonds: 0.006 },
+        Month { stocks: 0.018, bonds: -0.003 },
+        Month { stocks: 0.052, bonds: -0.004 },
+        Month { stocks: -0.058, bonds: 0.014 },
+        Month { stocks: -0.071, bonds: 0.011 },
+        Month { stocks: 0.025, bonds: 0.003 },
+        Month { stocks: 0.046, bonds: 0.001 },
+        Month { stocks: 0.009, bonds: 0.004 },
+        Month { stocks: -0.024, bonds: -0.008 },
+        Month { stocks: 0.057, bonds: 0.002 },
+        Month { stocks: 0.052, bonds: 0.005 },
+        Month { stocks: -0.046, bonds: 0.008 },
+        Month { stocks: 0.044, bonds: -0.002 },
+        Month { stocks: -0.011, bonds: 0.009 },
+        Month { stocks: 0.027, bonds: 0.002 }
+    ],
+    "invented monthly returns"
+);
+let half_year = fact(6, "months in half a year");
+let years = fact([2030, 2031, 2032, 2033, 2034, 2035, 2036, 2037, 2038, 2039], "calendar years");
+let start = Account {
+    year: year(now),
+    retirement: fact(180000.Deferred, "invented account statement"),
+    brokerage: fact(60000.Spendable, "invented account statement")
+};
+let deferral = guess(18000.Deferred, "yearly retirement contribution");
+let saving = guess(6000.Spendable, "yearly brokerage saving");
+let tax_rate = guess(0.25, "tax rate when the retirement money comes out");
+let shortfall = guess(uniform(0, 0.005), "how far monthly stock returns may trail the record");
+let tail = preference(0.10, "we care about the worst tenth of futures");
+policy Allocation(view: Unit) -> Mix { Balanced }
+
+fn stock_share(mix: Mix) -> Prob {
+    match mix {
+        Cautious => preference(0.3, "the cautious fund"),
+        Balanced => preference(0.6, "the balanced fund"),
+        Growth => preference(0.9, "the growth fund")
+    }
+}
+// Two six-month blocks a year. Every mix meets the same ones.
+fn months_of(y: Int) -> List<Month> {
+    concat(
+        bootstrap_window(("first half", y), history, half_year, latent),
+        bootstrap_window(("second half", y), history, half_year, latent)
+    )
+}
+fn one_year(a: Account, y: Int, share: Prob) -> Account {
+    let growth = fold(months_of(y), 1, |g, m| {
+        g * (1 + share * (m.stocks - shortfall) + (1 - share) * m.bonds)
+    });
+    // Contributions arrive at year end.
+    Account {
+        ..a,
+        year: y,
+        retirement: a.retirement * growth + deferral,
+        brokerage: a.brokerage * growth + saving
+    }
+}
+fn path(mix: Mix) -> List<Account> {
+    let share = stock_share(mix);
+    scan(years, start, |a, y| one_year(a, y, share))
+}
+// Retirement money still owes tax, so convert it before adding the rest.
+fn net_worth(a: Account) -> Spendable { after_tax(a.retirement, tax_rate) + a.brokerage }
+fn final_worth(mix: Mix) -> Spendable { net_worth(fold(path(mix), start, |_, a| a)) }
+fn outcome() -> Spendable { final_worth(decide @ now Allocation(())) }
+
+// EU averages every decade, so the higher return of stocks wins. CVaR averages only the worst
+// tenth of them, where stocks did the damage.
+report average = compare_actions(EU, Allocation, outcome());
+report bad_decades = compare_actions(CVaR(tail), Allocation, outcome());
+report growth_fan = map(path(Growth), |a| (a.year, net_worth(a)));
+report cautious_fan = map(path(Cautious), |a| (a.year, net_worth(a)));
+xray average;
+
+// 180,000 taxed at 25% leaves 135,000, plus 60,000 already taxed.
+check exact opening_net_worth { assert_eq(net_worth(start), 195000.Spendable) }
+reject "E-UNIT" { start.retirement + start.brokerage }
+// Six of 16 rows can start at any of the first 11, whose stock returns sum to 0.073.
+fn first() -> Real { bootstrap_window("a block", history, half_year, latent)[0].stocks }
+check estimate first_month {
+    within(expected(first()), fact(0.0066, "0.073 / 11"), fact(0.002, "slack"))
+}
+check always ten_years { assert_eq(len(path(Balanced)), 10) }
+check possible stocks_can_lose_to_bonds { final_worth(Growth) < final_worth(Cautious) }
+check possible stocks_can_win { final_worth(Growth) > final_worth(Cautious) }

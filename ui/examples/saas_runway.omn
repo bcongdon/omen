@@ -1,0 +1,79 @@
+// Should a small software company stay lean, or hire a sales team now?
+// Nobody will put odds on demand. The company and every number here are invented.
+unit Seat;
+enum Demand { Soft, Base, Boom }
+enum Staffing { Bootstrap, HireEarly }
+struct Books { month: Date, seats: Seat, cash: USD }
+facts "invented plan and bank statement" {
+    let opening_cash = 600000.USD;
+    let opening_seats = 200.Seat;
+    let price = 50.USD / 1.Seat; // a month
+    let hosting = 8.USD / 1.Seat;
+    let founders = 30000.USD; // monthly costs before any hire
+    let sales_payroll = 45000.USD;
+}
+let signups = guess(lognormal90(40.Seat, 120.Seat), "new seats a month, founders selling");
+let churn = guess(uniform(0.02, 0.04), "share of seats lost each month");
+let lift = guess(uniform(1.6, 2.4), "a sales team multiplies signups");
+let multiple = preference(20, "months of revenue a profitable company is worth");
+let unproven = preference(8, "the multiple for one still losing money");
+let hired_up = date("2030-05-01"); // new hires take four months to start selling
+let last = date("2031-12-01");
+policy Plan(view: Unit) -> Staffing { Bootstrap }
+fn appetite() -> Real {
+    match scenario(Demand) {
+        Soft => guess(0.4, "budgets freeze"),
+        Base => 1,
+        Boom => guess(1.4, "the category takes off")
+    }
+}
+fn payroll(plan: Staffing) -> USD {
+    founders + if plan == HireEarly { sales_payroll } else { 0.USD }
+}
+fn break_even(plan: Staffing) -> Seat { payroll(plan) / (price - hosting) }
+fn step(b: Books, m: Date, won: Seat, lost: Real, costs: USD) -> Books {
+    let seats = b.seats * (1 - lost) + won;
+    let cash = b.cash + seats * (price - hosting) - costs;
+    let alive = if b.cash > 0.USD && cash > 0.USD { 1 } else { 0 }; // out of cash is out for good
+    Books { month: m, seats: seats * alive, cash: cash * alive }
+}
+fn opening() -> Books { Books { month: now, seats: opening_seats, cash: opening_cash } }
+fn path(plan: Staffing) -> List<Books> {
+    let demand = appetite();
+    scan(months(now, last), opening(), |b, m| {
+        let boost = if plan == HireEarly && m >= hired_up { lift } else { 1 };
+        step(b, m, signups * demand * boost, churn, payroll(plan))
+    })
+}
+fn profitable(plan: Staffing, h: Date) -> By<Date, Date> {
+    by(
+        h,
+        fold(path(plan), None, |found, b| {
+            if found == None && b.seats >= break_even(plan) { Some(b.month) } else { found }
+        })
+    )
+}
+// Cash after two years plus a multiple of monthly revenue, lower if never yet profitable.
+fn worth(plan: Staffing) -> USD {
+    let months_paid = match profitable(plan, last) {
+        Reached(_) => multiple,
+        Pending => unproven
+    };
+    fold(path(plan), 0.USD, |_, b| b.cash + b.seats * price * months_paid)
+}
+fn outcome() -> USD { worth(decide @ now Plan(())) }
+report no_odds = compare_actions(MinimaxRegret, Plan, outcome());
+// Regret needs no odds. A hunch about them also prices what is worth finding out first.
+let odds = guess(simplex([0.35, 0.45, 0.2]), "a founder's hunch: soft, base, boom");
+report hunch = compare_actions(EU, Plan, assume_prior(Demand, odds, outcome()));
+report lean_cash = by_scenario(Demand, map(path(Bootstrap), |b| (b.month, b.cash)));
+report hired_cash = by_scenario(Demand, map(path(HireEarly), |b| (b.month, b.cash)));
+report hired_profit = by_scenario(Demand, profitable(HireEarly, last));
+xray no_odds;
+
+// A seat nets 50 - 8 = 42 a month, so the founders alone need 30000 / 42 = 5000 / 7 seats.
+check exact lean_break_even { assert_eq(break_even(Bootstrap), 5000.Seat / 7) }
+// Lose all 200 seats and win 200 new ones: 600000 + 200 * 42 - 30000.
+check always hand { assert_eq(step(opening(), now, opening_seats, 1, founders).cash, 578400.USD) }
+// Checks run within each scenario, so this one needs a loss from hiring in Soft.
+check possible soft_punishes { scenario(Demand) != Soft || worth(HireEarly) < worth(Bootstrap) }

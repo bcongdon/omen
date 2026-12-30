@@ -99,6 +99,19 @@ fn the_readme_is_true() {
     assert!(readme.contains(&format!("```omn\n{source}```")), "the example differs");
     assert!(omen(&["fmt", entry, "--check"]).status.success());
 
+    // The other program declares units, and its comments say what it prints.
+    let units = readme.split("```omn\n").nth(2).unwrap().split("```").next().unwrap();
+    let project = Project::new("readme-units", &[("units.omn", units)]);
+    assert!(omen(&["fmt", &project.path("units.omn"), "--check"]).status.success());
+    let real = omen(&["run", &project.path("units.omn"), "--as-of", "2030-01-01"]).stdout;
+    let real = String::from_utf8(real).unwrap();
+    for line in ["bill: mean 21 USD", "total: mean 1.5 MWh", "metered: mean 1,000 kWh"] {
+        assert!(real.contains(line), "{real}");
+    }
+    let mixed = format!("{units}report bad = plan + used;\n");
+    let project = Project::new("readme-mixed", &[("units.omn", &mixed)]);
+    assert_eq!(json(&["check", &project.path("units.omn")])["diagnostics"][0]["code"], "E-UNIT");
+
     let blocks = readme.split("```text\n").skip(1);
     let shown: Vec<&str> = blocks.map(|b| b.split("\n```").next().unwrap()).collect();
     let [ran, late, hole] = shown.as_slice() else { panic!("three outputs: {shown:#?}") };

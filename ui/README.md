@@ -44,7 +44,7 @@ expressions get none, including `1/3.USD`, which means one over three dollars.
 show how their sweep ended and the range that ran. "No flip" covers that range only.
 
 **Fan charts.** Outcomes draws a fan chart for each item of `report.trajectories`, which the engine fills for
-a report of `(Date, number)` or `(Int, number)` pairs. "Endowment over six years" has one. The shape:
+a report of `(Date, number)` or `(Int, number)` pairs. "Endowment over six years" and "Software company runway" have some. The shape:
 
 ```json
 {

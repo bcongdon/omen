@@ -9,6 +9,7 @@ import * as view from './report.js';
 
 const MODELS = [
   ['Composed models', [['power_contract_composed.omn', 'Power contract', ['offshore_commissioning.omn']], ['offshore_commissioning.omn', 'Offshore commissioning'], ['prediction_market_kelly.omn', 'Prediction market, Kelly stake'], ['endowment_trajectory.omn', 'Endowment over six years']]],
+  ['Worked examples', [['used_van.omn', 'Used van'], ['saas_runway.omn', 'Software company runway'], ['port_buffer.omn', 'Port delays and buffer stock'], ['portfolio_glidepath.omn', 'Savings over ten years'], ['forecast_sizing.omn', 'Backing a forecaster']]],
   ['Decision theory', [['01_newcomb.omn', 'Newcomb'], ['04_ellsberg_knightian.omn', 'Ellsberg, Knightian urn'], ['05_clairvoyance_and_real_options.omn', 'Clairvoyance and real options'], ['08_imp_and_transparent_newcomb.omn', 'Imp and transparent Newcomb']]],
 ];
 const DRAFT = 250;

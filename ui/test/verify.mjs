@@ -360,6 +360,37 @@ report r = (price + toll + pair + sum) * order * share * third;
     await t.page.click('.revert'); await t.page.waitForTimeout(900); t.ok('reverting removes the old median', await count('.fan .was') === 0);
     await stray(t);
   }),
+  session('saas_runway', async t => {
+    await t.open('saas_runway');
+    const count = sel => t.page.locator(sel).count();
+    t.ok('two plans in three scenarios, each a fan', await count('.fan figure') === 6, await t.text('.fan h4'));
+    t.ok('cash is in dollars over 24 months', /2030.*2031/.test(await t.text('.fan .times')) && /USD/.test(await t.text('.fan')));
+    await t.page.locator('.fan').first().scrollIntoViewIfNeeded(); await t.shot('saas-fan');
+    t.ok('a slider keeps the unit of its bounds', await t.page.locator('.knob .unit', { hasText: 'Seat' }).count() > 0, await t.text('.knob .unit'));
+    await t.panel('decisions'); const verdict = await t.text('.verdict');
+    t.ok('regret and the hunch pick different plans', /HireEarly CDT \/ MinimaxRegret/.test(verdict) && /Bootstrap CDT \/ EU/.test(verdict), verdict); await t.shot('saas-decisions');
+    await t.panel('leverage'); t.ok('the hunch prices what to learn', /signups/.test(await t.text('#panel'))); await t.shot('saas-leverage');
+    await t.panel('tests'); t.ok('tests pass', /5 pass/.test(await t.text('.tally')), await t.text('.tally'));
+    await stray(t);
+  }),
+  session('port_buffer', async t => {
+    await t.open('port_buffer');
+    t.ok('declared units are highlighted as declarations', await t.page.locator('.editor .t-keyword', { hasText: /^unit$/ }).count() === 3);
+    await t.panel('decisions'); const verdict = await t.text('.verdict');
+    t.ok('the bulletin decides', /Clear: Wait.*Busy: Buffer.*Jammed: Air/.test(verdict), verdict); await t.shot('port-decisions');
+    await t.panel('tests'); t.ok('tests pass', /6 pass/.test(await t.text('.tally')), await t.text('.tally'));
+    await t.edit(s => s.replace('convert(on_hand, Ton)', 'on_hand + 1.Container')); await t.page.waitForTimeout(900);
+    t.ok('mixing units is an error in the page', /E-UNIT/.test(await t.text('.problems')), await t.text('.problems')); await t.shot('port-unit-error');
+    await stray(t);
+  }),
+  session('the other worked examples', async t => {
+    for (const [model, checks] of [['portfolio_glidepath', 6], ['forecast_sizing', 8], ['used_van', 0]]) {
+      await t.page.goto('about:blank'); await t.open(model);
+      t.ok(`${model} runs`, /worlds in/.test(await t.text('#status')) && await t.page.locator('.problem.error').count() === 0, await t.text('#status'));
+      if (checks) { await t.panel('tests'); t.ok(`${model} passes its tests`, new RegExp(`${checks} pass`).test(await t.text('.tally')), await t.text('.tally')); await t.panel('outcomes'); }
+      await stray(t);
+    }
+  }),
   session('fan chart', async t => {
     const rows = trajectories('r', 4), short = v => v.toLocaleString('en-US', { maximumFractionDigits: v >= 100 ? 1 : 2 });
     await t.page.addInitScript(() => localStorage.setItem('omen-top', '18'));
@@ -406,7 +437,8 @@ report r = (price + toll + pair + sum) * order * share * third;
     await t.page.setViewportSize({ width: 390, height: 844 }); await t.page.waitForTimeout(200); t.ok('fits a phone', await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)); await t.page.locator('.fan').evaluate(e => e.scrollIntoView()); await t.shot('fan-phone');
   }),
 ]);
-await browser.close();
+// Chrome sometimes never answers the close. Leaving ends it either way.
+await Promise.race([browser.close(), new Promise(ok => setTimeout(ok, 5000))]);
 server.close();
 console.log(failures ? `\n${failures} failed` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);

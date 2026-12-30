@@ -1,5 +1,6 @@
 // Fictional project and fictional tariffs. Run at 2030-01-01.
 import "offshore_commissioning.omn" as build;
+unit Share;
 enum Market { Down, Flat, Up }
 enum Phase { Building, Online }
 enum Action { Lock, Float }
