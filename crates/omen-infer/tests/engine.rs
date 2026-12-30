@@ -830,22 +830,38 @@ report r = value(under(CDT, EU, Grid(Sell, [Floor, 1], rule), gain()));
     assert_eq!(codes(&response), ["E-POLICY"], "{:#?}", response.diagnostics);
 }
 
-/// Whether an input was drawn at all tells something here, so it is not an
-/// experiment anyone could run before acting.
+/// Whether an input was drawn at all would tell something here.
 #[test]
-fn an_input_some_world_or_action_never_draws_has_no_value() {
-    let hidden = RESEARCH.replace(
+fn an_input_some_world_never_draws_has_no_value() {
+    let source = RESEARCH.replace(
         "let quality = good();",
         "let quality = if sample(\"open\", Bernoulli(guess(0.5, \"h\")), latent) { good() } else { 0 };",
     );
-    let by_action =
+    let (report, _) = run(&source);
+    let row = report.leverage.iter().find(|l| l.source.contains("good")).unwrap();
+    assert_eq!((&*row.action, row.evpi, row.rank), ("Unresolved", None, None));
+    assert!(row.reason.as_deref().unwrap().contains("never draw"), "{:?}", row.reason);
+}
+
+/// A draw has one value whatever the action, so it does not matter which
+/// candidates look at it. A key that names the action makes two draws.
+#[test]
+fn an_input_that_one_action_reads_has_the_same_value() {
+    let good = |source: &str| {
+        let (report, _) = run(source);
+        report.leverage.into_iter().find(|l| l.source.contains("good")).unwrap()
+    };
+    let lazy =
         RESEARCH.replace("let quality = good();", "").replace("quality - bar", "good() - bar");
-    for source in [hidden, by_action] {
-        let (report, _) = run(&source);
-        let row = report.leverage.iter().find(|l| l.source.contains("good")).unwrap();
-        assert_eq!((&*row.action, row.evpi, row.rank), ("Unresolved", None, None));
-        assert!(row.reason.as_deref().unwrap().contains("never draw"), "{:?}", row.reason);
-    }
+    let (always, once) = (good(RESEARCH), good(&lazy));
+    assert_eq!((always.evpi, always.lower), (once.evpi, once.lower));
+    assert!(once.evpi.unwrap() > 0.0);
+    let split = RESEARCH
+        .replace("fn good()", "fn good(way: Int)")
+        .replace("believe(\"quality\"", "believe((\"quality\", way)")
+        .replace("good();", "good(if bought { 1 } else { 0 });");
+    let split = good(&split);
+    assert_eq!((split.evpi, split.reason.as_deref()), (None, Some("several draws per world")));
 }
 
 #[test]

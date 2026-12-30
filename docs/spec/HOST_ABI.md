@@ -264,7 +264,7 @@ Canary–Cluster–Verify is Omen's proposed change process. Start with a smalle
 
 Populate variance, leverage, edge weights and flip intervals only when supported. In v0 return an Unresolved row per applicable guess or preference with null rank and estimates. Report availability in method fields. A solver must keep scenario-specific estimates separate, identify its baseline and include uncertainty. Do not rank by magnitude of a static dependency count.
 
-A leverage row for an input has `sweep: null`, and `reason` says why it has no information value: not every world or candidate draws it, several draws per world, or a ranking the estimate does not cover. A row for a constant carries `sweep`. Its `lo` and `hi` are the least and greatest factors of the constant that ran, so `stable` means only that the best actions never changed between them. `flip.value` is the constant as it is now.
+A leverage row for an input has `sweep: null`, and `reason` says why it has no information value: some worlds never draw it, several draws per world, or a ranking the estimate does not cover. A row for a constant carries `sweep`. Its `lo` and `hi` are the least and greatest factors of the constant that ran, so `stable` means only that the best actions never changed between them. `flip.value` is the constant as it is now.
 
 ## Backend experiments [v2-research]
 

@@ -11,7 +11,7 @@ use crate::run::{Reporter, counts, no_scales};
 use omen_mir::{Op, Rank, SourceId, SourceKind, Theory};
 use omen_types::Rational;
 use omen_vm::{Group, Run, Scales};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const FOLDS: usize = 5;
@@ -37,7 +37,6 @@ pub struct Rows<'a> {
 
 /// One hidden input that an analyst could learn.
 struct Factor {
-    group: Group,
     name: String,
     sources: Vec<SourceId>,
     /// Or why no world can be sorted by it.
@@ -46,9 +45,6 @@ struct Factor {
 
 const SEVERAL: &str = "several draws per world";
 const ABSENT: &str = "some worlds never draw this input";
-/// An input that not every candidate reads is no experiment to run before
-/// choosing among them.
-const PARTIAL: &str = "some candidates never draw this input";
 const NO_STUDY: &str = "information value needs expected utility under CDT or FDT, \
                         one scenario cell, paired worlds and at most 256 candidates";
 const UNRANKED: &str = "this report ranks nothing";
@@ -119,7 +115,7 @@ fn factors(reporter: &Reporter<'_>, beliefs: &[Beliefs]) -> Vec<Factor> {
             Some(values) => Ok(bins(&values)),
             None => Err(ABSENT),
         };
-        Factor { group, name, sources, bins }
+        Factor { name, sources, bins }
     };
     found.into_iter().map(describe).collect()
 }
@@ -285,7 +281,7 @@ pub fn study(
     let mut rows = Vec::new();
     if usable {
         let first = best.as_ref().map_or(0, |b| b.0);
-        rows = evpi(reporter, laws, first, &factors, &laws.tables[0].partial, stratum, &unit);
+        rows = evpi(reporter, laws, first, &factors, stratum, &unit);
     } else {
         for factor in &factors {
             let mut row = blank(reporter, stratum, factor_name(reporter, factor), &unit);
@@ -299,21 +295,12 @@ pub fn study(
     Ok(())
 }
 
-fn learnable<'f>(factor: &'f Factor, partial: &BTreeSet<Group>) -> Result<&'f Bins, &'static str> {
-    match &factor.bins {
-        Ok(_) if partial.contains(&factor.group) => Err(PARTIAL),
-        Ok(bins) => Ok(bins),
-        Err(why) => Err(why),
-    }
-}
-
 /// What each input is worth to know before choosing, most valuable first.
 fn evpi(
     reporter: &Reporter<'_>,
     laws: &Laws,
     best: usize,
     factors: &[Factor],
-    partial: &BTreeSet<Group>,
     stratum: &[String],
     unit: &str,
 ) -> Vec<Leverage> {
@@ -321,7 +308,7 @@ fn evpi(
     let scores: Vec<Vec<f64>> =
         (0..laws.candidates.len()).map(|k| laws.values(0, k).real()).collect();
     let scores: Vec<&[f64]> = scores.iter().map(Vec::as_slice).collect();
-    let known: Vec<&Bins> = factors.iter().filter_map(|f| learnable(f, partial).ok()).collect();
+    let known: Vec<&Bins> = factors.iter().filter_map(|f| f.bins.as_ref().ok()).collect();
     let (seed, name) = (reporter.engine.inputs.seed, format!("{}/evpi", reporter.root.id));
     let worlds = weights.len() as u64;
     let replicate = |index: usize| {
@@ -342,7 +329,7 @@ fn evpi(
     let mut rows = Vec::new();
     for factor in factors {
         let mut row = blank(reporter, stratum, factor_name(reporter, factor), unit);
-        match learnable(factor, partial) {
+        match &factor.bins {
             Ok(bins) => {
                 let (lower, upper) = interval(draws.iter().map(|d| d[position]).collect(), 0.05);
                 position += 1;
@@ -357,7 +344,7 @@ fn evpi(
                 }
                 .into();
             }
-            Err(why) => row.reason = Some(why.into()),
+            Err(why) => row.reason = Some((*why).into()),
         }
         rows.push(row);
     }

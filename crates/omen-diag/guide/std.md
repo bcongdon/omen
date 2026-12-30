@@ -101,8 +101,8 @@ update prior from log using Normal(v)    prior over the mean, v is the known var
                                          for a mean in U: log in U, v in U*U
 The log is the same in every world: it may not depend on a draw.
 ```
-The result is a law over the prior's values. Beta with Bernoulli, Gamma with Poisson, Normal
-with Normal and any Categorical prior stay exact. Other pairs need simulation.
+The result is a law over the prior's values. Beta or Categorical with Bernoulli,
+Gamma with Poisson and Normal with Normal stay exact. Other pairs need simulation.
 
 ## Handlers, reducers, decisions
 ```text

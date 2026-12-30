@@ -8,8 +8,7 @@ use crate::engine::{Beliefs, Engine, Evidence, Scenario, Setup, Worlds, not_a_st
 use omen_diag::{Code, Phase};
 use omen_mir::{Comparison, ComparisonId, Layout, Module, Rank, Search, Theory, TypeId};
 use omen_types::{Constraint, Rational, feasible};
-use omen_vm::{Belief, Closure, Fault, Group, Machine, Mode, Num, Plan, Role, Run, Scales, Val};
-use std::collections::BTreeSet;
+use omen_vm::{Belief, Closure, Fault, Machine, Mode, Num, Plan, Role, Run, Scales, Val};
 use std::sync::Arc;
 
 /// Marks a world that skipped the decision.
@@ -45,9 +44,6 @@ pub struct Table {
     /// EDT: for each view, whether each world acted as each candidate would.
     agrees: Vec<Vec<bool>>,
     pub beliefs: Vec<Beliefs>,
-    /// Inputs that some candidate read differently from another in some world,
-    /// or not at all.
-    pub partial: BTreeSet<Group>,
 }
 
 /// A ranked comparison.
@@ -76,33 +72,16 @@ struct Row {
     decided: Option<(Val, Val)>,
     /// Every input that some candidate read.
     beliefs: Beliefs,
-    partial: Vec<Group>,
-}
-
-/// The distinct draws among what one run read.
-fn inputs(read: &[Belief]) -> Beliefs {
-    let mut found = read.to_vec();
-    found.sort_by_key(|b| (b.group, b.address));
-    found.dedup_by_key(|b| (b.group, b.address));
-    found
 }
 
 impl Row {
-    /// Merges the inputs of another candidate and notes where they differ from
-    /// those of the first.
-    fn read(&mut self, first: &[Belief], own: Beliefs) {
-        let has = |all: &[Belief], wanted: &Belief| {
-            let key = (wanted.group, wanted.address);
-            all.binary_search_by_key(&key, |b| (b.group, b.address)).is_ok()
-        };
-        for belief in first.iter().filter(|b| !has(&own, b)) {
-            self.partial.push(belief.group);
-        }
-        for belief in own.iter().filter(|b| !has(first, b)) {
-            self.partial.push(belief.group);
-            if !has(&self.beliefs, belief) {
-                self.beliefs.push(*belief);
-                self.beliefs.sort_by_key(|b| (b.group, b.address));
+    /// Adds the draws that no earlier candidate read. A draw keeps its value
+    /// whatever the action, so one candidate reading it is enough to know it.
+    fn read(&mut self, new: &[Belief]) {
+        for belief in new {
+            let key = |b: &Belief| (b.group, b.address);
+            if let Err(at) = self.beliefs.binary_search_by_key(&key(belief), key) {
+                self.beliefs.insert(at, *belief);
             }
         }
     }
@@ -240,13 +219,8 @@ impl Engine<'_> {
         let plans: Vec<&Plan> = candidates.iter().map(|c| &c.plan).collect();
         let setup = Setup { scales: Some(scales.clone()), beliefs: true };
         let found = self.population(&cells, &setup, |machine, _| {
-            let mut row = Row {
-                runs: Vec::with_capacity(plans.len()),
-                decided: None,
-                beliefs: Vec::new(),
-                partial: Vec::new(),
-            };
-            let mut first: Beliefs = Vec::new();
+            let mut row =
+                Row { runs: Vec::with_capacity(plans.len()), decided: None, beliefs: Vec::new() };
             // CDT reruns only for actions not tried yet in this world.
             let mut tried: Vec<(Val, usize)> = Vec::new();
             let mut skipped = false;
@@ -282,12 +256,7 @@ impl Engine<'_> {
                 let value = machine.run(model, &[]);
                 machine.set_role(comparison.policy, Role::Natural);
                 let value = score(&value?)?;
-                if index == 0 {
-                    first = inputs(machine.beliefs());
-                    row.beliefs.clone_from(&first);
-                } else if machine.beliefs() != first {
-                    row.read(&first, inputs(machine.beliefs()));
-                }
+                row.read(machine.beliefs());
                 let acted = machine.acted().map(|(v, a)| (v.clone(), a.clone()));
                 row.runs.push(Outcome {
                     weight: machine.weight(),
@@ -331,7 +300,6 @@ impl Engine<'_> {
         let mut view = Vec::with_capacity(items.len());
         let mut acts: Vec<Option<Val>> = Vec::new();
         let mut beliefs = Vec::with_capacity(items.len());
-        let mut partial = BTreeSet::new();
         for (index, row) in items.into_iter().enumerate() {
             for (run, outcome) in row.runs.iter().enumerate() {
                 let weight = self.weigh(&mass, index, outcome.weight)?;
@@ -356,7 +324,6 @@ impl Engine<'_> {
                 }
             }
             beliefs.push(row.beliefs);
-            partial.extend(row.partial);
         }
         if theory == Theory::Fdt {
             view.clear();
@@ -380,7 +347,7 @@ impl Engine<'_> {
         if common {
             weights.truncate(1);
         }
-        Ok(Table { weights, values, views, view, agrees, beliefs, partial })
+        Ok(Table { weights, values, views, view, agrees, beliefs })
     }
 
     /// Turns reached weight into a share, and notes decisions that some worlds
