@@ -307,12 +307,28 @@ pub fn support(dist: &Dist) -> Run<Option<Support>> {
     Ok(Some(support))
 }
 
-fn put_value(value: &Val, out: &mut Vec<u8>) {
-    let list = |tag: u8, items: &[Val], out: &mut Vec<u8>| {
+/// Appends bytes that tell a value from every other: a tag, then parts that are
+/// fixed in width or counted. Law parameters in [`descriptor`] use them too.
+///
+/// Returns false for a value whose bytes do not identify it, which therefore
+/// must not be part of a cache key.
+pub fn encode(value: &Val, out: &mut Vec<u8>) -> bool {
+    fn count(len: usize, out: &mut Vec<u8>) {
+        out.extend_from_slice(&(len as u64).to_le_bytes());
+    }
+    fn text(text: &str, out: &mut Vec<u8>) {
+        count(text.len(), out);
+        out.extend_from_slice(text.as_bytes());
+    }
+    fn list(tag: u8, items: &[Val], out: &mut Vec<u8>) -> bool {
         out.push(tag);
-        out.extend_from_slice(&(items.len() as u64).to_le_bytes());
-        items.iter().for_each(|item| put_value(item, out));
-    };
+        count(items.len(), out);
+        items.iter().fold(true, |known, item| encode(item, out) && known)
+    }
+    fn optional(value: Option<&Val>, out: &mut Vec<u8>) -> bool {
+        out.push(u8::from(value.is_some()));
+        value.is_none_or(|value| encode(value, out))
+    }
     match value {
         Val::Unit => out.push(0),
         Val::Bool(value) => out.extend([1, u8::from(*value)]),
@@ -330,26 +346,51 @@ fn put_value(value: &Val, out: &mut Vec<u8>) {
             out.push(4);
             out.extend_from_slice(&day.to_le_bytes());
         }
-        Val::Str(text) => {
+        Val::Str(value) => {
             out.push(5);
-            out.extend_from_slice(&(text.len() as u64).to_le_bytes());
-            out.extend_from_slice(text.as_bytes());
+            text(value, out);
         }
         Val::Variant(tag, args) => {
             out.push(6);
             out.extend_from_slice(&tag.to_le_bytes());
-            list(7, args.as_deref().unwrap_or_default(), out);
+            return list(7, args.as_deref().unwrap_or_default(), out);
         }
-        Val::Product(items) => list(8, items, out),
-        Val::List(items) => list(9, items, out),
-        // Outcomes are first-order, so their text identifies the rest.
-        other => {
-            out.push(10);
-            let text = other.to_string();
-            out.extend_from_slice(&(text.len() as u64).to_le_bytes());
-            out.extend_from_slice(text.as_bytes());
+        Val::Product(items) => return list(8, items, out),
+        Val::List(items) => return list(9, items, out),
+        Val::Law(law) => {
+            out.push(12);
+            descriptor(law, out);
+        }
+        Val::Event(timing, day) => {
+            out.extend([13, *timing as u8]);
+            out.extend_from_slice(&day.to_le_bytes());
+        }
+        Val::By(parts) => {
+            out.push(14);
+            let bound = encode(&parts.0, out);
+            return optional(parts.1.as_ref(), out) && bound;
+        }
+        Val::Series(versions) => {
+            out.push(15);
+            count(versions.len(), out);
+            let mut known = true;
+            for version in versions.iter() {
+                text(&version.id, out);
+                for number in [version.event, version.available, version.revision] {
+                    out.extend_from_slice(&number.to_le_bytes());
+                }
+                known &= optional(version.value.as_ref(), out);
+            }
+            return known;
+        }
+        Val::Strata(items) => return list(16, items, out),
+        Val::Table(items) => return list(17, items, out),
+        Val::Opaque(_) => {
+            out.push(18);
+            return false;
         }
     }
+    true
 }
 
 /// Canonical bytes of a law: family, sampler version and parameters, or the
@@ -370,7 +411,9 @@ pub fn descriptor(dist: &Dist, out: &mut Vec<u8>) {
                 Law::LogNormal90 => 10,
             };
             out.extend([family, SAMPLER]);
-            args.iter().for_each(|arg| put_value(arg, out));
+            args.iter().for_each(|arg| {
+                encode(arg, out);
+            });
         }
         Dist::Particles { digest, .. } => {
             out.extend([11, SAMPLER]);

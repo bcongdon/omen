@@ -10,7 +10,8 @@ use crate::value::{Dist, Val};
 use omen_diag::{Code, Phase};
 use omen_mir::*;
 use omen_types::Rational;
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
@@ -44,6 +45,8 @@ pub struct Fit<'a> {
     pub family: Law,
     pub variance: Option<Num>,
     pub log: &'a Arc<[Val]>,
+    /// The scenario members in force, without those a prior drew.
+    pub scenario: &'a [Option<u32>],
 }
 
 /// Implemented by the inference engine.
@@ -130,12 +133,61 @@ pub struct Tally {
     pub mixed: bool,
 }
 
+/// One law and release that an address was read with.
 struct Draw {
     law: Arc<Dist>,
     release: Option<(Timing, i64)>,
     result: Val,
-    cell: u64,
+    cells: Cells,
     site: Option<SiteId>,
+    /// The last run that recorded this draw as a belief.
+    scope: u64,
+}
+
+/// Everything one address was read with. Most have a single use, so the first
+/// one is kept inline.
+struct Uses {
+    first: Draw,
+    rest: Vec<Draw>,
+}
+
+impl Uses {
+    fn iter(&self) -> impl Iterator<Item = &Draw> {
+        std::iter::once(&self.first).chain(&self.rest)
+    }
+
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut Draw> {
+        std::iter::once(&mut self.first).chain(&mut self.rest)
+    }
+}
+
+/// A set of scenario cell numbers, without allocating for the first 64.
+#[derive(Default)]
+struct Cells {
+    low: u64,
+    high: Vec<u32>,
+}
+
+impl Cells {
+    fn of(cell: u32) -> Cells {
+        let mut cells = Cells::default();
+        cells.insert(cell);
+        cells
+    }
+
+    fn has(&self, cell: u32) -> bool {
+        match cell {
+            0..64 => self.low >> cell & 1 == 1,
+            _ => self.high.contains(&cell),
+        }
+    }
+
+    fn insert(&mut self, cell: u32) {
+        match cell {
+            0..64 => self.low |= 1 << cell,
+            _ => self.high.push(cell),
+        }
+    }
 }
 
 /// Addresses are already uniform digests.
@@ -156,7 +208,7 @@ impl Hasher for Prefix {
     fn write_usize(&mut self, _: usize) {}
 }
 
-type Memo = HashMap<[u8; 32], Draw, BuildHasherDefault<Prefix>>;
+type Memo = HashMap<[u8; 32], Uses, BuildHasherDefault<Prefix>>;
 
 /// A daily process followed so far.
 struct Path {
@@ -188,8 +240,16 @@ impl Tape {
     }
 }
 
-/// Site, prior, variance, log and posterior of an update made before.
-type Known = (SiteId, Arc<Dist>, Option<Num>, Arc<[Val]>, Val);
+/// An update made before. The engine hears of each site once per scenario cell,
+/// so that it can report the fit there.
+struct Known {
+    site: SiteId,
+    cell: u32,
+    prior: Arc<Dist>,
+    variance: Option<Num>,
+    log: Arc<[Val]>,
+    posterior: Val,
+}
 
 /// A repeatable call of the current world.
 struct Called {
@@ -198,6 +258,8 @@ struct Called {
     result: Val,
     /// What its sites produced, while someone watches.
     tallies: Vec<Tally>,
+    /// The hidden inputs it read, while someone keeps them.
+    beliefs: Vec<Belief>,
 }
 
 pub struct Machine<'p> {
@@ -220,7 +282,17 @@ pub struct Machine<'p> {
     pub tape: Tape,
     mass: Rational,
     scenario: Vec<Option<u32>>,
-    cell: u64,
+    /// Axes that a prior draws. They are hidden state of one world, so they do
+    /// not tell cells apart.
+    bound: Vec<bool>,
+    /// The scenario without the bound axes, which `cell` numbers.
+    chosen: Vec<Option<u32>>,
+    cell: u32,
+    /// Every distinct choice met, so that each has its own number.
+    cells: BTreeMap<Vec<Option<u32>>, u32>,
+    /// Numbers the current run, or the call being remembered.
+    scope: u64,
+    scopes: u64,
     roles: Vec<Role>,
     scales: Scales,
     weight: Num,
@@ -248,6 +320,19 @@ fn merge(watch: &mut Vec<Tally>, new: Tally) {
     }
 }
 
+/// One address was read two ways in one scenario cell.
+fn clash(address: [u8; 32], known: &Draw, law: Arc<Dist>) -> Box<Fault> {
+    let same = Arc::ptr_eq(&known.law, &law) || known.law == law;
+    let what = if same { "two release dates" } else { "two laws" };
+    let message = format!("One draw address was used with {what} in one world.");
+    let mut fault = Fault::new(Code::EKey, Phase::Vm, message)
+        .context("address", &blake3::Hash::from(address).to_hex()[..16])
+        .context("first", Val::Law(known.law.clone()))
+        .context("second", Val::Law(law));
+    fault.other = known.site;
+    fault
+}
+
 fn broken(what: &str) -> Box<Fault> {
     Fault::internal(format!("The machine found {what}."))
 }
@@ -272,7 +357,12 @@ impl<'p> Machine<'p> {
             tape: Tape::default(),
             mass: Rational::ONE,
             scenario: vec![None; module.axes.len()],
+            bound: vec![false; module.axes.len()],
+            chosen: vec![None; module.axes.len()],
             cell: 0,
+            cells: BTreeMap::from([(vec![None; module.axes.len()], 0)]),
+            scope: 0,
+            scopes: 0,
             roles: vec![Role::Natural; module.policies.len()],
             scales: Arc::from([]),
             weight: Num::ONE,
@@ -299,9 +389,7 @@ impl<'p> Machine<'p> {
         self.calls.clear();
         self.tape.next = 0;
         self.mass = Rational::ONE;
-        if let Some(beliefs) = &mut self.beliefs {
-            beliefs.clear();
-        }
+        self.bound.fill(false);
         self.reset();
         self.watched.clear();
     }
@@ -309,6 +397,10 @@ impl<'p> Machine<'p> {
     /// Starts another run in the same world, which keeps its draws.
     pub fn reset(&mut self) {
         self.settle();
+        self.new_scope();
+        if let Some(beliefs) = &mut self.beliefs {
+            beliefs.clear();
+        }
         self.stack.clear();
         self.weight = Num::ONE;
         self.acted = None;
@@ -329,10 +421,22 @@ impl<'p> Machine<'p> {
     }
 
     fn renumber(&mut self) {
-        self.cell = self
-            .scenario
-            .iter()
-            .fold(0, |n, member| n * 31 + member.map_or(0, |m| u64::from(m) + 1));
+        let unbound = self.scenario.iter().zip(&self.bound);
+        self.chosen.clear();
+        self.chosen.extend(unbound.map(|(member, bound)| member.filter(|_| !bound)));
+        self.cell = match self.cells.get(self.chosen.as_slice()) {
+            Some(cell) => *cell,
+            None => {
+                let next = self.cells.len() as u32;
+                self.cells.insert(self.chosen.clone(), next);
+                next
+            }
+        };
+    }
+
+    fn new_scope(&mut self) {
+        self.scopes += 1;
+        self.scope = self.scopes;
     }
 
     pub fn set_role(&mut self, policy: PolicyId, role: Role) {
@@ -348,6 +452,7 @@ impl<'p> Machine<'p> {
         self.beliefs = Some(Vec::new());
     }
 
+    /// The hidden inputs that this run read, in order. One may appear twice.
     pub fn beliefs(&self) -> &[Belief] {
         self.beliefs.as_deref().unwrap_or_default()
     }
@@ -421,6 +526,12 @@ impl<'p> Machine<'p> {
     /// Whether any factor so far was a number instead of an event.
     pub fn scored(&self) -> bool {
         self.scored
+    }
+
+    /// Forgets the observations met, so that the next run is judged alone.
+    pub fn clear_evidence(&mut self) {
+        self.observed.clear();
+        self.scored = false;
     }
 
     /// Observation sites reached so far, in order of first use.
@@ -541,6 +652,9 @@ impl<'p> Machine<'p> {
             if let Some(watch) = &mut self.watch {
                 known.tallies.iter().for_each(|t| merge(watch, *t));
             }
+            if let Some(beliefs) = &mut self.beliefs {
+                beliefs.extend_from_slice(&known.beliefs);
+            }
             self.stack.truncate(base);
             return Ok(result);
         }
@@ -548,7 +662,13 @@ impl<'p> Machine<'p> {
         self.stack.resize(base + slots, Val::Unit);
         let before = self.watch.as_mut().map(std::mem::take);
         let inside = self.calls.len();
+        // A scope of its own records every input the call reads.
+        let outer = self.scope;
+        let start = self.beliefs().len();
+        self.new_scope();
         let result = self.execute(code, base)?;
+        self.scope = outer;
+        let beliefs = self.beliefs()[start..].to_vec();
         // This result stands for every call made on the way to it.
         self.calls.truncate(inside);
         let mut tallies = Vec::new();
@@ -557,7 +677,7 @@ impl<'p> Machine<'p> {
             tallies.iter().for_each(|t| merge(watch, *t));
         }
         if self.calls.len() < KEPT {
-            self.calls.push(Called { code, args, result: result.clone(), tallies });
+            self.calls.push(Called { code, args, result: result.clone(), tallies, beliefs });
         }
         Ok(result)
     }
@@ -849,9 +969,11 @@ impl<'p> Machine<'p> {
                 let member = self.draw(law, None, Some(*site), group)?;
                 let member = member.number().and_then(Num::to_i64).unwrap_or(0) as u32;
                 let before = self.scenario[axis.index()].replace(member);
+                let was = std::mem::replace(&mut self.bound[axis.index()], true);
                 self.renumber();
                 let result = self.enter_block(*model, base);
                 self.scenario[axis.index()] = before;
+                self.bound[axis.index()] = was;
                 self.renumber();
                 result?
             }
@@ -951,11 +1073,16 @@ impl<'p> Machine<'p> {
         variance: Option<Num>,
     ) -> Run<Val> {
         let Val::List(log) = log else { return Err(broken("a log that is not a list")) };
-        let known = self.fits.iter().find(|(s, p, v, l, _)| {
-            *s == site && *v == variance && (Arc::ptr_eq(l, &log) || *l == log) && *p == prior
+        let cell = self.cell;
+        let known = self.fits.iter().find(|k| {
+            k.site == site
+                && k.cell == cell
+                && k.variance == variance
+                && (Arc::ptr_eq(&k.log, &log) || k.log == log)
+                && k.prior == prior
         });
-        if let Some((.., posterior)) = known {
-            return Ok(posterior.clone());
+        if let Some(known) = known {
+            return Ok(known.posterior.clone());
         }
         // A dated log holds records, whose last field is the observation.
         let bare = |item: &Val| match item {
@@ -963,11 +1090,13 @@ impl<'p> Machine<'p> {
             item => item.clone(),
         };
         let plain: Arc<[Val]> = log.iter().map(bare).collect();
-        let fit = Fit { site, prior: &prior, family, variance, log: &plain };
+        let scenario = &self.chosen;
+        let fit = Fit { site, prior: &prior, family, variance, log: &plain, scenario };
         let posterior = Val::Law(self.engine.fit(fit)?);
         const KEPT: usize = 64;
         if self.fits.len() < KEPT {
-            self.fits.push((site, prior, variance, log, posterior.clone()));
+            let posterior = posterior.clone();
+            self.fits.push(Known { site, cell, prior, variance, log, posterior });
         }
         Ok(posterior)
     }
@@ -1005,25 +1134,31 @@ impl<'p> Machine<'p> {
         group: Option<Group>,
     ) -> Run<Val> {
         let address = self.stream.seal().0;
-        if let Some(known) = self.memo.get_mut(&address) {
-            let same = Arc::ptr_eq(&known.law, &law) || known.law == law;
-            if same && known.release == release {
-                known.cell = self.cell;
-                return Ok(known.result.clone());
-            }
-            // Another scenario is another set of worlds.
-            if known.cell == self.cell {
-                let what = if same { "two release dates" } else { "two laws" };
-                let mut fault = Fault::new(
-                    Code::EKey,
-                    Phase::Vm,
-                    format!("One draw address was used with {what} in one world."),
-                )
-                .context("address", &blake3::Hash::from(address).to_hex()[..16])
-                .context("first", Val::Law(known.law.clone()))
-                .context("second", Val::Law(law));
-                fault.other = known.site;
-                return Err(fault);
+        let (cell, scope) = (self.cell, self.scope);
+        let alike = |law: &Arc<Dist>, known: &Draw| {
+            (Arc::ptr_eq(&known.law, law) || known.law == *law) && known.release == release
+        };
+        if let Some(entry) = self.memo.get_mut(&address) {
+            let found = if let Some(known) = entry.iter_mut().find(|d| d.cells.has(cell)) {
+                if !alike(&law, known) {
+                    return Err(clash(address, known, law));
+                }
+                Some(known)
+            } else {
+                // Another scenario is another set of worlds, so it may differ.
+                let same = entry.iter_mut().find(|d| alike(&law, d));
+                same.map(|known| {
+                    known.cells.insert(cell);
+                    known
+                })
+            };
+            if let Some(known) = found {
+                let fresh = std::mem::replace(&mut known.scope, scope) != scope;
+                let result = known.result.clone();
+                if fresh {
+                    self.believed(group, &address, &result);
+                }
+                return Ok(result);
             }
         }
         let result = match self.inputs.mode {
@@ -1031,19 +1166,31 @@ impl<'p> Machine<'p> {
             Mode::Exact => self.branch(&law)?,
         };
         self.note(&address, &law, &result);
-        if let (Some(kept), Some(group)) = (&mut self.beliefs, group) {
-            let value = match &result {
-                Val::Num(value) => Some(value.to_f64()),
-                Val::Bool(value) => Some(f64::from(u8::from(*value))),
-                Val::Variant(tag, None) => Some(f64::from(*tag)),
-                _ => None,
-            };
-            let address = u64::from_le_bytes(address[..8].try_into().expect("eight bytes"));
-            kept.extend(value.map(|value| Belief { group, address, value }));
-        }
-        let cell = self.cell;
-        self.memo.insert(address, Draw { law, release, result: result.clone(), cell, site });
+        self.believed(group, &address, &result);
+        let cells = Cells::of(cell);
+        self.remember(address, Draw { law, release, result: result.clone(), cells, site, scope });
         Ok(result)
+    }
+
+    fn remember(&mut self, address: [u8; 32], draw: Draw) {
+        match self.memo.entry(address) {
+            Entry::Occupied(entry) => entry.into_mut().rest.push(draw),
+            Entry::Vacant(entry) => {
+                entry.insert(Uses { first: draw, rest: Vec::new() });
+            }
+        }
+    }
+
+    fn believed(&mut self, group: Option<Group>, address: &[u8; 32], result: &Val) {
+        let (Some(kept), Some(group)) = (&mut self.beliefs, group) else { return };
+        let value = match result {
+            Val::Num(value) => Some(value.to_f64()),
+            Val::Bool(value) => Some(f64::from(u8::from(*value))),
+            Val::Variant(tag, None) => Some(f64::from(*tag)),
+            _ => None,
+        };
+        let address = u64::from_le_bytes(address[..8].try_into().expect("eight bytes"));
+        kept.extend(value.map(|value| Belief { group, address, value }));
     }
 
     fn note(&mut self, address: &[u8; 32], law: &Dist, result: &Val) {
@@ -1085,12 +1232,6 @@ impl<'p> Machine<'p> {
     fn measure(&mut self, law: Arc<Dist>, release: i64, site: SiteId) -> Run<Val> {
         let release = Some((Timing::At, release));
         if self.inputs.mode == Mode::Exact {
-            // Noise that cannot change the outcome needs no branch.
-            if let Some(support) = laws::support(&law)? {
-                if let [(value, _)] = support.as_slice() {
-                    return Ok(value.clone());
-                }
-            }
             return self.coupled(law, release, site);
         }
         let base = Arc::new(Dist::Named(Law::Uniform01, Vec::new()));
@@ -1118,14 +1259,18 @@ impl<'p> Machine<'p> {
                 .context("limit", "2^127")
         };
         let address = self.stream.seal().0;
-        let (low, high) = match self.memo.get(&address) {
-            Some(known) if known.release != release && known.cell == self.cell => {
-                let message = "One draw address was used with two release dates in one world.";
-                let mut fault = Fault::new(Code::EKey, Phase::Vm, message);
-                fault.other = known.site;
-                return Err(fault);
-            }
-            Some(Draw { result: Val::Product(ends), .. }) => {
+        let cell = self.cell;
+        let entry = self.memo.get(&address);
+        let used = entry.and_then(|e| e.iter().find(|d| d.cells.has(cell)));
+        if let Some(known) = used.filter(|d| d.release != release) {
+            let message = "One draw address was used with two release dates in one world.";
+            let mut fault = Fault::new(Code::EKey, Phase::Vm, message);
+            fault.other = known.site;
+            return Err(fault);
+        }
+        // The first use holds the interval that the reads so far left open.
+        let (low, high) = match entry.map(|e| &e.first.result) {
+            Some(Val::Product(ends)) => {
                 let end = |i: usize| ends[i].number().expect("ends are numbers").exact();
                 (end(0)?, end(1)?)
             }
@@ -1157,8 +1302,21 @@ impl<'p> Machine<'p> {
         let (value, _, a, b) = parts.swap_remove(index);
         self.note(&address, &law, &value);
         let ends = Val::Product(Arc::from([Val::Num(Num::Rat(a)), Val::Num(Num::Rat(b))]));
-        let draw = Draw { law, release, result: ends, cell: self.cell, site: Some(site) };
-        self.memo.insert(address, draw);
+        let scope = self.scope;
+        let unused = |law| {
+            let cells = Cells::of(cell);
+            Draw { law, release, result: Val::Unit, cells, site: Some(site), scope }
+        };
+        match self.memo.get_mut(&address) {
+            Some(entry) => {
+                entry.first.result = ends;
+                let same = entry.iter_mut().find(|d| d.release == release);
+                if same.map(|known| known.cells.insert(cell)).is_none() {
+                    entry.rest.push(unused(law));
+                }
+            }
+            None => self.remember(address, Draw { result: ends, ..unused(law) }),
+        }
         Ok(value)
     }
 
