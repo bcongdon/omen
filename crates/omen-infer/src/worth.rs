@@ -187,9 +187,9 @@ impl Tail {
             return 0.0;
         }
         let mut chosen = Vec::with_capacity(FOLDS);
-        for fold in 0..FOLDS {
+        for (fold, held) in total.iter().enumerate() {
             let short = self.shortfalls(&others(&mass, fold), &others(&sum, fold));
-            chosen.push(self.choose(&short, width, self.share * (all - total[fold])));
+            chosen.push(self.choose(&short, width, self.share * (all - held)));
         }
         let informed = |row: usize| chosen[row % FOLDS].1[bins.of[row] as usize];
         let blind = |row: usize| chosen[row % FOLDS].0;

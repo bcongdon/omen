@@ -227,6 +227,8 @@ fn simulations_match_the_command_line() {
             cases.push(case_of(&name, op, options, json!([]), &flags));
         }
     }
+    let joint = "crates/omen-testgen/tests/models/joint.omn";
+    cases.push(case_of(joint, "run", options.clone(), json!([]), &flags));
     for name in programs("tests/decision-theory") {
         for op in ["check", "test"] {
             cases.push(case_of(&name, op, json!({}), json!([]), &[]));

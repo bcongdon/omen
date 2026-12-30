@@ -172,12 +172,12 @@ impl Reporter<'_> {
         };
         let body = |machine: &mut Machine<'_>, index: usize| {
             let (mut kept, mut beliefs) = (Vec::with_capacity(runs), Vec::new());
-            for run in 0..runs {
+            for (run, axis) in axes[index].iter().enumerate() {
                 if runs > 1 {
                     machine.reset();
                 }
                 let value = visit(machine, index, run)?;
-                kept.push(keep(machine, value, &axes[index][run])?);
+                kept.push(keep(machine, value, axis)?);
                 beliefs.extend_from_slice(machine.beliefs());
             }
             Ok((kept, beliefs))
@@ -185,14 +185,14 @@ impl Reporter<'_> {
         let wide = |machine: &mut Machine<'_>, index: usize, live: u64| {
             let row = |_| (Vec::with_capacity(runs), Vec::new());
             let mut rows: Vec<(Vec<(f64, Kept)>, Beliefs)> = each(live).map(row).collect();
-            for run in 0..runs {
+            for (run, axis) in axes[index].iter().enumerate() {
                 if runs > 1 {
                     machine.reset_lanes(live);
                 }
                 let values = together(machine, index, run, live)?;
                 for ((lane, value), row) in each(live).zip(values).zip(&mut rows) {
                     machine.on(lane, |machine| {
-                        row.0.push(keep(machine, value, &axes[index][run])?);
+                        row.0.push(keep(machine, value, axis)?);
                         row.1.extend_from_slice(machine.beliefs());
                         Ok::<_, Box<Fault>>(())
                     })?;

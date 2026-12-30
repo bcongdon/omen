@@ -33,10 +33,10 @@ pub fn cholesky(matrix: &[Vec<f64>]) -> Result<Vec<Vec<f64>>, String> {
         }
     }
     let mut lower: Vec<Vec<f64>> = Vec::with_capacity(n);
-    for i in 0..n {
+    for (i, given) in matrix.iter().enumerate() {
         let mut row = Vec::with_capacity(i + 1);
         for j in 0..=i {
-            let mut rest = matrix[i][j];
+            let mut rest = given[j];
             for k in 0..j {
                 let other: f64 = if i == j { row[k] } else { lower[j][k] };
                 rest -= row[k] * other;
