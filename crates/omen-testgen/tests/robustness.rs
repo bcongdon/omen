@@ -39,10 +39,14 @@ fn token_mutations_never_break_the_pipeline() {
             text = mutate::tokens(&mut rng, &text);
         }
         files.insert(seed.entry.clone(), text);
-        caught(|| fuzz::program(&seed.entry, &files))
-            .map(|why| format!("case {case}: {why}\n{}", files[&seed.entry]))
+        let mut ran = false;
+        let failure = caught(|| ran = fuzz::program(&seed.entry, &files))
+            .map(|why| format!("case {case}: {why}\n{}", files[&seed.entry]));
+        (ran, failure)
     });
-    let failures: Vec<String> = failures.into_iter().flatten().collect();
+    let ran = failures.iter().filter(|r| r.0).count();
+    println!("{ran} of {} token mutants checked and ran", failures.len());
+    let failures: Vec<String> = failures.into_iter().filter_map(|r| r.1).collect();
     assert!(failures.is_empty(), "{} failures, first:\n{}", failures.len(), failures[0]);
 }
 

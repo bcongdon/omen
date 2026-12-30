@@ -12,7 +12,8 @@ pub fn source(data: &[u8]) {
 }
 
 /// Every phase over a file map. No phase may panic or report a compiler defect.
-pub fn program(entry: &str, files: &std::collections::BTreeMap<String, String>) {
+/// True if the program checked, so it also ran.
+pub fn program(entry: &str, files: &std::collections::BTreeMap<String, String>) -> bool {
     if let Some(text) = files.get(entry) {
         let file = omen_diag::SourceFile::new(entry, text);
         if let Ok(formatted) = omen_syntax::format_source(&file) {
@@ -23,6 +24,7 @@ pub fn program(entry: &str, files: &std::collections::BTreeMap<String, String>) 
     }
     let checked = omen_mir::check(entry, files);
     internal(&checked.diagnostics);
+    let ran = checked.compiled.is_some();
     if let Some(compiled) = checked.compiled {
         let bytes = compiled.module.encode();
         let decoded = Module::decode(&bytes).expect("a compiled module decodes");
@@ -31,6 +33,7 @@ pub fn program(entry: &str, files: &std::collections::BTreeMap<String, String>) 
         internal(&omen_infer::respond_test(entry, files, &options, &[]).diagnostics);
         internal(&omen_infer::respond_run(entry, files, &options, &[]).diagnostics);
     }
+    ran
 }
 
 fn internal(diagnostics: &[omen_diag::Diagnostic]) {

@@ -19,8 +19,8 @@ fn observes(e: &Expr) -> bool {
     matches!(*e.kind, Kind::Observe(_)) || e.children().into_iter().any(observes)
 }
 
-/// Estimates compared for one program.
-fn check(seed: u64) -> Result<u64, String> {
+/// Estimates compared for one program, or `None` if it gave no report.
+fn check(seed: u64) -> Result<Option<u64>, String> {
     let program = r#gen::program(seed);
     let source = program.print(Roots::Reports);
     let response = omen_infer::respond_run(ENTRY, &files(&source), &options(WORLDS), &[]);
@@ -28,7 +28,7 @@ fn check(seed: u64) -> Result<u64, String> {
     if let Some(d) = internal {
         return Err(format!("seed {seed}: E-INTERNAL: {}\n{source}", d.message));
     }
-    let Some(report) = &response.report else { return Ok(0) };
+    let Some(report) = &response.report else { return Ok(None) };
     let interp = Interp::new(&program);
     let mut compared = 0;
     let mut near = |name: String, found: &Value, exact: f64, width: f64| {
@@ -89,13 +89,16 @@ fn check(seed: u64) -> Result<u64, String> {
             _ => {}
         }
     }
-    Ok(compared)
+    Ok(Some(compared))
 }
 
 #[test]
 fn sampled_estimates_stay_near_exact_answers() {
     let results = par_map(cases(150), check);
-    let compared: u64 = results.iter().filter_map(|r| r.as_ref().ok()).sum();
+    let passed = || results.iter().filter_map(|r| r.as_ref().ok());
+    let compared: u64 = passed().filter_map(|c| *c).sum();
+    let unrun = passed().filter(|c| c.is_none()).count();
+    println!("{} programs, {unrun} without a report, {compared} estimates compared", results.len());
     let failures: Vec<&String> = results.iter().filter_map(|r| r.as_ref().err()).collect();
     assert!(failures.is_empty(), "{} programs differ, first:\n{}", failures.len(), failures[0]);
     assert!(compared > cases(150), "only {compared} estimates were compared");
