@@ -16,10 +16,10 @@ use std::sync::Arc;
 /// Worlds that run together.
 pub const LANES: usize = 64;
 
-pub(crate) type Column = [f64; LANES];
+pub(crate) use crate::plan::Column;
 
 /// From here on neighbouring integers can share a binary64.
-const WHOLE: f64 = 9_007_199_254_740_992.0;
+pub(crate) const WHOLE: f64 = 9_007_199_254_740_992.0;
 
 /// Why 64 worlds cannot go on together. They then run one by one, which also
 /// finds the first fault and its context.
@@ -111,7 +111,7 @@ pub(crate) fn has(lanes: u64, lane: usize) -> bool {
     lanes >> lane & 1 == 1
 }
 
-fn whole(value: Rational) -> bool {
+pub(crate) fn whole(value: Rational) -> bool {
     value.is_integer() && value.numerator().unsigned_abs() < WHOLE as u128
 }
 
@@ -139,6 +139,11 @@ impl Nums {
             all.rational = Some(Rationals::Lanes(held));
         }
         all
+    }
+
+    /// The exact lanes, and whether some of them is not just its binary64.
+    pub(crate) fn exactness(&self) -> (u64, bool) {
+        (self.exact, self.rational.is_some())
     }
 
     fn get(&self, lane: usize) -> Num {
@@ -197,6 +202,11 @@ impl Wide {
 
     pub(crate) fn real(x: Column) -> Wide {
         Wide::Num(Arc::new(Nums { x, exact: 0, rational: None }))
+    }
+
+    /// Numbers of which some lanes are integers below 2^53.
+    pub(crate) fn column(x: &Column, exact: u64) -> Wide {
+        Wide::Num(Arc::new(Nums { x: *x, exact, rational: None }))
     }
 
     /// Exact integers, all smaller than 2^53.
@@ -664,7 +674,7 @@ fn test(a: Side<'_>, b: Side<'_>, f: impl Fn(f64, f64) -> bool) -> u64 {
 }
 
 /// Joins 64 bytes of zero or one into bits.
-fn pack(bytes: &[u8; LANES]) -> u64 {
+pub(crate) fn pack(bytes: &[u8; LANES]) -> u64 {
     let (words, _) = bytes.as_chunks::<8>();
     words.iter().enumerate().fold(0, |all, (at, word)| {
         // Byte k lands in bit 56 + k, and no two sums meet.

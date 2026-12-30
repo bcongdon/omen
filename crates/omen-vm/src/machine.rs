@@ -20,6 +20,8 @@ use std::sync::Arc;
 
 mod lanes;
 
+pub use lanes::Kernels;
+
 /// Largest number of leaves an exact root may visit.
 pub const LEAF_LIMIT: u64 = 65_536;
 
@@ -556,6 +558,8 @@ pub struct Machine<'p> {
     reuse: Option<Reuse<'p>>,
     /// Worlds that run together.
     shared: lanes::Shared,
+    /// Compiled stretches of code, for groups of worlds.
+    kernels: Option<&'p Kernels<'p>>,
 }
 
 fn merge(watch: &mut Vec<Tally>, new: Tally) {
@@ -613,6 +617,7 @@ impl<'p> Machine<'p> {
             focus: vec![None; module.axes.len()],
             reuse: None,
             shared: lanes::Shared::default(),
+            kernels: None,
         }
     }
 
@@ -987,6 +992,11 @@ impl<'p> Machine<'p> {
     }
 
     // ---- reuse ----------------------------------------------------------
+
+    /// Lets groups of worlds run compiled code.
+    pub fn set_kernels(&mut self, kernels: Option<&'p Kernels<'p>>) {
+        self.kernels = kernels;
+    }
 
     /// Answers repeatable calls from a bank of rows, and adds to it. Only for
     /// simulated populations without a trace, in which each world is entered

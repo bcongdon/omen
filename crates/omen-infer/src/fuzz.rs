@@ -2,12 +2,42 @@
 
 use crate::{engine, snapshot};
 use omen_mir::CodeId;
-use omen_vm::{Inputs, LANES, Machine, Mode, Num, Program, Run, Val, codec, each};
+use omen_vm::plan::{Kernel, Loops, Plan};
+use omen_vm::{
+    Inputs, Kernels, LANES, Machine, Mode, Num, Program, Run, Val, WorldExecutor, codec, each,
+};
+
+/// Lanes that compile whatever they can at once.
+struct Eager;
+
+impl WorldExecutor for Eager {
+    fn name(&self) -> &'static str {
+        "eager"
+    }
+
+    fn width(&self) -> usize {
+        LANES
+    }
+
+    fn compile(&self, plan: &Plan) -> Option<Box<dyn Kernel>> {
+        Some(Box::new(Loops(plan.clone())))
+    }
+
+    fn patience(&self) -> u32 {
+        1
+    }
+}
 
 /// Runs every root of a verified module for a few worlds, so that fuzzing can
 /// reach the machine and the engine from a decoded module. Faults are expected.
 pub fn execute(module: omen_mir::Module, worlds: u64) {
+    execute_on(module, worlds, &Eager);
+}
+
+/// [`execute`] with an executor whose compiled code is to be tried.
+pub fn execute_on(module: omen_mir::Module, worlds: u64, executor: &dyn WorldExecutor) {
     let program = Program::new(module);
+    let kernels = Kernels::new(&program, executor);
     let module = &program.module;
     let as_of = 21_915;
     let mut inputs =
@@ -53,6 +83,10 @@ pub fn execute(module: omen_mir::Module, worlds: u64) {
             }
             if mode == Mode::Sampled {
                 together(&mut engine.machine(), root.code, &alone);
+                let mut compiled = engine.machine();
+                compiled.set_kernels(Some(&kernels));
+                // The first round makes regions and later ones meet them.
+                (0..3).for_each(|_| together(&mut compiled, root.code, &alone));
             }
         }
     }

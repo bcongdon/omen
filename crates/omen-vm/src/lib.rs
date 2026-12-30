@@ -14,6 +14,7 @@ pub mod laws;
 mod machine;
 pub mod math;
 pub mod num;
+pub mod plan;
 mod program;
 pub mod reuse;
 pub mod rng;
@@ -24,8 +25,8 @@ pub use executor::{Scalar, Soa64, WorldExecutor};
 pub use facts::Facts;
 pub use fault::{Fault, Run};
 pub use machine::{
-    Belief, Closure, Engine, Fit, FitUse, Group, LEAF_LIMIT, Machine, Plan, Query, Role, Scales,
-    Spot, Tally, Tape, Verdict,
+    Belief, Closure, Engine, Fit, FitUse, Group, Kernels, LEAF_LIMIT, Machine, Plan, Query, Role,
+    Scales, Spot, Tally, Tape, Verdict,
 };
 pub use num::{Mode, Num};
 pub use program::{Inputs, Program};

@@ -697,5 +697,9 @@ fn backends_answer_alike() {
     assert!(log(&scalar).starts_with("omen: backend: scalar, 0 worlds together, 0 again"));
     let jit = run(&["--jit"]);
     assert_eq!(plain.stdout, jit.stdout);
-    assert!(log(&jit).starts_with("omen: running without a JIT"), "{}", log(&jit));
+    let begins = match cfg!(feature = "jit") {
+        true => "omen: backend: jit, 600 worlds together, 0 again",
+        false => "omen: running without a JIT",
+    };
+    assert!(log(&jit).starts_with(begins), "{}", log(&jit));
 }

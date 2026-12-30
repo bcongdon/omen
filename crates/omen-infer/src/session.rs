@@ -6,7 +6,7 @@ use crate::{DEFAULT_AS_OF, DEFAULT_WORLDS, Files, Host, Options};
 use omen_diag::{Code, Diagnostic, Op, Phase, SourceMap, Span};
 use omen_mir::{Compiled, HookId};
 use omen_types::parse_date;
-use omen_vm::{Bank, Fault, Inputs, Mode, Program, Val};
+use omen_vm::{Bank, Fault, Inputs, Kernels, Mode, Program, Val};
 
 /// Seed, date and size of a run.
 #[derive(Clone, Debug, PartialEq)]
@@ -134,6 +134,11 @@ impl Session {
     /// Rows of repeatable calls for every root of this session.
     pub fn bank<'s>(&'s self, host: &Host<'s>) -> Option<Bank<'s>> {
         host.reuse.then(|| Bank::new(&self.program, &self.inputs, host.store))
+    }
+
+    /// Compiled code for groups of worlds, shared by every root.
+    pub fn kernels<'s>(&'s self, host: &Host<'s>) -> Kernels<'s> {
+        Kernels::new(&self.program, host.executor)
     }
 
     pub fn as_of(&self) -> String {

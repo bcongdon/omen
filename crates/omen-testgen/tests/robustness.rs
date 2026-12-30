@@ -65,6 +65,7 @@ fn trace(case: u64) {
 }
 
 fn verified_modules_never_panic(n: u64, damage: impl Fn(&mut Rng, &Module) -> Vec<u8> + Sync) {
+    let jit = &omen_jit::Jit::eager();
     let modules = modules();
     assert!(modules.len() > 20);
     let results = par_map(n, |case| {
@@ -76,7 +77,8 @@ fn verified_modules_never_panic(n: u64, damage: impl Fn(&mut Rng, &Module) -> Ve
         let failure = caught(|| {
             if let Ok(module) = Module::decode(&bytes) {
                 verified = true;
-                omen_infer::execute(module, 8);
+                omen_infer::execute(module.clone(), 8);
+                omen_infer::execute_on(module, 8, jit);
             }
         });
         (verified, failure.map(|why| format!("case {case}, module {which}: {why}")))

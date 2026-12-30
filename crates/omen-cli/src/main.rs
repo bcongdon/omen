@@ -6,6 +6,7 @@ mod files;
 
 use args::{Backend, Cache, Command, Format};
 use omen_diag::{Code, Diagnostic, Op, Phase, Response, SourceMap, guide, render_human_all};
+use omen_infer::plan::{Kernel, Plan};
 use omen_infer::{
     Host, Scalar, Soa64, Stop, Store, WorldExecutor, human, report::RunReport,
     snapshot::parse_strict,
@@ -157,11 +158,7 @@ impl Counted {
         let inner: Box<dyn WorldExecutor> = match backend {
             Backend::Scalar => Box::new(Scalar),
             Backend::Soa => Box::new(Soa64),
-            Backend::Jit => {
-                let _ =
-                    writeln!(std::io::stderr(), "omen: running without a JIT: this build has none");
-                Box::new(Soa64)
-            }
+            Backend::Jit => compiler(),
         };
         let (together, faults) = (AtomicU64::new(0), AtomicU64::new(0));
         Counted { inner, together, faults, unfit: Mutex::default() }
@@ -175,6 +172,14 @@ impl WorldExecutor for Counted {
 
     fn width(&self) -> usize {
         self.inner.width()
+    }
+
+    fn compile(&self, plan: &Plan) -> Option<Box<dyn Kernel>> {
+        self.inner.compile(plan)
+    }
+
+    fn patience(&self) -> u32 {
+        self.inner.patience()
     }
 
     fn ran(&self, worlds: usize, outcome: Result<(), Stop>) {
@@ -196,8 +201,26 @@ impl std::fmt::Display for Counted {
         let (together, faults) = (self.together.load(Relaxed), self.faults.load(Relaxed));
         write!(f, "{}, {together} worlds together, {faults} again after a fault", self.name())?;
         let unfit = self.unfit.lock().unwrap_or_else(PoisonError::into_inner);
-        unfit.iter().try_for_each(|(what, worlds)| write!(f, ", {worlds} again after {what}"))
+        unfit.iter().try_for_each(|(what, worlds)| write!(f, ", {worlds} again after {what}"))?;
+        let note = self.inner.note();
+        if note.is_empty() { Ok(()) } else { write!(f, ", {note}") }
     }
+}
+
+/// The JIT, or what runs in its place. Both give the same answers.
+#[cfg(feature = "jit")]
+fn compiler() -> Box<dyn WorldExecutor> {
+    let jit = omen_jit::Jit::new();
+    if !jit.works() {
+        let _ = writeln!(std::io::stderr(), "omen: running without a JIT: it has no code for here");
+    }
+    Box::new(jit)
+}
+
+#[cfg(not(feature = "jit"))]
+fn compiler() -> Box<dyn WorldExecutor> {
+    let _ = writeln!(std::io::stderr(), "omen: running without a JIT: this build has none");
+    Box::new(Soa64)
 }
 
 /// Runs with the store that the flags ask for. A store that cannot be used is

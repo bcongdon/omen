@@ -21,12 +21,13 @@ mod trajectory;
 #[doc(hidden)]
 pub use engine::{Schedule, with_schedule};
 #[doc(hidden)]
-pub use fuzz::execute;
+pub use fuzz::{execute, execute_on};
 
 use engine::Means;
 use omen_diag::{Code, Diagnostic, Op, Phase, Response};
 use omen_mir::{Compiled, RootKind};
-pub use omen_vm::{Kind, Scalar, Soa64, Stop, Store, WorldExecutor};
+
+pub use omen_vm::{Kind, Scalar, Soa64, Stop, Store, WorldExecutor, plan};
 use replay::{Token, differs};
 use session::{Session, Settings};
 use std::collections::BTreeMap;
@@ -99,7 +100,8 @@ pub fn respond_run_on(
         Err(diagnostics) => return Response::new(Op::Run, diagnostics, None),
     };
     let bank = session.bank(host);
-    let means = Means { bank: bank.as_ref(), executor: host.executor };
+    let kernels = session.kernels(host);
+    let means = Means::new(bank.as_ref(), &kernels, host.executor);
     let mut diagnostics = session.warnings.clone();
     let mut report = run::header(&session);
     let mut graph = None;
@@ -206,7 +208,8 @@ fn test(
     };
     let session = Session::open(entry, files, settings, data, host, checks)?;
     let bank = session.bank(host);
-    let means = Means { bank: bank.as_ref(), executor: host.executor };
+    let kernels = session.kernels(host);
+    let means = Means::new(bank.as_ref(), &kernels, host.executor);
     let campaign = match &token {
         None => campaign::all(&session, means),
         Some(token) => campaign::replay(&session, token, means).map_err(one)?,
@@ -257,7 +260,8 @@ pub fn respond_xray_on(
         Err(diagnostics) => return Response::new(Op::Xray, diagnostics, None),
     };
     let bank = session.bank(host);
-    let means = Means { bank: bank.as_ref(), executor: host.executor };
+    let kernels = session.kernels(host);
+    let means = Means::new(bank.as_ref(), &kernels, host.executor);
     let mut diagnostics = session.warnings.clone();
     let id = session.compiled.report(options.root.as_deref()).map(str::to_string);
     let root = id.ok().and_then(|id| session.program.module.roots.iter().find(|r| r.id == id));

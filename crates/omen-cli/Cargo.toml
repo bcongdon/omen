@@ -13,9 +13,12 @@ path = "src/main.rs"
 default = ["cache"]
 # `--cache`: results kept between runs in a private SQLite file.
 cache = ["dep:omen-cache"]
+# `--backend jit`: numeric code compiled by Cranelift, which needs Rust 1.98.
+jit = ["dep:omen-jit"]
 
 [dependencies]
 omen-cache = { workspace = true, optional = true }
+omen-jit = { workspace = true, optional = true }
 omen-diag.workspace = true
 omen-syntax.workspace = true
 omen-hir.workspace = true

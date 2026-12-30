@@ -8,8 +8,9 @@ use omen_mir::{CodeId, ComparisonId, Law, Reducer, SiteId};
 use omen_types::Rational;
 use omen_vm::codec::{self, Reader};
 use omen_vm::{
-    Bank, Belief, Closure, Dist, Fault, Fit, Inputs, Kind, LANES, LEAF_LIMIT, Machine, Mode, Num,
-    Program, Query, Run, Scales, Soa64, Spot, Stop, Tally, Val, WorldExecutor, each, laws,
+    Bank, Belief, Closure, Dist, Fault, Fit, Inputs, Kernels, Kind, LANES, LEAF_LIMIT, Machine,
+    Mode, Num, Program, Query, Run, Scales, Soa64, Spot, Stop, Tally, Val, WorldExecutor, each,
+    laws,
 };
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -102,11 +103,23 @@ pub struct Means<'p> {
     /// Rows of repeatable calls, for simulations.
     pub bank: Option<&'p Bank<'p>>,
     pub executor: &'p dyn WorldExecutor,
+    /// What the executor has compiled.
+    pub kernels: Option<&'p Kernels<'p>>,
+}
+
+impl<'p> Means<'p> {
+    pub fn new(
+        bank: Option<&'p Bank<'p>>,
+        kernels: &'p Kernels<'p>,
+        executor: &'p dyn WorldExecutor,
+    ) -> Means<'p> {
+        Means { bank, executor, kernels: Some(kernels) }
+    }
 }
 
 impl Default for Means<'_> {
     fn default() -> Self {
-        Means { bank: None, executor: &Soa64 }
+        Means { bank: None, executor: &Soa64, kernels: None }
     }
 }
 
@@ -283,7 +296,9 @@ impl<'p> Engine<'p> {
     }
 
     pub fn machine<'e>(&'e self) -> Machine<'e> {
-        Machine::new(self.program, self.inputs, self)
+        let mut machine = Machine::new(self.program, self.inputs, self);
+        machine.set_kernels(self.means.kernels);
+        machine
     }
 
     /// Every combination of the open axes, last fastest.

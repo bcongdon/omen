@@ -4,7 +4,7 @@
 
 ### Status of the parts
 
-§1 landed before this. §2 and §3 have landed as below. §4 has not.
+§1 landed before this. §2, §3 and §4 have landed as below. The JIT stays a choice and is never picked by itself.
 
 **What §2 became.** `omen-vm::reuse` holds rows of repeatable calls in memory for every root and sweep of one invocation, on every host including WASM. `omen-cache` keeps verified modules, fits and rows between native runs. `crates/omen-cli/tests/cache.rs` is the canary: the fee edit finds both schedules, each upstream edit finds none of them. Where it differs from the text below:
 
@@ -29,6 +29,32 @@ Measured on an M1 with 8 cores, whole process, median of 3 at 10,000 worlds and 
 * **SIMD comes from the compiler**, from loops over fixed columns. `ui/build.sh` turns on SIMD128 for the browser. A host without it builds the crate with no flag, and gives the same bytes.
 
 Measured as above at 10,000 and 100,000 worlds without a store, scalar against 64 lanes, with the same reuse in memory: `endowment_trajectory` 3.4 s against 0.40 s, and 15.1 s against 2.2 s. `power_contract_composed` 0.69 s against 0.55 s, and 2.2 s against 1.7 s. `offshore_commissioning` 0.71 s against 0.58 s and `prediction_market_kelly` 0.49 s against 0.39 s at 100,000. Models that mostly draw and look up gain little, since those parts still take one lane at a time. With a warm store the edit of `grid_fee` takes 0.13 s and 0.41 s, against 0.52 s and 1.6 s without one.
+
+**What §4 became.** It has two halves. `omen-vm::machine::lanes::regions` is portable: when groups of worlds keep coming to one instruction, it follows the pure code from there with symbols in place of numbers and leaves a `Plan`, a short straight program over 64 lanes. An executor may make a kernel of it. `Soa64` runs plans in plain loops, on every host including WASM. `omen-jit` lowers the same plans to Cranelift IR, two lanes at a time, behind the feature `jit` of `omen-cli`. Where it differs from the text below:
+
+* **A region is found by running, not by types.** The shapes that a group holds decide what is compiled, and the region tests its inputs for them each time. Calls are inlined, records vanish, and where lanes part both sides run under masks. It ends at the first draw, loop, date or list, so those stay in the interpreter and no code calls the generator, `ar1` or a collection. The only calls from compiled code are the shared `exp`, `ln`, normal and rounding functions, one lane at a time.
+* **A failed check leaves nothing behind.** A number that is not finite, or an exact one that reaches 2^53, in a lane that got there makes the region give up before it writes. The interpreter then runs the same code and finds the fault or takes the exact path.
+* **No code cache between runs.** Plans take 0.2 to 0.9 ms each to compile. Code belongs to one invocation, its pages are never writable and executable together, and it is freed with the executor. A plan that does not compile, or a host without a code generator, takes the loops.
+* **Cranelift asks for Rust 1.98.** Building `omen-cli` or `omen-wasm` without the feature still takes 1.88. `cargo test --workspace` builds `omen-jit` too, and so takes 1.98.
+
+`crates/omen-jit/tests/plans.rs` compares 1,500 random plans compiled, in loops and lane by lane, with zeros of both signs, subnormals, infinities, NaN and 2^53. `omen-testgen` compares whole responses for four ways to run lanes: no plans, loops as in a host, loops at the first chance, and the JIT at the first chance. Damaged modules that still verify run all of them.
+
+**The JIT does not meet its bar for automatic use on the corpus**, which is 10% over the fastest other path. Plans took most of what there was to gain, and what is left in those models is draws, lookups, bookkeeping and summaries. Whole process, median, milliseconds:
+
+| MODEL | N | scalar | 64 lanes with plans | JIT |
+|---|---:|---:|---:|---:|
+| offshore_commissioning | 10,000 | 89 | 72 | 71 |
+| offshore_commissioning | 100,000 | 827 | 582 | 569 |
+| power_contract_composed | 10,000 | 718 | 523 | 523 |
+| power_contract_composed | 100,000 | 2,335 | 1,713 | 1,647 |
+| prediction_market_kelly | 10,000 | 96 | 73 | 71 |
+| prediction_market_kelly | 100,000 | 522 | 396 | 396 |
+| endowment_trajectory | 10,000 | 3,385 | 290 | 277 |
+| endowment_trajectory | 100,000 | 15,176 | 1,893 | 1,891 |
+| 2,000 steps of plain arithmetic | 10,000 | 2,909 | 139 | 87 |
+| 2,000 steps of plain arithmetic | 100,000 | | 957 | 776 |
+
+In WASM with SIMD128, one thread in Node, 5,000 worlds with all sweeps: `endowment_trajectory` takes 1.17 s against 25.4 s before §2, and `power_contract_composed` 2.3 s against 5.0 s. A draft of the first with 250 worlds takes 31 ms against 280 ms.
 
 ## Decision
 

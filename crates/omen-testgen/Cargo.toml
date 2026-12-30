@@ -18,3 +18,6 @@ omen-wasm = { path = "../omen-wasm" }
 serde_json.workspace = true
 num-bigint = "0.4"
 num-integer = "0.1"
+
+[dev-dependencies]
+omen-jit.workspace = true

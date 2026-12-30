@@ -9,6 +9,7 @@ members = [
     "crates/omen-vm",
     "crates/omen-infer",
     "crates/omen-cache",
+    "crates/omen-jit",
     "crates/omen-cli",
     "crates/omen-wasm",
     "crates/omen-testgen",
@@ -36,6 +37,7 @@ omen-mir = { path = "crates/omen-mir" }
 omen-vm = { path = "crates/omen-vm" }
 omen-infer = { path = "crates/omen-infer" }
 omen-cache = { path = "crates/omen-cache" }
+omen-jit = { path = "crates/omen-jit" }
 
 # Measured against the corpus on Apple M1, including native/WASM byte parity.
 [profile.release]

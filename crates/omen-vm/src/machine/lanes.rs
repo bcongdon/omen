@@ -11,9 +11,14 @@
 //! its worlds then run one by one, and the first fault is found as ever.
 
 use super::*;
+use crate::plan::Column;
 use crate::rng::Digests;
 use crate::wide::{self, Go, Stop, Table, Wide, each};
 use std::rc::Rc;
+
+mod regions;
+
+pub use regions::Kernels;
 
 /// Lanes that wait at a later instruction.
 struct Group {
@@ -36,6 +41,8 @@ pub(super) struct Shared {
     pub(super) digests: Digests,
     /// Lists that every lane reads at its own place.
     tables: Vec<(Arc<[Val]>, Rc<Table>)>,
+    /// Room for what a region computes.
+    columns: Vec<Column>,
 }
 
 const SHORT: Stop = Stop::Unfit("a short stack");
@@ -147,6 +154,8 @@ impl Machine<'_> {
         let mut waiting: Vec<Group> = Vec::new();
         // The lowest instruction where someone waits.
         let mut next = usize::MAX;
+        let mut points = self.kernels.map_or(&[][..], |kernels| kernels.points(id)).iter();
+        let mut point = points.next();
         loop {
             while at >= next {
                 let lowest = waiting.iter().position(|w| w.at == next).ok_or(SHORT)?;
@@ -161,6 +170,17 @@ impl Machine<'_> {
                     (at, live) = (group.at, group.live);
                 }
                 next = waiting.iter().map(|w| w.at).min().unwrap_or(usize::MAX);
+            }
+            while point.is_some_and(|point| point.at < at) {
+                point = points.next();
+            }
+            if let Some(start) = point.filter(|point| point.at == at) {
+                point = points.next();
+                let spot = regions::Spot { code: id, base, floor, slots, live, next };
+                if let Some(end) = self.leap(start, spot) {
+                    at = end;
+                    continue;
+                }
             }
             let Some(op) = code.ops.get(at) else { break };
             at += 1;
@@ -200,14 +220,7 @@ impl Machine<'_> {
                 }
                 Op::Store(slot) => {
                     let value = self.take_wide()?;
-                    let filled = &mut self.shared.filled[slots + slot.index()];
-                    let kept = *filled & !live;
-                    *filled |= live;
-                    let place = &mut self.shared.stack[base + slot.index()];
-                    *place = match kept {
-                        0 => value,
-                        _ => Wide::blend(place, &value, live, live | kept),
-                    };
+                    self.store(base, slots, slot.index(), value, live);
                 }
                 Op::Jump(to) => at = *to as usize,
                 Op::JumpUnless(to) => {
@@ -232,6 +245,18 @@ impl Machine<'_> {
         self.shared.stack.truncate(base);
         self.shared.filled.truncate(slots);
         Ok(result)
+    }
+
+    /// Fills a slot in the live lanes and leaves it to the others.
+    fn store(&mut self, base: usize, slots: usize, slot: usize, value: Wide, live: u64) {
+        let filled = &mut self.shared.filled[slots + slot];
+        let kept = *filled & !live;
+        *filled |= live;
+        let place = &mut self.shared.stack[base + slot];
+        *place = match kept {
+            0 => value,
+            _ => Wide::blend(place, &value, live, live | kept),
+        };
     }
 
     /// Lets lanes that waited here go on with the current ones.

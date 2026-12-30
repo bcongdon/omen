@@ -1,6 +1,9 @@
-//! Worlds that run together give every byte that worlds run one by one give.
+//! Worlds that run together give every byte that worlds run one by one give,
+//! whether an interpreter or a compiler does the numeric part.
 
+use omen_infer::plan::{Kernel, Loops, Plan};
 use omen_infer::{Host, Options, Scalar, Schedule, Soa64, Stop, WorldExecutor, with_schedule};
+use omen_jit::Jit;
 use omen_testgen::ast::Roots;
 use omen_testgen::corpus;
 use omen_testgen::oracle::{ENTRY, files, options};
@@ -10,20 +13,49 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 type Files = BTreeMap<String, String>;
 
-/// Counts worlds by how their groups went.
-#[derive(Default)]
-struct Watched {
+/// Who runs plans, and how soon.
+#[derive(Clone, Copy, Debug)]
+enum Code {
+    /// Nobody: every instruction goes through the interpreter.
+    None,
+    /// As in a host.
+    Loops,
+    /// Every plan at its first chance.
+    Eager,
+    Jit,
+}
+
+/// Counts worlds by how their groups went, and plans.
+struct Watched<'j> {
+    code: Code,
+    jit: &'j Jit,
+    plans: AtomicU64,
     together: AtomicU64,
     faults: AtomicU64,
     unfit: AtomicU64,
 }
 
-impl WorldExecutor for Watched {
+impl WorldExecutor for Watched<'_> {
     fn name(&self) -> &'static str {
         Soa64.name()
     }
     fn width(&self) -> usize {
         Soa64.width()
+    }
+    fn compile(&self, plan: &Plan) -> Option<Box<dyn Kernel>> {
+        self.plans.fetch_add(1, Relaxed);
+        match self.code {
+            Code::None => None,
+            Code::Loops => Soa64.compile(plan),
+            Code::Eager => Some(Box::new(Loops(plan.clone()))),
+            Code::Jit => self.jit.compile(plan),
+        }
+    }
+    fn patience(&self) -> u32 {
+        match self.code {
+            Code::Loops => Soa64.patience(),
+            _ => 1,
+        }
     }
     fn ran(&self, worlds: usize, outcome: Result<(), Stop>) {
         let count = match outcome {
@@ -43,8 +75,9 @@ enum Op {
 }
 
 /// Compares the lanes with the reference, with and without reuse, and gives the
-/// worlds that ran together, after a fault, and without lanes.
-fn agree(op: Op, entry: &str, files: &Files, worlds: u64) -> Result<[u64; 3], String> {
+/// worlds that ran together, after a fault, and without lanes, and the plans that
+/// were compiled.
+fn agree(op: Op, entry: &str, files: &Files, worlds: u64) -> Result<[u64; 4], String> {
     let options = match op {
         Op::Xray => Options { as_of: options(worlds).as_of, ..options(worlds) },
         _ => options(worlds),
@@ -55,22 +88,35 @@ fn agree(op: Op, entry: &str, files: &Files, worlds: u64) -> Result<[u64; 3], St
         Op::Xray => omen_infer::respond_xray_on,
     };
     let run = |host: Host<'_>| respond(entry, files, &options, &[], &host).to_json();
-    let watched = Watched::default();
+    let jit = Jit::eager();
+    let mut total = [0; 4];
     for reuse in [true, false] {
         let expected = run(Host { reuse, executor: &Scalar, ..Host::default() });
-        let host = Host { reuse, executor: &watched, ..Host::default() };
+        let alone = Schedule { workers: 1, reversed: false };
         let split = Schedule { workers: 3, reversed: true };
-        for (what, got) in [("in lanes", run(host)), ("split", with_schedule(split, || run(host)))]
-        {
+        let ways =
+            [(Code::None, alone), (Code::Loops, split), (Code::Eager, split), (Code::Jit, alone)];
+        for (code, schedule) in ways {
+            let [plans, together, faults, unfit] = [const { AtomicU64::new(0) }; 4];
+            let watched = Watched { code, jit: &jit, plans, together, faults, unfit };
+            let host = Host { reuse, executor: &watched, ..Host::default() };
+            let got = with_schedule(schedule, || run(host));
             if got != expected {
                 return Err(format!(
-                    "{entry}, {op:?}, {worlds} worlds, reuse {reuse}, {what}\n{expected}\n{got}"
+                    "{entry}, {op:?}, {worlds} worlds, reuse {reuse}, {code:?}\n{expected}\n{got}"
                 ));
+            }
+            let Watched { plans, together, faults, unfit, .. } = watched;
+            let plans = if matches!(code, Code::Jit) { plans } else { AtomicU64::new(0) };
+            for (total, own) in total.iter_mut().zip([together, faults, unfit, plans]) {
+                *total += own.into_inner();
             }
         }
     }
-    let Watched { together, faults, unfit } = watched;
-    Ok([together, faults, unfit].map(AtomicU64::into_inner))
+    if jit.works() && jit.spent().refused > 0 {
+        return Err(format!("{entry}: {:?}", jit.spent()));
+    }
+    Ok(total)
 }
 
 #[test]
@@ -89,12 +135,13 @@ fn programs_agree_in_lanes() {
         }
         work.into_iter().map(|w| w.join().expect("a worker finished")).collect::<Vec<_>>()
     });
-    let mut total = [0; 3];
+    let mut total = [0; 4];
     for found in found {
         let found = found.unwrap_or_else(|why| panic!("{why}"));
         total.iter_mut().zip(found).for_each(|(total, n)| *total += n);
     }
-    let [together, faults, unfit] = total;
+    let [together, faults, unfit, plans] = total;
+    assert!(plans > 50, "{total:?}");
     assert!(together > 100_000 && faults * 50 < together, "{total:?}");
     assert_eq!(unfit, 0, "a program of the corpus has no wide form");
 }
@@ -104,7 +151,7 @@ fn generated_programs_agree_in_lanes() {
     let found = par_map(cases(120), |seed| {
         let program = r#gen::program(seed);
         let checks: Vec<String> = program.queries.iter().map(|_| "0".into()).collect();
-        let mut total = [0; 3];
+        let mut total = [0; 4];
         for (op, roots) in [(Op::Run, Roots::Reports), (Op::Test, Roots::Checks(&checks))] {
             let source = program.print(roots);
             let found = agree(op, ENTRY, &files(&source), 130)
@@ -182,6 +229,12 @@ fn lanes_that_part_agree() {
         "if noise(1) > 0 { 0 } else { noise(2) }",
         "max(noise(1), 0) * min(0 - 1, noise(2)) + abs(noise(3)) + floor(noise(4)) + round(noise(5))",
         "exp(noise(1)) / (1 + exp(noise(1))) + sqrt(abs(noise(2)))",
+        // Numeric code that is worth compiling, with branches, records and functions.
+        "fold([1, 2, 1, 2, 1, 2, 1, 2], noise(1), |a, x| if a > 1 { a * noise(2) - x } else { if a < 0 - 1 { a / 2 + noise(3) } else { x - a * a } })",
+        "match fold([1, 2, 3, 4, 5, 6, 7, 8], (noise(1), die(1), 0), |s, x| match s { (a, n, k) => (max(a * 2 - n, noise(2)), n * x - die(2), if a > n { k + 1 } else { k }) }) { (a, n, k) => a + n + k }",
+        "fold([1, 2, 3, 4, 5, 6, 7, 8], die(1), |n, x| if n > 3 { n - 2 } else { n * x * (0 - 1) })",
+        "fold([1, 2, 3, 4, 5, 6, 7, 8], noise(1), |a, x| exp(0 - a * a / x) + ln(1 + abs(a)) * sqrt(x) - floor(a) * round(a / 2))",
+        "fold(scan([1, 2, 3, 4, 5, 6, 7, 8], noise(1), |a, x| min(a * a, 2) - x / 2), 0, |n, a| if a > 0 { n + a * a } else { n - 1 })",
     ];
     let results = std::thread::scope(|scope| {
         let work: Vec<_> = programs
