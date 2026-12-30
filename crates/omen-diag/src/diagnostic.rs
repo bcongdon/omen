@@ -109,6 +109,12 @@ impl Diagnostic {
         self
     }
 
+    /// Whether two findings are one mistake, seen through different calls.
+    pub fn repeats(&self, other: &Diagnostic) -> bool {
+        let place = |d: &Diagnostic| d.primary.as_ref().map(|p| (p.file.clone(), p.start, p.end));
+        self.code == other.code && place(self) == place(other)
+    }
+
     pub fn related(mut self, file: &SourceFile, span: Span, label: impl Into<String>) -> Self {
         self.related.push(DiagSpan::new(file, span, label));
         self

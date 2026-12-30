@@ -1054,6 +1054,95 @@ fn censored_values_do_not_compare_with_dates() {
 }
 
 #[test]
+fn a_match_depends_on_every_pattern_it_tests() {
+    const STATE: &str = "enum State { Good, Bad }
+        fn state() -> State { if demand() { Good } else { Bad } }
+        policy See(view: Bool) -> Trade { Pass }";
+    let act = |seen: &str| {
+        format!(
+            "{TRADE}{STATE} report r = under(CDT, EU, See, {{
+                let seen = {seen}; pay(decide @ day See(seen))
+            }});"
+        )
+    };
+    // The outer constructor is known. What it holds is not.
+    for seen in [
+        "match Some(state()) { Some(Good) => true, Some(Bad) => false, None => false }",
+        "match Some((1, state())) { Some((_, Good)) => true, Some((_, Bad)) => false, None => true }",
+        "match (1, state()) { (_, Good) => true, (_, Bad) => false }",
+        "match Some(if demand() { Some(1) } else { None }) {
+            Some(Some(_)) => true, Some(None) => false, None => false
+        }",
+    ] {
+        refuse(&act(seen), Code::EClairvoyance, "seen");
+    }
+    // A pattern that looks at nothing reveals nothing.
+    for seen in [
+        "match Some(state()) { Some(_) => true, None => false }",
+        "match (true, state()) { (known, _) => known }",
+    ] {
+        accept(&act(seen));
+    }
+}
+
+#[test]
+fn folds_over_computed_dates_settle() {
+    const HIT: &str =
+        "fn hit(d: Date) -> Bool { sample((\"hit\", d), Bernoulli(guess(0.5, \"even\")), d) }
+        enum Trade { Buy, Pass } policy Go(view: Bool) -> Trade { Pass }";
+    let checked = run(&[(
+        "m.omn",
+        &format!(
+            "{HIT} fn walk(start: Date) -> Date {{
+                fold([1, 2, 2], start, |x, n| if hit(x) {{ x + 1.Days }} else {{
+                    x + (if hit(x + 1.Days) {{ 1.Days }} else {{ 2.Days }})
+                }})
+            }}
+            report r = probability(walk(now) < date(\"2030-01-31\"));"
+        ),
+    )]);
+    let text = shown(&checked);
+    assert!(checked.typed.is_none());
+    assert_eq!(checked.diagnostics.len(), 1, "{text}");
+    assert!(text.contains("a computed date") && text.len() < 1_000, "{text}");
+
+    // The dates of two steps have one name but no known order.
+    refuse(
+        "fn walk() -> Bool {
+            let end = fold([1, 2], (now, false), |s, n| {
+                let (day, seen) = s;
+                let next = if n == 1 { day + 1.Days } else { day - 2.Days };
+                (next, sample((\"k\", n), Bernoulli(if seen { 1 } else { 0 }), next))
+            });
+            let (_, seen) = end;
+            seen
+        }
+        report r = probability(walk());",
+        Code::EClairvoyance,
+        "Bernoulli(if seen { 1 } else { 0 })",
+    );
+    // A long shift through a wide state takes many rounds, and is still seen.
+    let names: Vec<String> = (0..40).map(|i| format!("a{i}")).collect();
+    let falses = vec!["false"; 40].join(", ");
+    refuse(
+        &format!(
+            "{TRADE} report r = under(CDT, EU, Go, {{
+                let end = fold([1, 2], ({falses}), |s, n| {{
+                    let ({}) = s; ({}, demand())
+                }});
+                let ({}) = end;
+                pay(decide @ day Go(a0))
+            }});",
+            names.join(", "),
+            names[1..].join(", "),
+            names.join(", "),
+        ),
+        Code::EClairvoyance,
+        "a0",
+    );
+}
+
+#[test]
 fn short_circuits_guard_like_if() {
     const SEEN: &str = "measure(scan, \"s\", lesion(), day)";
     // Skipping a reading on a later fact would tell that fact to its date.

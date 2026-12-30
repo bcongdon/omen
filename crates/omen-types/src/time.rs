@@ -60,15 +60,10 @@ impl Time {
         }
     }
 
-    /// Replaces symbols, dropping those mapped to nothing.
-    pub fn substitute(&mut self, map: impl Fn(u32) -> Option<Term>) {
-        let atoms = std::mem::take(&mut self.atoms);
-        for atom in atoms {
-            let replaced = match atom.base {
-                Base::Sym(id) => map(id).and_then(|t| t.shift(atom.days)),
-                _ => None,
-            };
-            self.join(&Time::at(replaced.unwrap_or(atom)));
+    /// Replaces the atoms that `map` answers for.
+    pub fn substitute(&mut self, map: impl Fn(Term) -> Option<Term>) {
+        for atom in std::mem::take(&mut self.atoms) {
+            self.join(&Time::at(map(atom).unwrap_or(atom)));
         }
     }
 }
@@ -207,7 +202,13 @@ impl Clock {
                 last.push(*atom);
             }
         }
-        let atoms: Vec<String> = last.into_iter().map(|t| self.show_term(t)).collect();
+        // Dates the analysis cannot follow all have the same name.
+        let mut atoms: Vec<String> = Vec::new();
+        for shown in last.into_iter().map(|t| self.show_term(t)) {
+            if !atoms.contains(&shown) {
+                atoms.push(shown);
+            }
+        }
         match atoms.len() {
             0 => "undated".into(),
             1 => atoms[0].clone(),

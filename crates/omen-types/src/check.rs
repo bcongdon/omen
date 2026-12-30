@@ -82,7 +82,7 @@ pub fn typed(front: omen_hir::Checked) -> Checked {
     diagnostics.append(&mut found);
     let mut seen: Vec<Diagnostic> = Vec::new();
     for d in diagnostics {
-        if !seen.iter().any(|o| o.code == d.code && o.primary == d.primary) {
+        if !seen.iter().any(|o| o.repeats(&d)) {
             seen.push(d);
         }
     }

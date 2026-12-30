@@ -11,7 +11,7 @@ use crate::graph::{EdgeKind, Graph, Input, Node, NodeId, NodeKind};
 use crate::infer::Table;
 use crate::rows::{credal_of, policy_of, rule_name};
 use crate::sources::{Ledger, Owner, marker, uncertain};
-use crate::time::{Clock, Order, Origin, Symbol, Term, Time};
+use crate::time::{Base, Clock, Order, Origin, Symbol, Term, Time};
 use crate::ty::{Dom, Ty};
 use omen_diag::{Code, Diagnostic, Span};
 use omen_hir::hir::{
@@ -159,7 +159,37 @@ impl Val {
         }
     }
 
-    /// Grade of what a pattern can test.
+    /// Grade of everything a pattern looks at to decide whether it matches.
+    fn tested(&self, pattern: &Pattern, hir: &hir::Program) -> Grade {
+        let nested = |name: &str, args: &[Pattern]| {
+            let known = match self {
+                Val::Sum { arms, .. } => arms.get(name),
+                _ => None,
+            };
+            let mut grade = self.tag();
+            for (i, arg) in args.iter().enumerate() {
+                if let Some(part) = known.and_then(|k| k.get(i)) {
+                    grade.join(&part.tested(arg, hir));
+                }
+            }
+            grade
+        };
+        match &pattern.kind {
+            PatternKind::Variant { variant, args } => nested(&hir.symbol(*variant).id, args),
+            PatternKind::BuiltinVariant { variant, args } => nested(variant.name(), args),
+            PatternKind::Tuple(items) => {
+                let mut grade = Grade::default();
+                for (i, item) in items.iter().enumerate() {
+                    grade.join(&self.part(i).tested(item, hir));
+                }
+                grade
+            }
+            PatternKind::Bool(_) => self.tag(),
+            _ => Grade::default(),
+        }
+    }
+
+    /// Grade of the outermost choice a value makes.
     fn tag(&self) -> Grade {
         match self {
             Val::Sum { tag, .. } => tag.clone(),
@@ -266,6 +296,9 @@ pub(crate) struct Flow<'c, 'a> {
 /// Limits on nesting through calls and on total work.
 const MAX_NESTING: u32 = 400;
 const MAX_STEPS: u32 = 2_000_000;
+/// Rounds a fold may take to settle. Each one adds a dependency to some part
+/// of the state, so only a very wide state needs many.
+const MAX_ROUNDS: u32 = 1_000;
 
 impl<'c, 'a> Flow<'c, 'a> {
     pub fn new(
@@ -311,7 +344,7 @@ impl<'c, 'a> Flow<'c, 'a> {
         extend: impl FnOnce(Diagnostic) -> Diagnostic,
     ) {
         let d = extend(self.cx.env.error(self.frame.module, code, span, message, label));
-        let repeated = self.diagnostics.iter().any(|o| o.code == d.code && o.primary == d.primary);
+        let repeated = self.diagnostics.iter().any(|o| o.repeats(&d));
         if !repeated {
             self.diagnostics.push(d);
         }
@@ -823,7 +856,9 @@ impl<'c, 'a> Flow<'c, 'a> {
             }
             ExprKind::Case { scrutinee, arms, .. } => {
                 let on = self.eval(scrutinee, pc);
-                let guard = on.tag().as_control();
+                let mut tested = Grade::default();
+                arms.iter().for_each(|a| tested.join(&on.tested(&a.pattern, self.cx.env.hir)));
+                let guard = tested.as_control();
                 let inner = pc.clone().with(&guard);
                 let mut result: Option<Val> = None;
                 for arm in arms {
@@ -1333,35 +1368,47 @@ impl<'c, 'a> Flow<'c, 'a> {
         // Whether this tick runs at all depends on the length of the list.
         let guard = through(Val::leaf(length.clone())).total().as_control();
         let inner = pc.clone().with(&guard);
-        let shift = |value: &mut Val, to: Option<Term>, clock: &Clock| {
-            let index = |t: Option<Term>| match t.map(|t| t.base) {
-                Some(crate::time::Base::Sym(i)) => Some(i),
+        // A date computed on one tick is unordered with those of the next, even
+        // though the same expressions computed both. One unbounded date stands
+        // for all past ones, so the states are finitely many.
+        let past = self.clock.opaque();
+        let ticks = [day, earlier].map(|t| t.map(|t| t.base));
+        let first = self.clock.symbols.len() as u32;
+        let shift = |value: &mut Val, to: Option<Term>| {
+            let tick = |base: Base| ticks.contains(&Some(base));
+            let made = |base: Base| matches!(base, Base::Sym(id) if id >= first);
+            let map = |t: Term| match t.base {
+                base if tick(base) => to.and_then(|to| to.shift(t.days)),
+                base if made(base) => Some(past),
                 _ => None,
             };
-            let (day, earlier) = (index(day), index(earlier));
-            let _ = clock;
-            let map = |id: u32| if Some(id) == day || Some(id) == earlier { to } else { None };
             value.map(&mut |g| {
                 g.phys.substitute(map);
                 g.public.substitute(map);
             });
-            strip_terms(value, &|id| Some(id) == day || Some(id) == earlier);
+            strip_terms(value, &|base| tick(base) || made(base));
         };
         let mut state = through(start.clone());
-        let mut result = start.clone();
-        for _ in 0..32 {
+        let mut result;
+        let mut rounds = 0;
+        loop {
             self.frame.locals[params[0].0 as usize] = Some(state.clone());
             self.frame.locals[params[1].0 as usize] = Some(item.clone());
             result = self.eval(body, &inner);
             let mut next = result.clone();
-            shift(&mut next, earlier, &self.clock);
+            shift(&mut next, earlier);
             let next = Val::join(state.clone(), through(next));
             if next == state {
                 break;
             }
             state = next;
+            rounds += 1;
+            if rounds == MAX_ROUNDS {
+                self.unsettled(expr.span);
+                break;
+            }
         }
-        shift(&mut result, range.map(|(_, hi)| hi), &self.clock);
+        shift(&mut result, range.map(|(_, hi)| hi));
         let after = Val::join(start, result);
         let mut total = after.total().with(&length);
         total.deps.insert(entry);
@@ -1370,6 +1417,20 @@ impl<'c, 'a> Flow<'c, 'a> {
         let mut after = after.joined(&length.as_control());
         after.map(&mut |g| *g = std::mem::take(g).through(node));
         after
+    }
+
+    fn unsettled(&mut self, span: Span) {
+        self.report(
+            Code::EBudget,
+            span,
+            "What this fold carries keeps changing from step to step, so its timing is unknown.",
+            "analysis stopped here",
+            |d| {
+                d.context("limit", MAX_ROUNDS.to_string())
+                    .context("usage", "fold rounds")
+                    .help("Carry fewer values, or split the fold in two.")
+            },
+        );
     }
 
     // ---- time and effects ---------------------------------------------
@@ -2115,8 +2176,8 @@ impl<'c, 'a> Flow<'c, 'a> {
 }
 
 /// Forgets dates that only made sense inside a loop.
-fn strip_terms(value: &mut Val, inside: &impl Fn(u32) -> bool) {
-    let local = |t: &Term| matches!(t.base, crate::time::Base::Sym(i) if inside(i));
+fn strip_terms(value: &mut Val, inside: &impl Fn(Base) -> bool) {
+    let local = |t: &Term| inside(t.base);
     match value {
         Val::Leaf { term, .. } => *term = term.filter(|t| !local(t)),
         Val::Product(items) => items.iter_mut().for_each(|v| strip_terms(v, inside)),

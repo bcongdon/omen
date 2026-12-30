@@ -110,8 +110,14 @@ impl Cover<'_> {
                 try_con(*con, types)
             }
             (Shape::Con(..), None) => None,
-            (Shape::Any, Some(all)) => all.iter().find_map(|(con, args)| try_con(*con, args)),
-            (Shape::Any, None) => {
+            // A column nobody looks at is skipped. Trying its constructors would
+            // take exponential time in the width of a tuple.
+            (Shape::Any, Some(all))
+                if all.is_empty() || matrix.iter().any(|r| matches!(r[0], Shape::Con(..))) =>
+            {
+                all.iter().find_map(|(con, args)| try_con(*con, args))
+            }
+            (Shape::Any, _) => {
                 let rest: Vec<_> = matrix
                     .iter()
                     .filter(|r| matches!(r[0], Shape::Any))
