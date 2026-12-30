@@ -1,0 +1,78 @@
+# Omen surface language [v0-core]
+
+Proposed edition 0. Files are UTF-8. Names are case-sensitive ASCII identifiers, decimal numbers have no sign token, strings use JSON escapes, and `//` ends at newline. Whitespace separates tokens. Keywords are reserved in their syntactic position. Uppercase starts a type, constructor or policy. Names resolve lexically. Braces after an uppercase path followed by a field and colon start a record literal. In the grammar, quoted text is literal, brackets denote optional syntax and braces denote repetition. Comma lists allow a trailing comma. `args` means zero or more comma-separated expressions.
+
+## Files and types [v0-core]
+
+~~~ebnf
+file    = { item } ;
+item    = "import" string "as" id ";" | ["pub"] decl | group
+        | "require" expr ";"
+        | "provide" path "=" expr ";" | "report" id "=" expr ";" | "xray" id ";"
+        | "check" mode id block | "reject" string block ;
+decl    = "data" id ":" type ";" | "let" id [":" type] "=" expr ";"
+        | "type" id ["<" ids ">"] "=" type ["where" expr] ";"
+        | ["linear" | "affine"] "struct" id "{" fields "}"
+        | "enum" id "{" variant {"," variant} "}"
+        | ["stochastic"] "fn" id "(" fields ")" "->" type [intro] [needs] block
+        | "policy" id "(" id ":" type ")" "->" type block
+        | "sensor" id "(" id ":" type ")" "->" type "because" string block
+        | "credal" id "(" path {"," path} [","] ")" "because" string "{" expr {"," expr} [","] "}" ;
+group   = ("facts" | "guesses" | "preferences") string "{" member {member} "}" ;
+member  = ["pub"] "let" id [":" type] "=" expr ";" ;
+variant = id ["(" types ")"] ;
+fields  = [id ":" type {"," id ":" type}] ;
+type    = path ["<" types ">"] {("*"|"/" !"{") path} ["@" atom] ["/" "{" ids "}"] ;
+intro   = "introduces" "{" [ids] "}" ;
+needs   = "needs" "{" [types] "}" ;
+mode    = "exact" | "always" | "possible" | "estimate" ;
+~~~
+
+`ids` and `types` are nonempty comma lists of identifiers and types respectively. In generic arguments allow natural number indices and reciprocal units such as `1/Year` too. `!` before a quoted token in a production means negative lookahead. Consume a maximal dotted name as one path before postfix parsing. Resolution separates module qualifiers and fields. Postfix dots handle fields following a call or grouped expression. Imports resolve relative to the importing module, must form a DAG and expose only public declarations. Load transitive data and fixture defaults once. Only entry file reports, checks and X-rays run. Module lets are pure unrestricted constants. Enum constructors share the module namespace.
+
+## Expressions [v0-core]
+
+~~~ebnf
+block   = "{" {"let" pat [":" type] "=" expr ";"} expr "}" ;
+pat     = id | "_" | Upper ["(" pat {"," pat} ")" | "{" ids "}"]
+        | "(" ")" | "(" pat ")" | "(" pat "," [pat {"," pat} [","]] ")" ;
+expr    = prefix {op prefix} ;
+prefix  = ("!" | "-") prefix | atom {"(" args ")" | "." id} ;
+atom    = path | number ["." Upper] | string | "true" | "false" | "()"
+        | "(" expr ["," args] ")" | "[" args "]" | Upper "{" entries "}"
+        | block | "|" params "|" (block | exprNoBlock)
+        | "if" expr block "else" block
+        | "match" expr "{" arm {"," arm} "}"
+        | "decide" "@" (path | "(" expr ")") path "(" expr ")"
+        | "update" path "from" path "using" path ["(" expr ")"]
+        | "belief" "(" expr "|" "@" expr ")" ;
+params  = (id | "_") {"," (id | "_")} [","] ;
+entries = id ":" expr {"," id ":" expr} ;
+arm     = pat "=>" expr ;
+~~~
+
+`exprNoBlock` starts with any atom except a bare block, or a unary operator. A lambda body that starts with a block ends at that block, so `|x| { a } + 1` adds to the lambda, not inside it. Any other body extends to the enclosing delimiter. Parse contiguous numeric suffixes as units. Decimal points require digits on both sides. From tightest to loosest, postfix, prefix, multiplicative `* /`, additive `+ -`, non-chaining comparisons `< <= > >= == !=`, lazy `&&`, lazy `||`. Binary arithmetic associates left. Only irrefutable let patterns. Matches are exhaustive and disjoint. All branches return a value.
+
+Empty parentheses in a pattern match Unit, `(a)` groups, `(a,)` is a singleton tuple and `(a,b)` destructures two fields. Patterns recurse in `let` and `match`, check arity, bind each name once and consume linear parts. Each `_` lambda parameter takes its own typed slot and binds nothing. Ignoring a linear item that way is E-LINEAR. The parenthesized expression after a likelihood is the known variance, for `Normal` only.
+
+## Module items [v0-core]
+
+- A group declares named constants under one nonblank citation or rationale. Each name gets its own source ID and the whole value is marked, including 0, 1 and 2. Initializers are literal data, unit quantities, arithmetic and structural constructors: no blocks, calls to user functions, data reads, effects, captures or nested markings.
+- `introduces {Kind, …}` bounds the sources a function body adds. It follows the return type and its optional total contract `/ {Kind, …}`. An empty list forbids new non-Math sources. See [core](CORE_CALCULUS.md#units-refinements-and-standing-v0-core).
+- A sensor block computes the law `Dist<ret>` of the observation from its hidden input. It must be pure. It is called only as `measure(sensor_name, key, hidden_value, release_date)`.
+- A `credal` item names a set of weights over the joint cells of its axes, for `EAdmissible(C)`. Axes are distinct enums with nullary variants. Each bound is one `<=`, `>=` or `==` between expressions that are affine in the cell weights: `+ - * /` over number literals and cells, where one side of a product and every divisor is a number. A cell is a variant with one axis, or a tuple of variants in axis order. Strict bounds are rejected. Weights are also nonnegative and sum to one, and some weighting must satisfy everything (else E-REFINEMENT). The set has one Guess source carrying its rationale. It may be `pub`.
+- `require expr;` guards the run date. It accepts `&&` and `<`, `<=`, `==`, `>=`, `>` over `now` and closed date constants. All reachable guards are checked before fitting or simulation and a failure is E-DATA.
+- `type Fraction = Real where 0 <= self && self <= 1;` binds `self` only inside the predicate, which may not shadow it.
+
+## Prelude and inference [v0-core]
+
+- Bidirectional checking propagates an expected type into literals, both arms, records, list items and lambda arguments. Int is signed 64-bit. Rat is finite exact rational, Real is binary64 ([numeric domains](STOCHASTIC_SEMANTICS.md#numeric-domains-v0-core)). Integral literals default to Int, decimals to the enclosing numeric domain. Widen Int as needed, division never returns Int. No unit inference from a bare nonzero numeral. Infer type arguments from calls, then infer minimal rows, dependencies, introductions and availability from bodies. Reject unsolved holes. No general recursion.
+- `date("YYYY-MM-DD")` uses the proleptic Gregorian calendar. Date subtraction yields integral Days and date arithmetic needs integral Days. `days(Weeks) -> Days` and `weeks(Days) -> Weeks` scale by seven. `weekdays(a,b,days)` returns matching dates in inclusive ascending order, empty for reversed bounds. `now` is the fixed run date. `hidden` appears only in type annotations such as `Bool @ hidden`. A draw takes a date, `hidden_at(date)` or `latent`. `pi` and `EULER` are Math-grade Real values, unavailable in Rat-only evaluation. There is no `e`.
+- Options use Some or None. `by(h, option)` yields Reached(x) iff Some(x) and x ≤ h, else Pending. `reached` tests that tag. `fold(xs,z,|acc,item| body)` is strict and left to right. `max` compares like units. `after_tax(PreTax<USD>, Prob) -> AfterTax<USD>` returns gross × (1 − rate). There is no reverse conversion.
+- `simplex([p, …]) -> Simplex<N>` checks a literal list of probabilities for an exact unit sum (1e−12 for Real). `Categorical([x, …], w) -> Dist<T>` takes distinct comparable outcomes and a matching simplex. `calibrated(value, n, src)` marks a value with a positive literal count and a source string. `uniform(l,h)` and `lognormal90(l,h)` name uncertainty, as in `guess(uniform(l,h), "why")` ([semantics](STOCHASTIC_SEMANTICS.md#marked-uncertainty-and-priors-v0-core)).
+- `sample(key,dist,event)`, `believe(key,dist)`, `ar1(key,start,day,rho)`, `scenario(Enum)`, `model(Enum)`, `observe(weight)`, `shadow(Policy,view)` and `measure(sensor,key,value,release)` are typed operations. `peek(place)` reads the unrestricted fields of a linear value without consuming it. `as_of_cut(series,t)` is the only read of a `Series<T>` and gives `List<Record<T>>` with fields `id: String`, `event: Date`, `available: Date` and `value: T`. `update` accepts `List<T>` or `List<Record<T>>`. Policies specify the baseline generative law. Decision arguments specify accessible information. See [core](CORE_CALCULUS.md) for grades and contracts.
+- Handler calls take unevaluated model arguments. `expected(e)`, `probability(e)`, `never(e)`, `by_scenario(S,e)`, `by_model(M,e)`, `assume_prior(S,weights,e)`, `under(theory,rule,Policy,e)`, `compare_actions(rule,Policy,e)`, `natural(Policy,e)` and `oracle(e)` have the scopes in [stochastic semantics](STOCHASTIC_SEMANTICS.md). `Grid(Policy,[param, …],candidate)` may stand as the policy argument of `under` or `compare_actions`. `compare_actions(rule,Policy,e)` is `under(CDT,rule,Policy,e)` with one more static rule: `e` has no free `Link<Policy>`, otherwise E-POLICY. `model` and `by_model` are older spellings of `scenario` and `by_scenario`. `mean(dist)` is analytic. `best` returns a list, `value` a score. Report, check and reject are independent roots. A report may give a raw outcome or a handled result. The xray declaration names a report. See [diagnostics](DIAGNOSTICS.md) for test operators.
+
+## Query extension [v1-solver]
+
+Add atom `witness where block` and calls `frontier(grid, |x| prefer(a(x), b(x)))` and `solve(grid, |x| constraint(x))`. Grids are explicit ordered lists. Use ordinary lambdas for constraints. No implicit logic variables.

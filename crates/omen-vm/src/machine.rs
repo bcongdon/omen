@@ -1,0 +1,1439 @@
+//! The interpreter. A [`Machine`] is an arena reused from world to world: it
+//! holds the operand stack, the draws made so far and the current intervention.
+
+use crate::fault::{Fault, Run};
+use crate::laws;
+use crate::num::{Mode, Num, arithmetic, compare, negate};
+use crate::program::{Inputs, Program};
+use crate::rng::{self, Stream, put_str};
+use crate::value::{Dist, Val};
+use omen_diag::{Code, Phase};
+use omen_mir::*;
+use omen_types::Rational;
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::Arc;
+
+/// Largest number of leaves an exact root may visit.
+pub const LEAF_LIMIT: u64 = 65_536;
+
+/// Suspended code with the values it borrowed.
+#[derive(Clone, Debug)]
+pub struct Closure {
+    pub code: CodeId,
+    pub captured: Arc<[Val]>,
+}
+
+/// Questions about all worlds of a model, which the machine cannot answer from
+/// inside one of them.
+pub enum Query<'a> {
+    Reduce(Reducer, Closure, SiteId),
+    Monotone(Closure, Val),
+    Belief(Closure, i64, SiteId),
+    Compare(ComparisonId, Closure, Option<Val>),
+    Rank(Rank, &'a Val, Option<Num>),
+    Best(&'a Val),
+    Score(&'a Val),
+    Waiting(&'a Val, &'a Val),
+}
+
+/// One learning step.
+pub struct Fit<'a> {
+    pub site: SiteId,
+    pub prior: &'a Arc<Dist>,
+    pub family: Law,
+    pub variance: Option<Num>,
+    pub log: &'a Arc<[Val]>,
+}
+
+/// Implemented by the inference engine.
+pub trait Engine: Sync {
+    /// `scenario` lists the member chosen on each axis so far.
+    fn ask(&self, query: Query<'_>, scenario: &[Option<u32>], scales: &Scales) -> Run<Val>;
+    fn fit(&self, fit: Fit<'_>) -> Run<Arc<Dist>>;
+}
+
+/// Factors applied to marked constants, by source, for sensitivity sweeps.
+pub type Scales = Arc<[(SourceId, Rational)]>;
+
+/// A candidate rule for a policy.
+#[derive(Clone, Debug)]
+pub enum Plan {
+    /// One action per listed view.
+    Table { views: Arc<[Val]>, actions: Arc<[Val]> },
+    /// A function of a fixed parameter and the view.
+    Rule { candidate: CodeId, param: Val },
+}
+
+/// How a policy is read in the current run.
+#[derive(Clone, Debug, Default)]
+pub enum Role {
+    /// Everything reads the procedure as written.
+    #[default]
+    Natural,
+    /// The act follows the plan, and shadows stay natural.
+    Act(Plan),
+    /// The plan replaces the procedure everywhere.
+    Everywhere(Plan),
+}
+
+/// How a check ended in one world.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Verdict {
+    Holds,
+    Fails {
+        actual: Val,
+        expected: Option<Val>,
+    },
+    /// The premise of `when` was false.
+    Skipped,
+    Within {
+        actual: Num,
+        target: Num,
+        tolerance: Num,
+    },
+}
+
+/// Hidden inputs that an analyst could learn about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Group {
+    Latent(LatentId),
+    Believe(SiteId),
+    Prior(AxisId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Belief {
+    pub group: Group,
+    /// Distinguishes several draws of one group in a world.
+    pub address: u64,
+    pub value: f64,
+}
+
+/// Where a watched value was produced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Spot {
+    Site(SiteId),
+    Latent(LatentId),
+}
+
+/// Values one site produced during one run of one world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tally {
+    pub spot: Spot,
+    pub count: u32,
+    /// Sum and sum of squares, or `None` for values that are not numbers.
+    pub sums: Option<(f64, f64)>,
+    /// Observation factor of the run.
+    pub weight: f64,
+    /// Another run in the same world produced something else.
+    pub mixed: bool,
+}
+
+struct Draw {
+    law: Arc<Dist>,
+    release: Option<(Timing, i64)>,
+    result: Val,
+    cell: u64,
+    site: Option<SiteId>,
+}
+
+/// Addresses are already uniform digests.
+#[derive(Default)]
+struct Prefix(u64);
+
+impl Hasher for Prefix {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks_exact(8).take(1) {
+            self.0 = u64::from_le_bytes(chunk.try_into().expect("eight bytes"));
+        }
+    }
+
+    fn write_usize(&mut self, _: usize) {}
+}
+
+type Memo = HashMap<[u8; 32], Draw, BuildHasherDefault<Prefix>>;
+
+/// A daily process followed so far.
+struct Path {
+    namespace: CodeId,
+    key: Val,
+    start: i64,
+    persistence: Num,
+    values: Vec<f64>,
+}
+
+/// Branches taken in an exact enumeration, outermost first.
+#[derive(Clone, Debug, Default)]
+pub struct Tape {
+    choices: Vec<(u32, u32)>,
+    next: usize,
+}
+
+impl Tape {
+    /// Moves to the next leaf. False when every leaf has been visited.
+    pub fn advance(&mut self) -> bool {
+        while let Some((choice, count)) = self.choices.last_mut() {
+            if *choice + 1 < *count {
+                *choice += 1;
+                return true;
+            }
+            self.choices.pop();
+        }
+        false
+    }
+}
+
+/// Site, prior, variance, log and posterior of an update made before.
+type Known = (SiteId, Arc<Dist>, Option<Num>, Arc<[Val]>, Val);
+
+/// A repeatable call of the current world.
+struct Called {
+    code: CodeId,
+    args: Vec<Val>,
+    result: Val,
+    /// What its sites produced, while someone watches.
+    tallies: Vec<Tally>,
+}
+
+pub struct Machine<'p> {
+    program: &'p Program,
+    inputs: &'p Inputs,
+    engine: &'p dyn Engine,
+    /// Per machine, so that threads never contend on their counts.
+    constants: Vec<Val>,
+    data: Vec<Option<Val>>,
+    stack: Vec<Val>,
+    memo: Memo,
+    paths: Vec<Path>,
+    calls: Vec<Called>,
+    /// Laws of uncertain constants. They never change.
+    latents: Vec<Option<Arc<Dist>>>,
+    /// Fits survive from world to world.
+    fits: Vec<Known>,
+    stream: Stream,
+    world: i64,
+    pub tape: Tape,
+    mass: Rational,
+    scenario: Vec<Option<u32>>,
+    cell: u64,
+    roles: Vec<Role>,
+    scales: Scales,
+    weight: Num,
+    scored: bool,
+    observed: Vec<SiteId>,
+    acted: Option<(PolicyId, Val, Val)>,
+    verdict: Option<Verdict>,
+    beliefs: Option<Vec<Belief>>,
+    trace: Option<blake3::Hasher>,
+    /// The one member that `by_scenario` evaluates, by axis.
+    focus: Vec<Option<u32>>,
+    /// Values by site in the current run, while someone watches.
+    watch: Option<Vec<Tally>>,
+    /// The same for the whole world.
+    watched: Vec<Tally>,
+}
+
+fn merge(watch: &mut Vec<Tally>, new: Tally) {
+    match watch.iter_mut().find(|t| t.spot == new.spot) {
+        Some(known) => {
+            known.count += new.count;
+            known.sums = known.sums.zip(new.sums).map(|((s, q), (t, r))| (s + t, q + r));
+        }
+        None => watch.push(new),
+    }
+}
+
+fn broken(what: &str) -> Box<Fault> {
+    Fault::internal(format!("The machine found {what}."))
+}
+
+impl<'p> Machine<'p> {
+    pub fn new(program: &'p Program, inputs: &'p Inputs, engine: &'p dyn Engine) -> Self {
+        let module = &program.module;
+        Machine {
+            program,
+            inputs,
+            engine,
+            constants: module.constants.iter().map(Val::constant).collect(),
+            data: inputs.data.clone(),
+            stack: Vec::with_capacity(64),
+            memo: Memo::default(),
+            paths: Vec::new(),
+            calls: Vec::new(),
+            latents: vec![None; module.latents.len()],
+            fits: Vec::new(),
+            stream: Stream::blank(),
+            world: 0,
+            tape: Tape::default(),
+            mass: Rational::ONE,
+            scenario: vec![None; module.axes.len()],
+            cell: 0,
+            roles: vec![Role::Natural; module.policies.len()],
+            scales: Arc::from([]),
+            weight: Num::ONE,
+            scored: false,
+            observed: Vec::new(),
+            acted: None,
+            verdict: None,
+            beliefs: None,
+            trace: None,
+            focus: vec![None; module.axes.len()],
+            watch: None,
+            watched: Vec::new(),
+        }
+    }
+
+    // ---- control by the engine ----------------------------------------
+
+    /// Starts a fresh world. Draws are forgotten and interventions stay.
+    pub fn enter(&mut self, world: i64) {
+        self.world = world;
+        self.stack.clear();
+        self.memo.clear();
+        self.paths.clear();
+        self.calls.clear();
+        self.tape.next = 0;
+        self.mass = Rational::ONE;
+        if let Some(beliefs) = &mut self.beliefs {
+            beliefs.clear();
+        }
+        self.reset();
+        self.watched.clear();
+    }
+
+    /// Starts another run in the same world, which keeps its draws.
+    pub fn reset(&mut self) {
+        self.settle();
+        self.stack.clear();
+        self.weight = Num::ONE;
+        self.acted = None;
+        self.verdict = None;
+    }
+
+    pub fn set_scenario(&mut self, scenario: &[Option<u32>]) {
+        self.scenario.clear();
+        self.scenario.extend(scenario);
+        self.renumber();
+    }
+
+    /// Restricts `by_scenario` to one member of each chosen axis. The others get
+    /// a placeholder, so evidence in one stratum never weighs another.
+    pub fn set_focus(&mut self, focus: &[Option<u32>]) {
+        self.focus.clear();
+        self.focus.extend(focus);
+    }
+
+    fn renumber(&mut self) {
+        self.cell = self
+            .scenario
+            .iter()
+            .fold(0, |n, member| n * 31 + member.map_or(0, |m| u64::from(m) + 1));
+    }
+
+    pub fn set_role(&mut self, policy: PolicyId, role: Role) {
+        self.roles[policy.index()] = role;
+    }
+
+    pub fn set_scales(&mut self, scales: Scales) {
+        self.scales = scales;
+    }
+
+    /// Starts keeping hidden draws for later analysis.
+    pub fn keep_beliefs(&mut self) {
+        self.beliefs = Some(Vec::new());
+    }
+
+    pub fn beliefs(&self) -> &[Belief] {
+        self.beliefs.as_deref().unwrap_or_default()
+    }
+
+    /// Starts counting the values that each site produces in a run.
+    pub fn keep_watch(&mut self) {
+        self.watch = Some(Vec::new());
+    }
+
+    /// What each site produced in this world, over all runs so far.
+    pub fn watched(&mut self) -> &[Tally] {
+        self.settle();
+        &self.watched
+    }
+
+    fn settle(&mut self) {
+        let weight = self.weight.to_f64();
+        for mut run in self.watch.iter_mut().flat_map(|w| w.drain(..)) {
+            run.weight = weight;
+            match self.watched.iter_mut().find(|t| t.spot == run.spot) {
+                Some(known) => known.mixed |= Tally { mixed: known.mixed, ..run } != *known,
+                None => self.watched.push(run),
+            }
+        }
+    }
+
+    fn tally(&mut self, op: &Op, value: &Val) {
+        let Some(watch) = &mut self.watch else { return };
+        let spot = match op {
+            Op::Latent(id) => Spot::Latent(*id),
+            Op::Sample(_)
+            | Op::Believe(_)
+            | Op::Ar1(_)
+            | Op::Measure(..)
+            | Op::Act(..)
+            | Op::Shadow(..)
+            | Op::Update(..) => match op.site() {
+                Some(site) => Spot::Site(site),
+                None => return,
+            },
+            _ => return,
+        };
+        let number = match value {
+            Val::Num(value) => Some(value.to_f64()),
+            Val::Bool(value) => Some(f64::from(u8::from(*value))),
+            _ => None,
+        };
+        let sums = number.map(|v| (v, v * v));
+        merge(watch, Tally { spot, count: 1, sums, weight: 1.0, mixed: false });
+    }
+
+    /// Starts hashing every draw of the next world, for replay.
+    pub fn start_trace(&mut self) {
+        self.trace = Some(blake3::Hasher::new());
+    }
+
+    pub fn trace(&self) -> Option<String> {
+        self.trace.as_ref().map(|hash| hash.finalize().to_hex().to_string())
+    }
+
+    /// Probability of the current leaf in an exact enumeration.
+    pub fn mass(&self) -> Rational {
+        self.mass
+    }
+
+    /// Product of all observation factors in this run.
+    pub fn weight(&self) -> Num {
+        self.weight
+    }
+
+    /// Whether any factor so far was a number instead of an event.
+    pub fn scored(&self) -> bool {
+        self.scored
+    }
+
+    /// Observation sites reached so far, in order of first use.
+    pub fn observed(&self) -> &[SiteId] {
+        &self.observed
+    }
+
+    /// The view and action of the decision, if this run reached it.
+    pub fn acted(&self) -> Option<(&Val, &Val)> {
+        self.acted.as_ref().map(|(_, view, action)| (view, action))
+    }
+
+    pub fn take_verdict(&mut self) -> Option<Verdict> {
+        self.verdict.take()
+    }
+
+    /// Runs suspended code with extra arguments.
+    pub fn run(&mut self, closure: &Closure, args: &[Val]) -> Run<Val> {
+        let base = self.stack.len();
+        self.stack.extend_from_slice(args);
+        let code = &self.program.module.codes[closure.code.index()];
+        self.stack.resize(base + code.slots.len(), Val::Unit);
+        for (capture, value) in code.captures.iter().zip(closure.captured.iter()) {
+            self.stack[base + capture.inner.index()] = value.clone();
+        }
+        self.execute(closure.code, base)
+    }
+
+    /// Runs a definition, which captures nothing.
+    pub fn call(&mut self, code: CodeId, args: &[Val]) -> Run<Val> {
+        self.run(&Closure { code, captured: Arc::from([]) }, args)
+    }
+
+    /// The action a plan takes at a view.
+    pub fn follow(&mut self, plan: &Plan, view: &Val) -> Run<Val> {
+        match plan {
+            Plan::Table { views, actions } => views
+                .iter()
+                .position(|v| v == view)
+                .map(|index| actions[index].clone())
+                .ok_or_else(|| broken("a view outside the candidate table")),
+            Plan::Rule { candidate, param } => {
+                self.call(*candidate, &[param.clone(), view.clone()])
+            }
+        }
+    }
+
+    // ---- interpreter --------------------------------------------------
+
+    fn pop(&mut self) -> Run<Val> {
+        self.stack.pop().ok_or_else(|| broken("an empty stack"))
+    }
+
+    fn number(&mut self) -> Run<Num> {
+        match self.pop()? {
+            Val::Num(value) => Ok(value),
+            _ => Err(broken("something else where a number belongs")),
+        }
+    }
+
+    fn truth(&mut self) -> Run<bool> {
+        match self.pop()? {
+            Val::Bool(value) => Ok(value),
+            _ => Err(broken("something else where a truth value belongs")),
+        }
+    }
+
+    fn date(&mut self) -> Run<i64> {
+        match self.pop()? {
+            Val::Date(day) => Ok(day),
+            _ => Err(broken("something else where a date belongs")),
+        }
+    }
+
+    fn law(&mut self) -> Run<Arc<Dist>> {
+        match self.pop()? {
+            Val::Law(law) => Ok(law),
+            _ => Err(broken("something else where a law belongs")),
+        }
+    }
+
+    fn take(&mut self, count: usize) -> Run<Vec<Val>> {
+        let at = self.stack.len().checked_sub(count).ok_or_else(|| broken("a short stack"))?;
+        Ok(self.stack.split_off(at))
+    }
+
+    fn close(&self, code: CodeId, base: usize) -> Closure {
+        let captures = &self.program.module.codes[code.index()].captures;
+        let captured = captures.iter().map(|c| self.stack[base + c.outer.index()].clone());
+        Closure { code, captured: captured.collect() }
+    }
+
+    /// Runs code whose arguments are on top of the stack.
+    fn enter_block(&mut self, code: CodeId, outer: usize) -> Run<Val> {
+        let block = &self.program.module.codes[code.index()];
+        let base = self.stack.len() - block.params as usize;
+        self.stack.resize(base + block.slots.len(), Val::Unit);
+        for capture in &block.captures {
+            let value = self.stack[outer + capture.outer.index()].clone();
+            self.stack[base + capture.inner.index()] = value;
+        }
+        self.execute(code, base)
+    }
+
+    fn enter_call(&mut self, code: CodeId) -> Run<Val> {
+        const KEPT: usize = 16;
+        let params = self.program.module.codes[code.index()].params as usize;
+        let base = self.stack.len() - params;
+        let slots = self.program.module.codes[code.index()].slots.len();
+        if !self.program.facts[code.index()].repeatable() {
+            self.stack.resize(base + slots, Val::Unit);
+            return self.execute(code, base);
+        }
+        let args = &self.stack[base..];
+        let known = self.calls.iter().find(|c| c.code == code && c.args.as_slice() == args);
+        if let Some(known) = known {
+            let result = known.result.clone();
+            if let Some(watch) = &mut self.watch {
+                known.tallies.iter().for_each(|t| merge(watch, *t));
+            }
+            self.stack.truncate(base);
+            return Ok(result);
+        }
+        let args = args.to_vec();
+        self.stack.resize(base + slots, Val::Unit);
+        let before = self.watch.as_mut().map(std::mem::take);
+        let inside = self.calls.len();
+        let result = self.execute(code, base)?;
+        // This result stands for every call made on the way to it.
+        self.calls.truncate(inside);
+        let mut tallies = Vec::new();
+        if let (Some(watch), Some(before)) = (&mut self.watch, before) {
+            tallies = std::mem::replace(watch, before);
+            tallies.iter().for_each(|t| merge(watch, *t));
+        }
+        if self.calls.len() < KEPT {
+            self.calls.push(Called { code, args, result: result.clone(), tallies });
+        }
+        Ok(result)
+    }
+
+    /// Runs one code to its end. Its slots start at `base`, and everything from
+    /// there up is gone afterwards. Checks return `Unit`.
+    fn execute(&mut self, id: CodeId, base: usize) -> Run<Val> {
+        let program = self.program;
+        let code = &program.module.codes[id.index()];
+        let floor = base + code.slots.len();
+        let mut at = 0;
+        while let Some(op) = code.ops.get(at) {
+            at += 1;
+            match op {
+                Op::Jump(to) => at = *to as usize,
+                Op::JumpUnless(to) => {
+                    if !self.truth()? {
+                        at = *to as usize;
+                    }
+                }
+                _ => self.step(op, id, base).map_err(|fault| match op.site() {
+                    Some(site) => fault.at(site),
+                    None => fault,
+                })?,
+            }
+        }
+        let result = if self.stack.len() > floor { self.pop()? } else { Val::Unit };
+        self.stack.truncate(base);
+        Ok(result)
+    }
+
+    fn step(&mut self, op: &Op, own: CodeId, base: usize) -> Run<()> {
+        let program = self.program;
+        let module = &program.module;
+        let mode = self.inputs.mode;
+        let result = match op {
+            Op::Const(id) => self.constants[id.index()].clone(),
+            Op::Now => Val::Date(self.inputs.now),
+            Op::Pi => Val::Num(Num::Real(std::f64::consts::PI)),
+            Op::Euler => Val::Num(Num::Real(std::f64::consts::E)),
+            Op::Copy(slot) | Op::Peek(slot) => self.stack[base + slot.index()].clone(),
+            Op::Move(slot) => std::mem::replace(&mut self.stack[base + slot.index()], Val::Unit),
+            Op::Store(slot) => {
+                let value = self.pop()?;
+                self.stack[base + slot.index()] = value;
+                return Ok(());
+            }
+            Op::Drop => {
+                self.pop()?;
+                return Ok(());
+            }
+            Op::Field(index) => match self.pop()? {
+                Val::Product(fields) => fields
+                    .get(*index as usize)
+                    .cloned()
+                    .ok_or_else(|| broken("a record without that field"))?,
+                _ => return Err(broken("a field of something else")),
+            },
+            Op::Product { count, .. } => Val::Product(self.take(*count as usize)?.into()),
+            Op::List(count) => Val::List(self.take(*count as usize)?.into()),
+            Op::Variant { tag, count: 0 } => Val::Variant(*tag, None),
+            Op::Variant { tag, count } => {
+                Val::Variant(*tag, Some(self.take(*count as usize)?.into()))
+            }
+            Op::Unpack(parts) => {
+                let whole = self.pop()?;
+                let fields: &[Val] = match &whole {
+                    Val::Product(fields) | Val::Variant(_, Some(fields)) => fields,
+                    Val::By(parts) => parts.1.as_slice(),
+                    _ => &[],
+                };
+                if fields.len() != parts.len() {
+                    return Err(broken("a value with other parts"));
+                }
+                self.stack.extend_from_slice(fields);
+                return Ok(());
+            }
+            Op::Test { slot, path, tag } => {
+                let mut value = &self.stack[base + slot.index()];
+                for index in path {
+                    let fields: &[Val] = match value {
+                        Val::Product(fields) | Val::Variant(_, Some(fields)) => fields,
+                        Val::By(parts) => parts.1.as_slice(),
+                        _ => &[],
+                    };
+                    value = fields
+                        .get(*index as usize)
+                        .ok_or_else(|| broken("a value with other parts"))?;
+                }
+                Val::Bool(match value {
+                    Val::Bool(value) => u32::from(*value) == *tag,
+                    Val::Variant(own, _) => own == tag,
+                    Val::By(parts) => u32::from(parts.1.is_none()) == *tag,
+                    _ => return Err(broken("a value without a tag")),
+                })
+            }
+            Op::Jump(_) | Op::JumpUnless(_) => return Err(broken("a jump out of place")),
+            Op::Call(code) => self.enter_call(*code)?,
+            Op::Not => Val::Bool(!self.truth()?),
+            Op::Negate(domain) => Val::Num(negate(self.number()?, *domain, mode)?),
+            Op::Binary(op, domain) => {
+                let (b, a) = (self.pop()?, self.pop()?);
+                match (a, b) {
+                    (Val::Num(a), Val::Num(b)) => match op {
+                        Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Max => {
+                            Val::Num(arithmetic(*op, a, b, *domain, mode)?)
+                        }
+                        _ => Val::Bool(compare(*op, a, b, *domain, mode)?),
+                    },
+                    (Val::Date(a), Val::Date(b)) if *op == Binary::Max => Val::Date(a.max(b)),
+                    _ => return Err(broken("operands that are not numbers")),
+                }
+            }
+            Op::Pure(op) => self.pure(*op)?,
+            Op::Law(law, count) => {
+                let args = self.take(*count as usize)?;
+                laws::law(*law, args)?
+            }
+            Op::Event(Timing::Latent) => Val::Event(Timing::Latent, 0),
+            Op::Event(timing) => Val::Event(*timing, self.date()?),
+            Op::Narrow(ty) => {
+                let value = self.pop()?;
+                if self.satisfies(*ty, &value)? { Val::some(value) } else { Val::NONE }
+            }
+            Op::Mark(source) => {
+                if self.scales.is_empty() {
+                    return Ok(());
+                }
+                let value = self.pop()?;
+                match (self.scales.iter().find(|(s, _)| s == source), value) {
+                    (Some((_, factor)), Val::Num(value)) => {
+                        let factor = Num::Rat(*factor);
+                        let op = Binary::Mul;
+                        Val::Num(arithmetic(op, value, factor, Domain::Rat, mode)?)
+                    }
+                    (_, value) => value,
+                }
+            }
+            Op::Fold(step) => {
+                let mut state = self.pop()?;
+                let items = match self.pop()? {
+                    Val::List(items) => items,
+                    _ => return Err(broken("a fold over something else")),
+                };
+                for item in items.iter() {
+                    self.stack.push(state);
+                    self.stack.push(item.clone());
+                    state = self.enter_block(*step, base)?;
+                }
+                state
+            }
+            Op::Data(hook) => self.data[hook.index()].clone().ok_or_else(|| {
+                Fault::new(Code::EData, Phase::Data, "A model read data that was not supplied.")
+                    .context("hook", &module.hooks[hook.index()].id)
+            })?,
+            Op::Sample(site) => {
+                let event = match self.pop()? {
+                    Val::Event(timing, day) => (timing, day),
+                    _ => return Err(broken("something else where a draw time belongs")),
+                };
+                let law = self.law()?;
+                let key = self.pop()?;
+                self.locate(rng::SAMPLE, "", &module.codes[own.index()].namespace);
+                self.key(&key, *site)?;
+                self.draw(law, Some(event), Some(*site), None)?
+            }
+            Op::Believe(site) => {
+                let law = self.law()?;
+                let key = self.pop()?;
+                self.locate(rng::BELIEVE, "", &module.codes[own.index()].namespace);
+                self.key(&key, *site)?;
+                self.draw(law, None, Some(*site), Some(Group::Believe(*site)))?
+            }
+            Op::Ar1(site) => {
+                let persistence = self.number()?;
+                let (day, start) = (self.date()?, self.date()?);
+                let key = self.pop()?;
+                Val::Num(Num::Real(self.walk(own, *site, key, start, day, persistence)?))
+            }
+            Op::Measure(sensor, site) => {
+                let release = self.date()?;
+                let hidden = self.pop()?;
+                let key = self.pop()?;
+                let sensor = &module.sensors[sensor.index()];
+                self.stack.push(hidden);
+                let law = match self.enter_call(sensor.kernel)? {
+                    Val::Law(law) => law,
+                    _ => return Err(broken("a sensor without a law")),
+                };
+                self.locate(rng::SAMPLE, "omen/sensor:", &sensor.id);
+                self.key(&key, *site)?;
+                self.measure(law, release, *site)?
+            }
+            Op::Latent(id) => {
+                let law = match &self.latents[id.index()] {
+                    Some(law) => law.clone(),
+                    None => {
+                        let latent = &module.latents[id.index()];
+                        let Val::Law(law) = self.call(latent.law, &[])? else {
+                            return Err(broken("an uncertain constant without a law"));
+                        };
+                        self.latents[id.index()] = Some(law.clone());
+                        law
+                    }
+                };
+                self.locate(rng::BELIEVE, "omen/latent:", "");
+                put_str(&module.latents[id.index()].id, self.stream.buffer());
+                self.draw(law, None, None, Some(Group::Latent(*id)))?
+            }
+            Op::Scenario(axis, _) => match self.scenario[axis.index()] {
+                Some(member) => Val::Variant(member, None),
+                None => return Err(broken("a scenario that nothing chose")),
+            },
+            Op::Observe(site) => {
+                let factor = match self.pop()? {
+                    Val::Bool(true) => Num::ONE,
+                    Val::Bool(false) => Num::ZERO,
+                    Val::Num(value) if value.order(Num::ZERO).is_ge() => {
+                        self.scored = true;
+                        value
+                    }
+                    Val::Num(_) => {
+                        return Err(Fault::numeric("A likelihood weight is negative."));
+                    }
+                    _ => return Err(broken("an observation of something else")),
+                };
+                let domain = Domain::Open;
+                self.weight = arithmetic(Binary::Mul, self.weight, factor, domain, mode)?;
+                if !self.observed.contains(site) {
+                    self.observed.push(*site);
+                }
+                Val::Unit
+            }
+            Op::Act(policy, _) => {
+                let view = self.pop()?;
+                self.pop()?;
+                if self.acted.is_some() {
+                    let message = "A policy acted twice in one world.";
+                    return Err(Fault::new(Code::EPolicy, Phase::Infer, message));
+                }
+                let action = match self.roles[policy.index()].clone() {
+                    Role::Natural => self.natural(*policy, view.clone())?,
+                    Role::Act(plan) | Role::Everywhere(plan) => self.follow(&plan, &view)?,
+                };
+                self.acted = Some((*policy, view, action.clone()));
+                action
+            }
+            Op::Shadow(policy, _) => {
+                let view = self.pop()?;
+                match self.roles[policy.index()].clone() {
+                    Role::Everywhere(plan) => self.follow(&plan, &view)?,
+                    _ => self.natural(*policy, view)?,
+                }
+            }
+            Op::Natural(policy, model) => {
+                let role = std::mem::take(&mut self.roles[policy.index()]);
+                let result = self.enter_block(*model, base);
+                self.roles[policy.index()] = role;
+                result?
+            }
+            Op::Oracle(model, _) => self.enter_block(*model, base)?,
+            Op::Stratify(axis, model, _) => {
+                let before = self.scenario[axis.index()];
+                let mut table = Vec::new();
+                for member in 0..module.axes[axis.index()].members.len() {
+                    if self.focus[axis.index()].is_some_and(|only| only as usize != member) {
+                        table.push(Val::Unit);
+                        continue;
+                    }
+                    self.scenario[axis.index()] = Some(member as u32);
+                    self.renumber();
+                    table.push(self.enter_block(*model, base)?);
+                }
+                self.scenario[axis.index()] = before;
+                self.renumber();
+                Val::Strata(table.into())
+            }
+            Op::Prior(axis, model, site) => {
+                let weights = self.pop()?;
+                let members = module.axes[axis.index()].members.len() as i64;
+                let members = (0..members).map(|m| Val::Num(Num::int(m))).collect();
+                let law = match laws::law(Law::Categorical, vec![Val::List(members), weights])? {
+                    Val::Law(law) => law,
+                    _ => return Err(broken("a prior without a law")),
+                };
+                self.locate(rng::BELIEVE, "omen/prior:", "");
+                put_str(&module.axes[axis.index()].id, self.stream.buffer());
+                let group = Some(Group::Prior(*axis));
+                let member = self.draw(law, None, Some(*site), group)?;
+                let member = member.number().and_then(Num::to_i64).unwrap_or(0) as u32;
+                let before = self.scenario[axis.index()].replace(member);
+                self.renumber();
+                let result = self.enter_block(*model, base);
+                self.scenario[axis.index()] = before;
+                self.renumber();
+                result?
+            }
+            Op::Update(family, site) => {
+                let variance = if *family == Law::Normal { Some(self.number()?) } else { None };
+                let log = self.pop()?;
+                let prior = self.law()?;
+                self.learn(*family, *site, prior, log, variance)?
+            }
+            Op::Reduce(reducer, model, site) => {
+                let model = self.close(*model, base);
+                self.ask(Query::Reduce(*reducer, model, *site))?
+            }
+            Op::Monotone(model) => {
+                let grid = self.pop()?;
+                let model = self.close(*model, base);
+                self.ask(Query::Monotone(model, grid))?
+            }
+            Op::Belief(model, site) => {
+                let day = self.date()?;
+                let model = self.close(*model, base);
+                self.ask(Query::Belief(model, day, *site))?
+            }
+            Op::Compare(id) => {
+                let comparison = &module.comparisons[id.index()];
+                let grid = match comparison.search {
+                    Search::Tables => None,
+                    Search::Grid { .. } => Some(self.pop()?),
+                };
+                let model = self.close(comparison.model, base);
+                self.ask(Query::Compare(*id, model, grid))?
+            }
+            Op::Rank(rank) => {
+                let laws = self.pop()?;
+                let share = if *rank == Rank::CVaR { Some(self.number()?) } else { None };
+                self.ask(Query::Rank(*rank, &laws, share))?
+            }
+            Op::Assert => {
+                let holds = self.truth()?;
+                self.verdict = Some(if holds {
+                    Verdict::Holds
+                } else {
+                    Verdict::Fails { actual: Val::Bool(false), expected: None }
+                });
+                return Ok(());
+            }
+            Op::AssertEq(expected) => {
+                let actual = self.pop()?;
+                let expected = self.constants[expected.index()].clone();
+                self.verdict = Some(if actual == expected {
+                    Verdict::Holds
+                } else {
+                    Verdict::Fails { actual, expected: Some(expected) }
+                });
+                return Ok(());
+            }
+            Op::AssertWithin { target, tolerance } => {
+                let operand = |machine: &mut Self, id: &Option<ConstId>| match id {
+                    Some(id) => machine.constants[id.index()]
+                        .number()
+                        .ok_or_else(|| broken("a bound that is not a number")),
+                    None => machine.number(),
+                };
+                let tolerance = operand(self, tolerance)?;
+                let target = operand(self, target)?;
+                let actual = self.number()?;
+                self.verdict = Some(Verdict::Within { actual, target, tolerance });
+                return Ok(());
+            }
+            Op::Vacuous => {
+                self.verdict = Some(Verdict::Skipped);
+                return Ok(());
+            }
+        };
+        if self.watch.is_some() {
+            self.tally(op, &result);
+        }
+        self.stack.push(result);
+        Ok(())
+    }
+
+    fn ask(&mut self, query: Query<'_>) -> Run<Val> {
+        self.engine.ask(query, &self.scenario, &self.scales)
+    }
+
+    fn natural(&mut self, policy: PolicyId, view: Val) -> Run<Val> {
+        self.stack.push(view);
+        self.enter_call(self.program.module.policies[policy.index()].natural)
+    }
+
+    fn learn(
+        &mut self,
+        family: Law,
+        site: SiteId,
+        prior: Arc<Dist>,
+        log: Val,
+        variance: Option<Num>,
+    ) -> Run<Val> {
+        let Val::List(log) = log else { return Err(broken("a log that is not a list")) };
+        let known = self.fits.iter().find(|(s, p, v, l, _)| {
+            *s == site && *v == variance && (Arc::ptr_eq(l, &log) || *l == log) && *p == prior
+        });
+        if let Some((.., posterior)) = known {
+            return Ok(posterior.clone());
+        }
+        // A dated log holds records, whose last field is the observation.
+        let bare = |item: &Val| match item {
+            Val::Product(fields) => fields.last().cloned().unwrap_or(Val::Unit),
+            item => item.clone(),
+        };
+        let plain: Arc<[Val]> = log.iter().map(bare).collect();
+        let fit = Fit { site, prior: &prior, family, variance, log: &plain };
+        let posterior = Val::Law(self.engine.fit(fit)?);
+        const KEPT: usize = 64;
+        if self.fits.len() < KEPT {
+            self.fits.push((site, prior, variance, log, posterior.clone()));
+        }
+        Ok(posterior)
+    }
+
+    fn satisfies(&mut self, ty: TypeId, value: &Val) -> Run<bool> {
+        match self.program.module.types[ty.index()].layout {
+            Layout::Prob(_) => match value {
+                Val::Num(p) => Ok(p.order(Num::ZERO).is_ge() && p.order(Num::ONE).is_le()),
+                _ => Err(broken("a probability that is not a number")),
+            },
+            Layout::Refined { base, predicate } => Ok(self.satisfies(base, value)?
+                && self.call(predicate, std::slice::from_ref(value))? == Val::Bool(true)),
+            _ => Ok(true),
+        }
+    }
+
+    // ---- draws --------------------------------------------------------
+
+    /// Starts an address. `reserved` is a prefix no module path can have.
+    fn locate(&mut self, stage: &str, reserved: &str, name: &str) {
+        self.stream.begin(self.inputs.seed, stage, self.world, reserved, name);
+    }
+
+    fn key(&mut self, key: &Val, site: SiteId) -> Run<()> {
+        let ty = self.program.module.keys[site.index()].ok_or_else(|| broken("an unkeyed site"))?;
+        encode_key(&self.program.module, ty, key, self.stream.buffer())
+    }
+
+    /// Reads the address built so far, making the draw the first time.
+    fn draw(
+        &mut self,
+        law: Arc<Dist>,
+        release: Option<(Timing, i64)>,
+        site: Option<SiteId>,
+        group: Option<Group>,
+    ) -> Run<Val> {
+        let address = self.stream.seal().0;
+        if let Some(known) = self.memo.get_mut(&address) {
+            let same = Arc::ptr_eq(&known.law, &law) || known.law == law;
+            if same && known.release == release {
+                known.cell = self.cell;
+                return Ok(known.result.clone());
+            }
+            // Another scenario is another set of worlds.
+            if known.cell == self.cell {
+                let what = if same { "two release dates" } else { "two laws" };
+                let mut fault = Fault::new(
+                    Code::EKey,
+                    Phase::Vm,
+                    format!("One draw address was used with {what} in one world."),
+                )
+                .context("address", &blake3::Hash::from(address).to_hex()[..16])
+                .context("first", Val::Law(known.law.clone()))
+                .context("second", Val::Law(law));
+                fault.other = known.site;
+                return Err(fault);
+            }
+        }
+        let result = match self.inputs.mode {
+            Mode::Sampled => laws::draw(&law, &self.stream)?,
+            Mode::Exact => self.branch(&law)?,
+        };
+        self.note(&address, &law, &result);
+        if let (Some(kept), Some(group)) = (&mut self.beliefs, group) {
+            let value = match &result {
+                Val::Num(value) => Some(value.to_f64()),
+                Val::Bool(value) => Some(f64::from(u8::from(*value))),
+                Val::Variant(tag, None) => Some(f64::from(*tag)),
+                _ => None,
+            };
+            let address = u64::from_le_bytes(address[..8].try_into().expect("eight bytes"));
+            kept.extend(value.map(|value| Belief { group, address, value }));
+        }
+        let cell = self.cell;
+        self.memo.insert(address, Draw { law, release, result: result.clone(), cell, site });
+        Ok(result)
+    }
+
+    fn note(&mut self, address: &[u8; 32], law: &Dist, result: &Val) {
+        if let Some(trace) = &mut self.trace {
+            let mut bytes = address.to_vec();
+            laws::descriptor(law, &mut bytes);
+            bytes.extend_from_slice(result.to_string().as_bytes());
+            bytes.push(0);
+            trace.update(&bytes);
+        }
+    }
+
+    /// Takes the next branch of an exact enumeration.
+    fn branch(&mut self, law: &Dist) -> Run<Val> {
+        let Some(mut support) = laws::support(law)? else {
+            let shown = Val::Law(Arc::new(law.clone())).to_string();
+            let message = "An exact check cannot enumerate this law.";
+            return Err(Fault::new(Code::EType, Phase::Vm, message).context("law", shown));
+        };
+        let count = support.len() as u32;
+        if self.tape.next == self.tape.choices.len() {
+            self.tape.choices.push((0, count));
+        }
+        let (choice, known) = self.tape.choices[self.tape.next];
+        self.tape.next += 1;
+        if known != count {
+            return Err(broken("an enumeration that changed shape"));
+        }
+        let (value, mass) = support.swap_remove(choice as usize);
+        self.mass = self.mass.mul(mass).ok_or_else(|| {
+            Fault::new(Code::EBudget, Phase::Vm, "The probability of a branch outgrew 128 bits.")
+                .context("limit", "2^127")
+        })?;
+        Ok(value)
+    }
+
+    /// A sensor reads one base draw per key. Its law may change with the hidden
+    /// input, for example between compared policies.
+    fn measure(&mut self, law: Arc<Dist>, release: i64, site: SiteId) -> Run<Val> {
+        let release = Some((Timing::At, release));
+        if self.inputs.mode == Mode::Exact {
+            // Noise that cannot change the outcome needs no branch.
+            if let Some(support) = laws::support(&law)? {
+                if let [(value, _)] = support.as_slice() {
+                    return Ok(value.clone());
+                }
+            }
+            return self.coupled(law, release, site);
+        }
+        let base = Arc::new(Dist::Named(Law::Uniform01, Vec::new()));
+        let u = match self.draw(base, release, Some(site), None)? {
+            Val::Num(u) => u.to_f64(),
+            _ => return Err(broken("noise that is not a number")),
+        };
+        laws::quantile(&law, u)
+    }
+
+    /// Exact sensor noise. One uniform drives every law read at this address, so
+    /// a later law splits the interval that earlier ones left open.
+    fn coupled(
+        &mut self,
+        law: Arc<Dist>,
+        release: Option<(Timing, i64)>,
+        site: SiteId,
+    ) -> Run<Val> {
+        let Some(support) = laws::support(&law)? else {
+            let message = "An exact check cannot enumerate this law.";
+            return Err(Fault::new(Code::EType, Phase::Vm, message).context("law", Val::Law(law)));
+        };
+        let overflow = || {
+            Fault::new(Code::EBudget, Phase::Vm, "The probability of a branch outgrew 128 bits.")
+                .context("limit", "2^127")
+        };
+        let address = self.stream.seal().0;
+        let (low, high) = match self.memo.get(&address) {
+            Some(known) if known.release != release && known.cell == self.cell => {
+                let message = "One draw address was used with two release dates in one world.";
+                let mut fault = Fault::new(Code::EKey, Phase::Vm, message);
+                fault.other = known.site;
+                return Err(fault);
+            }
+            Some(Draw { result: Val::Product(ends), .. }) => {
+                let end = |i: usize| ends[i].number().expect("ends are numbers").exact();
+                (end(0)?, end(1)?)
+            }
+            _ => (Rational::ZERO, Rational::ONE),
+        };
+        let width = high.sub(low).ok_or_else(overflow)?;
+        let mut parts = Vec::new();
+        let mut from = Rational::ZERO;
+        for (value, mass) in support {
+            let to = from.add(mass).ok_or_else(overflow)?;
+            let (a, b) = (from.max(low), to.min(high));
+            if a < b {
+                let share = b.sub(a).and_then(|w| w.div(width)).ok_or_else(overflow)?;
+                parts.push((value, share, a, b));
+            }
+            from = to;
+        }
+        let picks = (0..parts.len() as i64).map(|i| Val::Num(Num::int(i))).collect::<Vec<_>>();
+        let index = if parts.len() == 1 {
+            0
+        } else {
+            let shares = parts.iter().map(|p| Val::Num(Num::Rat(p.1))).collect::<Vec<_>>();
+            let split = Dist::Named(
+                Law::Categorical,
+                vec![Val::List(picks.into()), Val::List(shares.into())],
+            );
+            self.branch(&split)?.number().and_then(Num::to_i64).unwrap_or(0) as usize
+        };
+        let (value, _, a, b) = parts.swap_remove(index);
+        self.note(&address, &law, &value);
+        let ends = Val::Product(Arc::from([Val::Num(Num::Rat(a)), Val::Num(Num::Rat(b))]));
+        let draw = Draw { law, release, result: ends, cell: self.cell, site: Some(site) };
+        self.memo.insert(address, draw);
+        Ok(value)
+    }
+
+    /// A stationary daily process. Innovation `i` has the key `(key, start, i)`
+    /// in a reserved namespace, so any order of queries gives the same path.
+    fn walk(
+        &mut self,
+        own: CodeId,
+        site: SiteId,
+        key: Val,
+        start: i64,
+        day: i64,
+        persistence: Num,
+    ) -> Run<f64> {
+        if self.inputs.mode == Mode::Exact {
+            let message = "An exact check cannot enumerate a Gaussian process.";
+            return Err(Fault::new(Code::EType, Phase::Vm, message).context("law", "ar1"));
+        }
+        let rho = persistence.to_f64();
+        if !(-1.0 < rho && rho < 1.0) {
+            let message = "A persistence lies strictly between -1 and 1.";
+            return Err(Fault::numeric(message).context("persistence", rho));
+        }
+        let Ok(wanted) = usize::try_from(day - start) else {
+            let message = "A process was read before its start.";
+            return Err(Fault::numeric(message).context("days", day - start));
+        };
+        const LONGEST: usize = 1 << 20;
+        if wanted >= LONGEST {
+            let message = "A process ran for too many days.";
+            return Err(Fault::new(Code::EBudget, Phase::Vm, message)
+                .context("limit", LONGEST)
+                .context("usage", wanted));
+        }
+        let found = self.paths.iter().position(|p| {
+            p.start == start && p.persistence == persistence && p.namespace == own && p.key == key
+        });
+        let index = found.unwrap_or_else(|| {
+            let values = Vec::with_capacity(wanted + 1);
+            self.paths.push(Path { namespace: own, key: key.clone(), start, persistence, values });
+            self.paths.len() - 1
+        });
+        let known = self.paths[index].values.len();
+        if known <= wanted {
+            let namespace = &self.program.module.codes[own.index()].namespace;
+            self.locate(rng::SAMPLE, "omen/ar1:", namespace);
+            let out = self.stream.buffer();
+            out.push(5);
+            out.extend_from_slice(&3u32.to_le_bytes());
+            self.key(&key, site)?;
+            let out = self.stream.buffer();
+            out.push(3);
+            out.extend_from_slice(&start.to_le_bytes());
+            out.push(2);
+            let tick = out.len();
+            let spread = (1.0 - rho * rho).sqrt();
+            for i in known..=wanted {
+                let out = self.stream.buffer();
+                out.truncate(tick);
+                out.extend_from_slice(&(i as i64).to_le_bytes());
+                self.stream.seal();
+                let z = crate::math::normal_quantile(self.stream.uniform(0));
+                let values = &mut self.paths[index].values;
+                let next = values.last().map_or(z, |last| rho * last + spread * z);
+                values.push(next);
+            }
+            if self.trace.is_some() {
+                let law = Dist::Named(Law::Normal, vec![Val::Num(persistence)]);
+                let last = Val::Num(Num::Real(self.paths[index].values[wanted]));
+                self.note(&self.stream.address().0, &law, &last);
+            }
+        }
+        let value = self.paths[index].values[wanted];
+        Ok(value)
+    }
+
+    // ---- pure operations ----------------------------------------------
+
+    fn shifted(day: i64, by: Num, sign: i64) -> Run<Val> {
+        let Some(days) = by.to_i64() else {
+            let message = "A date moves by a whole number of days.";
+            return Err(Fault::numeric(message).context("days", Val::Num(by)));
+        };
+        // About a million years either way.
+        const FARTHEST: i64 = 400_000_000;
+        let day = days.checked_mul(sign).and_then(|d| day.checked_add(d));
+        match day.filter(|d| d.abs() <= FARTHEST) {
+            Some(day) => Ok(Val::Date(day)),
+            None => Err(Fault::numeric("A date left the supported calendar.")),
+        }
+    }
+
+    fn pure(&mut self, op: Pure) -> Run<Val> {
+        let mode = self.inputs.mode;
+        let open = |op, a, b| arithmetic(op, a, b, Domain::Open, mode).map(Val::Num);
+        Ok(match op {
+            Pure::DateAdd | Pure::DateSub => {
+                let by = self.number()?;
+                Self::shifted(self.date()?, by, if op == Pure::DateAdd { 1 } else { -1 })?
+            }
+            Pure::DateDiff => {
+                let (b, a) = (self.date()?, self.date()?);
+                Val::Num(Num::int(a - b))
+            }
+            Pure::Same | Pure::Differs => {
+                let (b, a) = (self.pop()?, self.pop()?);
+                Val::Bool((a == b) == (op == Pure::Same))
+            }
+            Pure::Before | Pure::NotAfter | Pure::LaterDate => {
+                let (b, a) = (self.date()?, self.date()?);
+                Val::Bool(match op {
+                    Pure::Before => a < b,
+                    Pure::NotAfter => a <= b,
+                    _ => a > b,
+                })
+            }
+            Pure::WeeksToDays => {
+                let weeks = self.number()?;
+                scaled(weeks, 7, 1, mode)?
+            }
+            Pure::DaysToWeeks => {
+                let days = self.number()?;
+                scaled(days, 1, 7, mode)?
+            }
+            Pure::AfterTax => {
+                let (rate, gross) = (self.number()?, self.number()?);
+                let kept = arithmetic(Binary::Sub, Num::ONE, rate, Domain::Open, mode)?;
+                open(Binary::Mul, gross, kept)?
+            }
+            Pure::Weekdays => {
+                let days = self.pop()?;
+                let (to, from) = (self.date()?, self.date()?);
+                let Val::List(days) = days else { return Err(broken("weekdays of something")) };
+                let mut wanted = [false; 7];
+                for day in days.iter() {
+                    match day {
+                        Val::Variant(tag, _) => wanted[*tag as usize % 7] = true,
+                        _ => return Err(broken("a weekday of another kind")),
+                    }
+                }
+                const LONGEST: i64 = 1 << 20;
+                if to - from >= LONGEST {
+                    let message = "A calendar range is too long.";
+                    return Err(Fault::new(Code::EBudget, Phase::Vm, message)
+                        .context("limit", LONGEST)
+                        .context("usage", to - from));
+                }
+                // 1970-01-01 was a Thursday.
+                let picked = (from..=to).filter(|d| wanted[(d + 3).rem_euclid(7) as usize]);
+                Val::List(picked.map(Val::Date).collect())
+            }
+            Pure::By => {
+                let (option, bound) = (self.pop()?, self.pop()?);
+                let value = match option {
+                    Val::Variant(1, Some(args)) => Some(args[0].clone()),
+                    Val::Variant(0, None) => None,
+                    _ => return Err(broken("a bound on something else")),
+                };
+                let inside = |value: &Val| match (value, &bound) {
+                    (Val::Date(a), Val::Date(b)) => a <= b,
+                    (Val::Num(a), Val::Num(b)) => a.order(*b).is_le(),
+                    _ => false,
+                };
+                let value = value.filter(inside);
+                Val::By(Arc::new((bound, value)))
+            }
+            Pure::Reached => match self.pop()? {
+                Val::By(parts) => Val::Bool(parts.1.is_some()),
+                _ => return Err(broken("an unbounded result")),
+            },
+            Pure::AsOfCut => {
+                let day = self.date()?;
+                match self.pop()? {
+                    Val::Series(versions) => as_of_cut(&versions, day),
+                    _ => return Err(broken("a cut of something else")),
+                }
+            }
+            Pure::Simplex => match self.pop()? {
+                Val::List(weights) => laws::simplex(&weights, mode)?,
+                _ => return Err(broken("weights that are not a list")),
+            },
+            Pure::Mean => Val::Num(laws::mean(&*self.law()?, mode)?),
+            Pure::Best => {
+                let study = self.pop()?;
+                self.ask(Query::Best(&study))?
+            }
+            Pure::ScoreOf => {
+                let study = self.pop()?;
+                self.ask(Query::Score(&study))?
+            }
+            Pure::ValueOfWaiting => {
+                let (b, a) = (self.pop()?, self.pop()?);
+                self.ask(Query::Waiting(&a, &b))?
+            }
+        })
+    }
+}
+
+fn scaled(value: Num, up: i64, down: i64, mode: Mode) -> Run<Val> {
+    let domain = match value {
+        Num::Rat(_) => Domain::Rat,
+        Num::Real(_) => Domain::Real,
+    };
+    let raised = arithmetic(Binary::Mul, value, Num::int(up), domain, mode)?;
+    arithmetic(Binary::Div, raised, Num::int(down), domain, mode).map(Val::Num)
+}
+
+/// Versions known by a day: the latest of each observation, without deletions,
+/// ordered by event and ID. Hidden versions leave no trace in the result.
+fn as_of_cut(versions: &[crate::Version], day: i64) -> Val {
+    let mut latest: std::collections::BTreeMap<&str, &crate::Version> = Default::default();
+    for version in versions.iter().filter(|v| v.event <= day && v.available <= day) {
+        let order = |v: &crate::Version| (v.available, v.revision);
+        let entry = latest.entry(&version.id).or_insert(version);
+        if order(version) > order(entry) {
+            *entry = version;
+        }
+    }
+    let mut visible: Vec<_> = latest.into_values().filter(|v| v.value.is_some()).collect();
+    visible.sort_by(|a, b| (a.event, &a.id).cmp(&(b.event, &b.id)));
+    let records = visible.into_iter().map(|v| {
+        Val::Product(Arc::from([
+            Val::Str(v.id.clone()),
+            Val::Date(v.event),
+            Val::Date(v.available),
+            v.value.clone().expect("deletions were dropped"),
+        ]))
+    });
+    Val::List(records.collect())
+}
+
+/// Encodes a key as rule 3 of the stochastic semantics prescribes. The type
+/// names enums, which values do not.
+fn encode_key(module: &Module, ty: TypeId, key: &Val, out: &mut Vec<u8>) -> Run<()> {
+    let named = |out: &mut Vec<u8>, ty: &str, variant: &str| {
+        out.push(4);
+        put_str(ty, out);
+        put_str(variant, out);
+    };
+    match (key, &module.types[ty.index()].layout) {
+        (_, Layout::Refined { base, .. }) => return encode_key(module, *base, key, out),
+        (Val::Str(text), _) => put_str(text, out),
+        (Val::Num(value), _) => {
+            let value = value.to_i64().ok_or_else(|| {
+                Fault::new(Code::EKey, Phase::Vm, "A key holds a number that is not an integer.")
+            })?;
+            out.push(2);
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        (Val::Date(day), _) => {
+            out.push(3);
+            out.extend_from_slice(&day.to_le_bytes());
+        }
+        (Val::Bool(value), _) => named(out, "Bool", if *value { "true" } else { "false" }),
+        (Val::Unit, _) => {
+            out.push(5);
+            out.extend_from_slice(&0u32.to_le_bytes());
+        }
+        (Val::Variant(tag, None), Layout::Enum { name, variants }) => {
+            let (variant, _) =
+                variants.get(*tag as usize).ok_or_else(|| broken("an unknown enum member"))?;
+            named(out, name, variant);
+        }
+        (Val::Variant(tag, None), Layout::Weekday) => {
+            let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+            named(out, "Weekday", names[*tag as usize % 7]);
+        }
+        (Val::Product(items), Layout::Tuple(types)) => {
+            out.push(5);
+            out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+            for (item, ty) in items.iter().zip(types) {
+                encode_key(module, *ty, item, out)?;
+            }
+        }
+        _ => return Err(Fault::new(Code::EKey, Phase::Vm, "A draw key has no stable encoding.")),
+    }
+    Ok(())
+}

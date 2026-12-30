@@ -1,0 +1,25 @@
+[package]
+name = "omen-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "omen"
+path = "src/main.rs"
+
+[dependencies]
+omen-diag.workspace = true
+omen-syntax.workspace = true
+omen-hir.workspace = true
+omen-types.workspace = true
+omen-mir.workspace = true
+omen-infer.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+jsonschema = { version = "0.68", default-features = false }
+
+omen-wasm = { path = "../omen-wasm" }

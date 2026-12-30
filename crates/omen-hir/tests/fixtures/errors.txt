@@ -1,0 +1,518 @@
+=== misspelled local
+fn f(price: Int) -> Int { prcie + 1 }
+---
+error[E-NAME] m.omn:1:27
+1 | fn f(price: Int) -> Int { prcie + 1 }
+  |                           ^^^^^ not found
+Nothing named `prcie` is in scope.
+Help: Did you mean `price`?
+Guide: omen guide E-NAME
+=== misspelled prelude function
+report r = probabilty(true);
+---
+error[E-NAME] m.omn:1:12
+1 | report r = probabilty(true);
+  |            ^^^^^^^^^^ not found
+Nothing named `probabilty` is in scope.
+Help: Did you mean `probability`?
+Guide: omen guide E-NAME
+=== unknown with no candidate
+let x = zzzzzz;
+---
+error[E-NAME] m.omn:1:9
+1 | let x = zzzzzz;
+  |         ^^^^^^ not found
+Nothing named `zzzzzz` is in scope.
+Guide: omen guide E-NAME
+=== unknown type
+fn f(a: Integer) -> Rael { a }
+---
+error[E-NAME] m.omn:1:9
+1 | fn f(a: Integer) -> Rael { a }
+  |         ^^^^^^^ not found
+No type named `Integer` is in scope.
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:1:21
+1 | fn f(a: Integer) -> Rael { a }
+  |                     ^^^^ not found
+No type named `Rael` is in scope.
+Help: Did you mean `Real`?
+Guide: omen guide E-NAME
+=== absent names
+let a = min(1, 2);
+let b = rand();
+let c = frontier([1], 2);
+let d = Fact;
+---
+error[E-NAME] m.omn:1:9
+1 | let a = min(1, 2);
+  |         ^^^ not found
+Nothing named `min` is in scope.
+Help: There is no `min`. Write `-max(-a, -b)` or an `if`.
+      Did you mean `Mon`?
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:2:9
+2 | let b = rand();
+  |         ^^^^ not found
+Nothing named `rand` is in scope.
+Help: Draws are keyed: `sample("key", Uniform01(), now)`.
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:3:9
+3 | let c = frontier([1], 2);
+  |         ^^^^^^^^ not found
+Nothing named `frontier` is in scope.
+Help: This belongs to the v1-solver extension, which edition 0 does not include.
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:4:9
+4 | let d = Fact;
+  |         ^^^^ not found
+Nothing named `Fact` is in scope.
+Help: Provenance kinds appear in type contracts such as `Prob / {Fact}`. To mark a value use the lowercase function.
+      Did you mean `fact`?
+Guide: omen guide E-NAME
+=== exported by an import
+import "lib.omn" as lib;
+let x = helper(1);
+// file: lib.omn
+pub fn helper(a: Int) -> Int { a }
+---
+error[E-NAME] m.omn:2:9
+2 | let x = helper(1);
+  |         ^^^^^^ not found
+Nothing named `helper` is in scope.
+Help: Did you mean `lib.helper`?
+Guide: omen guide E-NAME
+=== private member
+import "lib.omn" as lib;
+let x = lib.helper(1);
+// file: lib.omn
+fn helper(a: Int) -> Int { a }
+---
+error[E-NAME] m.omn:2:13
+2 | let x = lib.helper(1);
+  |             ^^^^^^ not public
+`lib.helper` is private to `lib.omn`.
+See: lib.omn:1:4 declared without `pub`
+Help: If other modules should depend on it, add `pub` in `lib.omn`.
+Guide: omen guide E-NAME
+=== missing member
+import "lib.omn" as lib;
+let x = lib.halper(1);
+// file: lib.omn
+pub fn helper(a: Int) -> Int { a }
+---
+error[E-NAME] m.omn:2:13
+2 | let x = lib.halper(1);
+  |             ^^^^^^ not found
+`lib.omn` declares nothing named `halper`.
+Help: Did you mean `helper`?
+Guide: omen guide E-NAME
+=== module used as a value
+import "lib.omn" as lib;
+let x = lib;
+// file: lib.omn
+pub let a = 1;
+---
+error[E-NAME] m.omn:2:9
+2 | let x = lib;
+  |         ^^^ module name
+`lib` is an imported module, not a value.
+Help: Name one of its public declarations: `lib.name`.
+Guide: omen guide E-NAME
+=== duplicate declarations
+let a = 1;
+enum E { X, Y }
+enum F { X }
+fn a() -> Int { 1 }
+---
+error[E-NAME] m.omn:3:10
+3 | enum F { X }
+  |          ^ second use of this name
+`X` appears twice in this module.
+See: m.omn:2:10 first use
+Help: Rename or delete one of them.
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:4:4
+4 | fn a() -> Int { 1 }
+  |    ^ second use of this name
+`a` appears twice in this module.
+See: m.omn:1:5 first use
+Help: Rename or delete one of them.
+Guide: omen guide E-NAME
+=== duplicate parameters and fields
+fn f(x: Int, x: Int) -> Int { x }
+struct S { a: Int, a: Int }
+fn g(s: S) -> Int { let S { a, a } = s; a }
+let h = |p, p| p;
+let r = S { a: 1, a: 2 };
+---
+error[E-NAME] m.omn:1:14
+1 | fn f(x: Int, x: Int) -> Int { x }
+  |              ^ second use of this name
+`x` appears twice in this parameter list.
+Help: Rename or delete one of them.
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:2:20
+2 | struct S { a: Int, a: Int }
+  |                    ^ second use of this name
+`a` appears twice in this struct.
+Help: Rename or delete one of them.
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:3:32
+3 | fn g(s: S) -> Int { let S { a, a } = s; a }
+  |                                ^ second use of this name
+`a` appears twice in this pattern.
+Help: Rename or delete one of them.
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:4:13
+4 | let h = |p, p| p;
+  |             ^ second use of this name
+`p` appears twice in this lambda.
+Help: Rename or delete one of them.
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:5:19
+5 | let r = S { a: 1, a: 2 };
+  |                   ^ second use of this name
+`a` appears twice in this record.
+Help: Rename or delete one of them.
+Guide: omen guide E-NAME
+=== qualified constructor
+enum Growth { Down, Up }
+let x = Growth.Down;
+---
+error[E-NAME] m.omn:2:16
+2 | let x = Growth.Down;
+  |                ^^^^ no such member
+`Growth` is an enum and has no member `Down`.
+Help: Constructors are named directly: `Down`.
+Guide: omen guide E-NAME
+=== constructor patterns
+enum Growth { Down, Up }
+struct S { a: Int }
+fn f(g: Growth) -> Int { match g { Dwon => 1, S => 2, Missing(x) => x } }
+---
+error[E-NAME] m.omn:3:36
+3 | fn f(g: Growth) -> Int { match g { Dwon => 1, S => 2, Missing(x) => x } }
+  |                                    ^^^^ not found
+No constructor named `Dwon` is in scope.
+Help: Did you mean `Down`?
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:3:47
+3 | fn f(g: Growth) -> Int { match g { Dwon => 1, S => 2, Missing(x) => x } }
+  |                                               ^ expected a constructor
+`S` is a struct, not a constructor.
+See: m.omn:2:8 declared here
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:3:55
+3 | fn f(g: Growth) -> Int { match g { Dwon => 1, S => 2, Missing(x) => x } }
+  |                                                       ^^^^^^^ not found
+No constructor named `Missing` is in scope.
+Guide: omen guide E-NAME
+=== wrong kinds
+enum E { X }
+fn f() -> E { X }
+fn g(a: f) -> Int { decide @ now f(1) }
+let r = E { a: 1 };
+provide f = 1;
+---
+error[E-NAME] m.omn:3:9
+3 | fn g(a: f) -> Int { decide @ now f(1) }
+  |         ^ expected a type
+`f` is a function, not a type.
+See: m.omn:2:4 declared here
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:3:34
+3 | fn g(a: f) -> Int { decide @ now f(1) }
+  |                                  ^ expected a policy
+`f` is a function, not a policy.
+See: m.omn:2:4 declared here
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:4:9
+4 | let r = E { a: 1 };
+  |         ^ expected a struct
+`E` is an enum, not a struct.
+See: m.omn:1:6 declared here
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:5:9
+5 | provide f = 1;
+  |         ^ expected a data hook
+`f` is a function, not a data hook.
+See: m.omn:2:4 declared here
+Guide: omen guide E-NAME
+=== effect rows
+enum E { X }
+data H: Int;
+fn f() -> Int needs { Data, Data<E>, Scenario<E>, Sampel, Sample<E> } { 1 }
+---
+error[E-NAME] m.omn:3:23
+3 | fn f() -> Int needs { Data, Data<E>, Scenario<E>, Sampel, Sample<E> } { 1 }
+  |                       ^^^^ malformed effect label
+Write this effect as `Data<Hook>`.
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:3:34
+3 | fn f() -> Int needs { Data, Data<E>, Scenario<E>, Sampel, Sample<E> } { 1 }
+  |                                  ^ expected a data hook
+`E` is an enum, not a data hook.
+See: m.omn:1:6 declared here
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:3:51
+3 | fn f() -> Int needs { Data, Data<E>, Scenario<E>, Sampel, Sample<E> } { 1 }
+  |                                                   ^^^^^^ unknown effect
+`Sampel` is not an effect label.
+Help: Did you mean `Sample`?
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:3:59
+3 | fn f() -> Int needs { Data, Data<E>, Scenario<E>, Sampel, Sample<E> } { 1 }
+  |                                                           ^^^^^^^^^ malformed effect label
+Write this effect as `Sample`.
+Guide: omen guide E-NAME
+=== provenance kinds
+let a: Prob / {Fact, Guessed, Fact} = 1;
+---
+error[E-NAME] m.omn:1:22
+1 | let a: Prob / {Fact, Guessed, Fact} = 1;
+  |                      ^^^^^^^ unknown provenance
+`Guessed` is not a provenance kind.
+Help: Did you mean `Guess`?
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:1:31
+1 | let a: Prob / {Fact, Guessed, Fact} = 1;
+  |                               ^^^^ second use of this name
+`Fact` appears twice in this provenance set.
+Help: Rename or delete one of them.
+Guide: omen guide E-NAME
+=== unknown unit
+let a = 5.EUR;
+---
+error[E-NAME] m.omn:1:11
+1 | let a = 5.EUR;
+  |           ^^^ not found
+No unit named `EUR` is in scope.
+Help: Edition 0 has these units: USD, Share, Days, Duration, Weeks, Month, Year.
+Guide: omen guide E-NAME
+=== import escapes
+import "../x.omn" as a;
+import "/etc/x.omn" as b;
+import "lib" as c;
+import "gone.omn" as d;
+let y = d.anything;
+---
+error[E-NAME] m.omn:1:8
+1 | import "../x.omn" as a;
+  |        ^^^^^^^^^^ import not allowed
+This import leaves the project. Its root is the nearest directory with an `omen.toml`, or else the entry file's directory.
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:2:8
+2 | import "/etc/x.omn" as b;
+  |        ^^^^^^^^^^^^ import not allowed
+Imports are relative to the importing file. Absolute paths are not allowed.
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:3:8
+3 | import "lib" as c;
+  |        ^^^^^ import not allowed
+Imports name a file ending in `.omn`.
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:4:8
+4 | import "gone.omn" as d;
+  |        ^^^^^^^^^^ module not found
+There is no file `gone.omn`.
+Help: Import paths are relative to the importing file.
+Guide: omen guide E-NAME
+=== import cycle
+import "a.omn" as a;
+let x = a.y;
+// file: a.omn
+import "b.omn" as b;
+pub let y = b.z;
+// file: b.omn
+import "a.omn" as a;
+pub let z = a.y;
+---
+error[E-NAME] b.omn:1:8
+1 | import "a.omn" as a;
+  |        ^^^^^^^ closes the cycle
+Imports form a cycle: a.omn -> b.omn -> a.omn.
+See: a.omn:1:8 imports the next module
+Help: Move what both modules need into a third module that imports neither.
+Guide: omen guide E-NAME
+=== self import
+import "m.omn" as me;
+let x = me.x;
+---
+error[E-NAME] m.omn:1:8
+1 | import "m.omn" as me;
+  |        ^^^^^^^ closes the cycle
+Imports form a cycle: m.omn -> m.omn.
+Help: Move what both modules need into a third module that imports neither.
+Guide: omen guide E-NAME
+=== ambiguous module stems
+import "a/b.omn" as x;
+import "a.b.omn" as y;
+let z = 1;
+// file: a/b.omn
+let q = 1;
+// file: a.b.omn
+let q = 1;
+---
+error[E-NAME] a.b.omn:1:1
+1 | let q = 1;
+  | ^ ambiguous module name
+`a/b.omn` and `a.b.omn` would both be module `a.b`.
+Help: Rename one file. Hook and symbol IDs replace `/` with `.`.
+Guide: omen guide E-NAME
+=== recursion
+fn f(n: Int) -> Int { if n == 0 { 0 } else { g(n - 1) } }
+fn g(n: Int) -> Int { f(n) }
+let a = b;
+let b = a;
+struct Tree { left: Option<Tree> }
+---
+error[E-CYCLE] m.omn:2:23
+2 | fn g(n: Int) -> Int { f(n) }
+  |                       ^ closes the cycle
+`f` depends on itself: f -> g -> f.
+See: m.omn:1:46 `f` uses `g`
+Help: There is no recursion. Repeat a step a bounded number of times with `fold`.
+Guide: omen guide E-CYCLE
+
+error[E-CYCLE] m.omn:4:9
+4 | let b = a;
+  |         ^ closes the cycle
+`a` depends on itself: a -> b -> a.
+See: m.omn:3:9 `a` uses `b`
+Help: Give one of these constants a value that does not depend on the others.
+Guide: omen guide E-CYCLE
+
+error[E-CYCLE] m.omn:5:28
+5 | struct Tree { left: Option<Tree> }
+  |                            ^^^^ closes the cycle
+`Tree` depends on itself: Tree -> Tree.
+Help: Types cannot contain themselves. Keep a flat list and refer to entries by index or date.
+Guide: omen guide E-CYCLE
+=== report roots
+report r = 1;
+report r = 2;
+xray q;
+check exact c { true }
+check always c { true }
+---
+error[E-NAME] m.omn:2:8
+2 | report r = 2;
+  |        ^ declared again
+`r` already names a report in this module.
+See: m.omn:1:8 first declared here
+Help: Rename one of them.
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:3:6
+3 | xray q;
+  |      ^ not a report
+This file has no report named `q`.
+Help: `xray` names a `report` declared in the same file.
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:5:14
+5 | check always c { true }
+  |              ^ declared again
+`c` already names a check in this module.
+See: m.omn:4:13 first declared here
+Help: Rename one of them.
+Guide: omen guide E-NAME
+=== two providers
+data H: Int;
+provide H = 1;
+provide H = 2;
+---
+error[E-DATA] m.omn:3:1
+3 | provide H = 2;
+  | ^^^^^^^^^^^^^^ second provider
+`m.H` already has a fixture.
+See: m.omn:2:1 first provider
+Help: Keep one `provide`. To vary the data, pass a host snapshot with `--data`.
+Guide: omen guide E-DATA
+=== satisfied reject
+reject "E-NAME" { missing }
+---
+=== unmet reject
+reject "E-NAME" { 1 }
+---
+error[E-CHECK] m.omn:1:8
+1 | reject "E-NAME" { 1 }
+  |        ^^^^^^^^ no such error
+This block was expected to fail with E-NAME, but it did not.
+Guide: omen guide E-CHECK
+=== reject with another error
+reject "E-UNIT" { missing }
+---
+error[E-NAME] m.omn:1:19
+1 | reject "E-UNIT" { missing }
+  |                   ^^^^^^^ not found
+Nothing named `missing` is in scope.
+Guide: omen guide E-NAME
+=== reject with two errors
+reject "E-NAME" { missing + gone }
+---
+error[E-CHECK] m.omn:1:8
+1 | reject "E-NAME" { missing + gone }
+  |        ^^^^^^^^ too many errors
+This block fails with 2 errors. Exactly one E-NAME was expected.
+Guide: omen guide E-CHECK
+
+error[E-NAME] m.omn:1:19
+1 | reject "E-NAME" { missing + gone }
+  |                   ^^^^^^^ not found
+Nothing named `missing` is in scope.
+Guide: omen guide E-NAME
+
+error[E-NAME] m.omn:1:29
+1 | reject "E-NAME" { missing + gone }
+  |                             ^^^^ not found
+Nothing named `gone` is in scope.
+Help: Did you mean `None`?
+Guide: omen guide E-NAME
+=== reject with an unknown code
+reject "E-UNITS" { 1 }
+---
+error[E-CHECK] m.omn:1:8
+1 | reject "E-UNITS" { 1 }
+  |        ^^^^^^^^^ unknown code
+`E-UNITS` is not a registered error code.
+Help: Did you mean `E-UNIT`?
+Guide: omen guide E-CHECK
+=== names are not visible in their own initializer
+fn f() -> Int { let x = x; x }
+---
+error[E-NAME] m.omn:1:25
+1 | fn f() -> Int { let x = x; x }
+  |                         ^ not found
+Nothing named `x` is in scope.
+Guide: omen guide E-NAME
+=== branch scopes end
+fn f(a: Option<Int>) -> Int { match a { Some(v) => v, None => v } }
+---
+error[E-NAME] m.omn:1:63
+1 | fn f(a: Option<Int>) -> Int { match a { Some(v) => v, None => v } }
+  |                                                               ^ not found
+Nothing named `v` is in scope.
+Guide: omen guide E-NAME

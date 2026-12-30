@@ -1,0 +1,28 @@
+{
+ "$schema":"https://json-schema.org/draft/2020-12/schema",
+ "$id":"https://omen.invalid/v0/Diagnostic.schema.json",
+ "type":"object","additionalProperties":false,
+ "required":["code","severity","phase","message","primary","related","context","fixes","guide","replay"],
+ "properties":{
+  "code":{"type":"string","pattern":"^[EW]-[A-Z]+(-[A-Z]+)*$"},
+  "severity":{"enum":["error","warning"]},
+  "phase":{"enum":["request","syntax","hir","types","mir","data","vm","infer","test"]},
+  "message":{"type":"string"},"primary":{"anyOf":[{"$ref":"#/$defs/span"},{"type":"null"}]},
+  "related":{"type":"array","items":{"$ref":"#/$defs/span"}},
+  "context":{"type":"object","additionalProperties":{"type":"string"}},
+  "fixes":{"type":"array","items":{"$ref":"#/$defs/fix"}},
+  "guide":{"type":"string"},"replay":{"type":["string","null"]}
+ },
+ "$defs":{
+  "offset":{"type":"integer","minimum":0},
+  "position":{"type":"integer","minimum":1},
+  "span":{"type":"object","additionalProperties":false,
+   "required":["file","start","end","line","column","label"],
+   "properties":{"file":{"type":"string"},"start":{"$ref":"#/$defs/offset"},"end":{"$ref":"#/$defs/offset"},
+    "line":{"$ref":"#/$defs/position"},"column":{"$ref":"#/$defs/position"},"label":{"type":"string"}}},
+  "edit":{"type":"object","additionalProperties":false,"required":["file","start","end","text"],
+   "properties":{"file":{"type":"string"},"start":{"$ref":"#/$defs/offset"},"end":{"$ref":"#/$defs/offset"},"text":{"type":"string"}}},
+  "fix":{"type":"object","additionalProperties":false,"required":["title","safe","edits"],
+   "properties":{"title":{"type":"string"},"safe":{"type":"boolean"},"edits":{"type":"array","items":{"$ref":"#/$defs/edit"}}}}
+ }
+}

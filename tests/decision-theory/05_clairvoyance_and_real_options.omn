@@ -1,0 +1,66 @@
+enum Trade { Buy, Pass }
+let later = date("2030-02-01");
+fn good() -> Bool { sample("demand", Bernoulli(guess(0.5, "balanced demand")), later) }
+policy Invest(view: Bool) -> Trade {
+    if view { Buy } else { Pass }
+}
+facts "contract R1" {
+    let upside = 8;
+    let downside = 6;
+}
+fn gain(a: Trade) -> Rat {
+    if a == Pass {
+        0
+    } else {
+        if good() { upside } else { -downside }
+    }
+}
+reject "E-CLAIRVOYANCE" { gain(decide @ now Invest(good())) }
+fn early() -> Rat { gain(decide @ now Invest(false)) }
+fn delayed() -> Rat { gain(decide @ later Invest(good())) }
+fn informed() -> Rat { gain(decide @ now Invest(oracle(good()))) }
+// No discount or fee. max(0,4-3)=1, E[max(0,X)]=4, difference=3.
+check exact baseline { assert_eq(value(under(CDT, EU, Invest, early())), 1) }
+check exact waiting {
+    assert_eq(
+        value_of_waiting(under(CDT, EU, Invest, early()), under(CDT, EU, Invest, delayed())),
+        3
+    )
+}
+check exact perfect {
+    assert_eq(value(under(CDT, EU, Invest, informed())) - value(under(CDT, EU, Invest, early())), 3)
+}
+
+// The same stakes with a survey that is right three times in four.
+fn demand() -> Bool { sample("state", Bernoulli(guess(0.5, "balanced demand")), latent) }
+sensor survey(up: Bool) -> Bool because "the panel reports before the offer closes" {
+    Bernoulli(if up { fact(3 / 4, "panel audit P1") } else { fact(1 / 4, "panel audit P1") })
+}
+fn stake(a: Trade) -> Rat {
+    if a == Pass {
+        0
+    } else {
+        if demand() { upside } else { -downside }
+    }
+}
+fn blind() -> Rat { stake(decide @ now Invest(false)) }
+fn surveyed() -> Rat { stake(decide @ now Invest(measure(survey, "panel", demand(), now))) }
+fn told() -> Rat { stake(decide @ now Invest(oracle(demand()))) }
+// Good news: 3/4*8-1/4*6=9/2 half the time. EVII=9/4-1=5/4, and EVPI=4-1=3.
+check exact prior_value { assert_eq(value(compare_actions(EU, Invest, blind())), 1) }
+check exact signal_value { assert_eq(value(compare_actions(EU, Invest, surveyed())), 2.25) }
+check exact evii {
+    assert_eq(
+        value_of_waiting(
+            compare_actions(EU, Invest, blind()),
+            compare_actions(EU, Invest, surveyed())
+        ),
+        1.25
+    )
+}
+check exact evpi {
+    assert_eq(
+        value(compare_actions(EU, Invest, told())) - value(compare_actions(EU, Invest, blind())),
+        3
+    )
+}

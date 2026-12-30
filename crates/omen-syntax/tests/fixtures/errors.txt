@@ -1,0 +1,409 @@
+=== missing semicolon
+let x = 1
+let y = 2;
+---
+error[E-SYNTAX] m.omn:1:10
+1 | let x = 1
+  |          ^ expected an operator or `;`
+Expected an operator or `;`, found `let`.
+Help: End the item with `;`.
+Guide: omen guide E-SYNTAX
+=== else if
+fn f(a: Bool) -> Int { if a { 1 } else if a { 2 } else { 3 } }
+---
+error[E-SYNTAX] m.omn:1:40
+1 | fn f(a: Bool) -> Int { if a { 1 } else if a { 2 } else { 3 } }
+  |                                        ^^ expected `{`
+`else` takes a block, not another `if`.
+Help: Wrap the nested `if` in braces, or use `match`.
+Guide: omen guide E-SYNTAX
+=== missing else
+fn f(a: Bool) -> Int { if a { 1 } }
+---
+error[E-SYNTAX] m.omn:1:35
+1 | fn f(a: Bool) -> Int { if a { 1 } }
+  |                                   ^ expected `else`
+Expected `else`, found `}`.
+Help: `if` is an expression, so both branches must produce a value.
+Guide: omen guide E-SYNTAX
+=== chained comparison
+let x = 1 < 2 < 3;
+---
+error[E-SYNTAX] m.omn:1:15
+1 | let x = 1 < 2 < 3;
+  |               ^ second comparison
+Comparisons do not chain.
+Help: Join two comparisons with `&&`, or group one side with parentheses.
+Guide: omen guide E-SYNTAX
+=== equality inside a check
+check exact a { x = 1 }
+---
+error[E-SYNTAX] m.omn:1:19
+1 | check exact a { x = 1 }
+  |                   ^ expected an operator or `}`
+Expected an operator or `}`, found `=`.
+Help: Bindings start with `let`. Comparison is `==`.
+Guide: omen guide E-SYNTAX
+=== block without a result
+fn f() -> Int { let x = 1; }
+---
+error[E-SYNTAX] m.omn:1:28
+1 | fn f() -> Int { let x = 1; }
+  |                            ^ expected an expression
+This block has no result.
+Help: End the block with the value it returns, without a semicolon.
+Guide: omen guide E-SYNTAX
+=== semicolon after the result
+fn f() -> Int { 1; }
+---
+error[E-SYNTAX] m.omn:1:18
+1 | fn f() -> Int { 1; }
+  |                  ^ expected an operator or `}`
+Expected an operator or `}`, found `;`.
+Help: Delete the `;`. The last expression is the block's value.
+Guide: omen guide E-SYNTAX
+=== statement without let
+fn f() -> Int { g(1); 2 }
+---
+error[E-SYNTAX] m.omn:1:21
+1 | fn f() -> Int { g(1); 2 }
+  |                     ^ expected an operator or `}`
+Expected an operator or `}`, found `;`.
+Help: Only `let` statements end with `;`. Name this value: `let x = ...;`.
+Guide: omen guide E-SYNTAX
+=== return
+fn f() -> Int { return 1 }
+---
+error[E-SYNTAX] m.omn:1:24
+1 | fn f() -> Int { return 1 }
+  |                        ^ expected an operator or `}`
+Expected an operator or `}`, found `1`.
+Help: There is no `return`. The last expression is the block's value.
+Guide: omen guide E-SYNTAX
+=== loop
+fn f() -> Int { for x in xs { 1 } }
+---
+error[E-SYNTAX] m.omn:1:21
+1 | fn f() -> Int { for x in xs { 1 } }
+  |                     ^ expected an operator or `}`
+Expected an operator or `}`, found `x`.
+Help: There are no loops. Use `fold(items, start, |acc, item| next)`.
+Guide: omen guide E-SYNTAX
+=== mutable
+fn f() -> Int { let mut x = 1; x }
+---
+error[E-SYNTAX] m.omn:1:21
+1 | fn f() -> Int { let mut x = 1; x }
+  |                     ^^^ expected a pattern
+Expected a pattern, found `mut`.
+Help: Bindings are immutable. Delete `mut`.
+Guide: omen guide E-SYNTAX
+=== exponent
+let x = 1e5;
+---
+error[E-SYNTAX] m.omn:1:9
+1 | let x = 1e5;
+  |         ^^^ invalid number
+`1e5` is not a number.
+Help: Numbers are plain decimals. There is no exponent or digit separator.
+Guide: omen guide E-SYNTAX
+=== unit without a dot
+let x = 5USD;
+---
+error[E-SYNTAX] m.omn:1:9
+1 | let x = 5USD;
+  |         ^^^^ invalid number
+`5USD` is not a number.
+Help: Write a unit suffix after a dot: `5.USD`.
+Guide: omen guide E-SYNTAX
+=== decimal point
+let x = 1.;
+let y = .5;
+---
+error[E-SYNTAX] m.omn:1:9
+1 | let x = 1.;
+  |         ^^ missing fraction
+A decimal point needs digits on both sides.
+Help: Write `1.0`.
+Guide: omen guide E-SYNTAX
+
+error[E-SYNTAX] m.omn:2:9
+2 | let y = .5;
+  |         ^ expected an expression
+Expected an expression, found `.`.
+Help: Write a digit before the decimal point: `0.5`.
+Guide: omen guide E-SYNTAX
+=== spaced unit
+let x = 5 .USD;
+---
+error[E-SYNTAX] m.omn:1:11
+1 | let x = 5 .USD;
+  |           ^ expected an operator
+Expected an operator, found `.`.
+Help: A unit suffix touches its number: `5.USD`, with no space or comment.
+Guide: omen guide E-SYNTAX
+=== smart quotes and percent
+let x = “a”;
+let y = 5%;
+---
+error[E-SYNTAX] m.omn:1:9
+1 | let x = “a”;
+  |         ^ invalid character
+`“` is not valid here.
+Help: Strings use straight double quotes.
+Guide: omen guide E-SYNTAX
+
+error[E-SYNTAX] m.omn:1:11
+1 | let x = “a”;
+  |           ^ invalid character
+`”` is not valid here.
+Help: Strings use straight double quotes.
+Guide: omen guide E-SYNTAX
+
+error[E-SYNTAX] m.omn:2:10
+2 | let y = 5%;
+  |          ^ invalid character
+`%` is not valid here.
+Help: Omen has no remainder or percent operator. Write 5% as `0.05`.
+Guide: omen guide E-SYNTAX
+=== single and
+let x = a & b;
+---
+error[E-SYNTAX] m.omn:1:11
+1 | let x = a & b;
+  |           ^ invalid character
+`&` is not valid here.
+Help: Logical and is `&&`.
+Guide: omen guide E-SYNTAX
+=== unterminated string
+let x = "abc;
+let y = 1;
+---
+error[E-SYNTAX] m.omn:1:9
+1 | let x = "abc;
+  |         ^^^^^ unterminated string
+This string has no closing quote on its line.
+Help: Close the string with `"`, or write a line break as `\n`.
+Guide: omen guide E-SYNTAX
+=== bad escape
+let x = "a\qb";
+---
+error[E-SYNTAX] m.omn:1:11
+1 | let x = "a\qb";
+  |           ^^ invalid escape
+This is not a JSON string escape.
+Help: Use `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t` or `\uXXXX`.
+Guide: omen guide E-SYNTAX
+=== decide without a date
+fn f() -> Int { decide Pick(()) }
+---
+error[E-SYNTAX] m.omn:1:24
+1 | fn f() -> Int { decide Pick(()) }
+  |                        ^^^^ expected `@`
+Expected `@`, found `Pick`.
+Help: A decision names its date: `decide @ now Policy(view)`.
+Guide: omen guide E-SYNTAX
+=== decide without a view
+fn f() -> Int { decide @ now Pick() }
+---
+error[E-SYNTAX] m.omn:1:35
+1 | fn f() -> Int { decide @ now Pick() }
+  |                                   ^ expected the policy's view
+Expected the policy's view, found `)`.
+Help: Pass the view the policy may read, or `()` for a Unit view: `Policy(())`.
+Guide: omen guide E-SYNTAX
+=== update takes names
+fn f() -> Int { update Beta(1, 1) from Log using Bernoulli }
+---
+error[E-SYNTAX] m.omn:1:28
+1 | fn f() -> Int { update Beta(1, 1) from Log using Bernoulli }
+  |                            ^ expected `from`
+Expected `from`, found `(`.
+Help: `update` takes names: `update prior from Log using Bernoulli`. Bind the prior first.
+Guide: omen guide E-SYNTAX
+=== belief without a date
+fn f() -> Int { belief(x) }
+---
+error[E-SYNTAX] m.omn:1:25
+1 | fn f() -> Int { belief(x) }
+  |                         ^ expected an operator or `|`
+Expected an operator or `|`, found `)`.
+Help: A belief states when it is held: `belief(value | @now)`.
+Guide: omen guide E-SYNTAX
+=== empty lambda
+let f = || 1;
+---
+error[E-SYNTAX] m.omn:1:9
+1 | let f = || 1;
+  |         ^^ expected a parameter between the bars
+Expected a parameter between the bars, found `||`.
+Help: A lambda has at least one parameter: `|x| body`.
+Guide: omen guide E-SYNTAX
+=== typed lambda
+let f = |x: Int| x;
+---
+error[E-SYNTAX] m.omn:1:11
+1 | let f = |x: Int| x;
+  |           ^ expected `,` or `|`
+Expected `,` or `|`, found `:`.
+Help: Lambda parameters take no types. They are inferred.
+Guide: omen guide E-SYNTAX
+=== literal pattern
+fn f() -> Int { match a { 1 => 2 } }
+---
+error[E-SYNTAX] m.omn:1:27
+1 | fn f() -> Int { match a { 1 => 2 } }
+  |                           ^ expected `}` or a pattern
+Expected `}` or a pattern, found `1`.
+Help: Patterns match constructors, not literals. Compare values with `if x == ...`.
+Guide: omen guide E-SYNTAX
+=== match on bool
+fn f() -> Int { match a { true => 1, false => 0 } }
+---
+error[E-SYNTAX] m.omn:1:27
+1 | fn f() -> Int { match a { true => 1, false => 0 } }
+  |                           ^^^^ expected `}` or a pattern
+Expected `}` or a pattern, found `true`.
+Help: Branch on a Bool with `if`, not `match`.
+Guide: omen guide E-SYNTAX
+=== check without a mode
+check calibration { true }
+---
+error[E-SYNTAX] m.omn:1:7
+1 | check calibration { true }
+  |       ^^^^^^^^^^^ expected `exact`, `always`, `possible` or `estimate`
+Expected `exact`, `always`, `possible` or `estimate`, found `calibration`.
+Help: Write the mode before the name: `check exact name { condition }`.
+Guide: omen guide E-SYNTAX
+=== policy without a view
+policy P() -> Bool { true }
+---
+error[E-SYNTAX] m.omn:1:10
+1 | policy P() -> Bool { true }
+  |          ^ expected a view parameter
+Expected a view parameter, found `)`.
+Help: A policy has one view parameter. Write `(view: Unit)` when it sees nothing.
+Guide: omen guide E-SYNTAX
+=== generic function
+fn f<T>(x: T) -> T { x }
+---
+error[E-SYNTAX] m.omn:1:5
+1 | fn f<T>(x: T) -> T { x }
+  |     ^ expected `(`
+Expected `(`, found `<`.
+Help: Functions take no type parameters in edition 0. Use concrete types.
+Guide: omen guide E-SYNTAX
+=== no return type
+fn f() { 1 }
+---
+error[E-SYNTAX] m.omn:1:8
+1 | fn f() { 1 }
+  |        ^ expected `->`
+Expected `->`, found `{`.
+Help: Every function declares its result: `-> Type`.
+Guide: omen guide E-SYNTAX
+=== standing before epoch
+let x: Prob / {Fact} @ now = 1;
+---
+error[E-SYNTAX] m.omn:1:22
+1 | let x: Prob / {Fact} @ now = 1;
+  |                      ^ expected the end of the type
+Expected the end of the type, found `@`.
+Help: Write the epoch before the provenance set: `Prob @ day / {Fact}`.
+Guide: omen guide E-SYNTAX
+=== lowercase enum
+enum color { Red }
+---
+error[E-SYNTAX] m.omn:1:6
+1 | enum color { Red }
+  |      ^^^^^ needs an uppercase initial
+`color` must start with an uppercase letter to be an enum name.
+Help: Rename it to `Color` everywhere it is used.
+Guide: omen guide E-SYNTAX
+=== unknown item
+function f() -> Int { 1 }
+---
+error[E-SYNTAX] m.omn:1:1
+1 | function f() -> Int { 1 }
+  | ^^^^^^^^ expected an item such as `fn`, `let` or `report`
+Expected an item such as `fn`, `let` or `report`, found `function`.
+Help: Functions are declared with `fn`.
+Guide: omen guide E-SYNTAX
+=== public report
+pub report r = 1;
+---
+error[E-SYNTAX] m.omn:1:1
+1 | pub report r = 1;
+  | ^^^ only declarations take `pub`
+`report` cannot be public.
+Help: Delete `pub`.
+Guide: omen guide E-SYNTAX
+=== stray semicolon
+fn f() -> Int { 1 };
+---
+error[E-SYNTAX] m.omn:1:20
+1 | fn f() -> Int { 1 };
+  |                    ^ unneeded semicolon
+This `;` ends nothing.
+Help: Delete the semicolon.
+Guide: omen guide E-SYNTAX
+=== reserved name
+let match = 1;
+---
+error[E-SYNTAX] m.omn:1:5
+1 | let match = 1;
+  |     ^^^^^ reserved word
+`match` is reserved and cannot be a constant name.
+Guide: omen guide E-SYNTAX
+=== anonymous record
+let x = { shares: 1.Share };
+---
+error[E-SYNTAX] m.omn:1:17
+1 | let x = { shares: 1.Share };
+  |                 ^ expected an operator or `}`
+Expected an operator or `}`, found `:`.
+Help: A record literal starts with its type: `Lot { shares: 1.Share }`.
+Guide: omen guide E-SYNTAX
+=== unclosed file
+fn f() -> Int { 1
+---
+error[E-SYNTAX] m.omn:1:18
+1 | fn f() -> Int { 1
+  |                  ^ expected an operator or `}`
+Expected an operator or `}`, found end of file.
+Guide: omen guide E-SYNTAX
+=== sensor without a rationale
+sensor lab(x: Bool) -> Bool { Bernoulli(0) }
+---
+error[E-SYNTAX] m.omn:1:29
+1 | sensor lab(x: Bool) -> Bool { Bernoulli(0) }
+  |                             ^ expected `<`, `@` or `because`
+Expected `<`, `@` or `because`, found `{`.
+Help: A sensor discloses hidden state, so it states why: `because "weekly lab report"`.
+Guide: omen guide E-SYNTAX
+=== statement in a group
+facts "rule" { let a = 1; report b = a; }
+---
+error[E-SYNTAX] m.omn:1:27
+1 | facts "rule" { let a = 1; report b = a; }
+  |                           ^^^^^^ expected `}` or `let`
+Expected `}` or `let`, found `report`.
+Help: A group holds only declarations: `let rate: Prob = 0.05;`.
+Guide: omen guide E-SYNTAX
+=== empty group
+guesses "why" { }
+---
+error[E-SYNTAX] m.omn:1:1
+1 | guesses "why" { }
+  | ^^^^^^^^^^^^^^^^^ empty group
+This group declares nothing.
+Help: Declare at least one named value, or delete the group.
+Guide: omen guide E-SYNTAX
+=== group without a citation
+facts { let a = 1; }
+---
+error[E-SYNTAX] m.omn:1:7
+1 | facts { let a = 1; }
+  |       ^ expected a citation string
+Expected a citation string, found `{`.
+Guide: omen guide E-SYNTAX

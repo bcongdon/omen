@@ -1,0 +1,64 @@
+// Every production in docs/spec/GRAMMAR.md at least once. Names need not resolve.
+import "lib/shared.omn" as shared;
+pub data Log: List<Option<Date>>;
+data Rows: Map<String, Vec<Prob,3>>;
+let a = 1;
+pub let b: USD/Share = fact(12.5.USD, "quoted \"rule\" \u00e9 \\ \/") / 1.Share;
+type Rate = Qty<1/Year>;
+type Money<T, U> = PreTax<RealUSD<2026>> where self >= 0.USD && self < 10.USD;
+type Pair<T> = Map<T, List<List<T>>>;
+struct Empty {}
+struct S { x: Int, y: Real @ now, z: Prob / {Fact, Guess}, w: USD*Share/Year @ (later) / {Calibrated,}, }
+linear struct Lot { shares: Share }
+affine struct Ticket { day: Date }
+enum One { A }
+pub enum Many { P, Q(Int), R(Int, List<Date>,), }
+fn nothing() -> Unit { () }
+pub fn pure(x: Int, y: Int,) -> Int needs {} { x - y - 1 }
+facts "synthetic schedule, revision 1" { let low: Prob = 0.05; pub let high = 0.20; // steep
+}
+guesses "why" { let g = [1, 2]; } preferences "taste" { let p = 3; }
+pub sensor lab(state: Bool,) -> Bool because "weekly report" { Bernoulli(if state { 1 } else { 0 }) }
+pub credal Tilted(One, shared.Axis,) because "draw records" { (A, B) >= 3 / 5, (A, C) <= 1 - (A, B), 2 * (A, B) == 1, }
+require now <= date("2030-01-01") && now >= date("2029-01-01");
+fn marked(x: Int) -> Prob / {Fact, Guess} introduces {Fact,} needs { DataOf<shared.f>, } { low }
+fn unmarked() -> Int introduces {} { 1 }
+stochastic fn noisy(day: Date) -> Real needs { Sample, Data<Log>, Scenario<Many>, } { sample((day, "k", 1), Normal(0, 1), day) }
+policy Act(view: Bool) -> Many { if view { P } else { Q(1) } }
+provide Log = [Some(date("2030-01-01")), None,];
+provide shared.Rows = shared.default;
+fn body(s: S) -> Int {
+    let _ = 1;
+    let x: Int = -1;
+    let S { x, y, z, w } = s;
+    let t = (1, "two", 3.0,);
+    let single = (1,);
+    let f = |a, b| a + b * 2 - 1 / 4;
+    let g = |a,| { a };
+    let h = |a||b| a || b;
+    let k = (|q| { q })(3);
+    let l = !true && !!false || -x < 3 && (x == 1) == (y != 2.5);
+    let m = s.x + f(1, 2).field.other(3)(4) + shared.thing.x;
+    let n = match opt { Some(Reached(v)) => v, None => 0, shared.Other { p, q } => { let r = p; r }, _ => 1, };
+    let o = decide @ now Act(false);
+    let p = decide @ (later + 1.Days) shared.Act((1, 2));
+    let q = update prior from shared.Log using Bernoulli;
+    let q2 = update prior from Log using Normal(guess(1, "v"));
+    let () = ();
+    let (c, (d), (e,), _) = t;
+    let ignore = |acc, _, _,| acc;
+    let r = belief(x + 1 | @now);
+    let u = belief(|z| z | @(later));
+    let v = Lot { shares: 1.Share };
+    let w = { x };
+    let y = if a <= b { 1 } else { if a >= b { 2 } else { { 3 } } } + 1;
+    let type = data;
+    x
+}
+report first = body(1);
+xray first;
+check exact one { a == a }
+check always two { a > b }
+check possible three { let c = a; c != b }
+check estimate four { within(mean(x), fact(0.5, "t"), fact(0.1, "tol")) }
+reject "E-UNIT" { 1.USD + 1.Share }

@@ -1,0 +1,27 @@
+enum Move { Cooperate, Defect }
+policy Play(view: Unit) -> Move {
+    if sample("strategy", Bernoulli(guess(0.5, "symmetric baseline")), latent) {
+        Cooperate
+    } else {
+        Defect
+    }
+}
+facts "prisoner's dilemma payoffs, revision 1" {
+    let mutual = 3;
+    let temptation = 5;
+    let sucker = 0;
+    let punishment = 1;
+}
+fn score() -> Rat {
+    let other = shadow(Play, ());
+    let me = decide @ now Play(());
+    match (other, me) {
+        (Cooperate, Cooperate) => mutual,
+        (Cooperate, Defect) => temptation,
+        (Defect, Cooperate) => sucker,
+        (Defect, Defect) => punishment
+    }
+}
+// Cooperate vs defect. CDT 1.5 vs 3. FDT 3 vs 1.
+check exact causal { best(under(CDT, EU, Play, score())) == [Defect] }
+check exact functional { best(under(FDT, EU, Play, score())) == [Cooperate] }

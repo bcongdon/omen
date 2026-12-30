@@ -1,0 +1,121 @@
+# std: the prelude
+
+## Types
+```text
+Unit Bool Int(signed 64-bit) Rat(exact) Real(binary64) String Date
+Prob                 0..1
+Option<T>            Some(x) | None
+List<T>  Map<K,V>  Vec<T,n>
+Simplex<N>           Vec<Prob,N> summing to one
+Dist<T>              a law, not a draw
+By<H,T>              Reached(T) | Pending, with bound H
+Series<T>            vintage data hook, read only through as_of_cut
+Record<T>            id: String, event: Date, available: Date, value: T
+```
+## Units
+```text
+USD Share Days Weeks Month Year    Duration = Days
+Rate<1/Year>                       alias for the indicated quantity
+PreTax<USD>  AfterTax<USD>  RealUSD<2030>    distinct nominal money bases
+```
+
+Weeks and Days never convert implicitly. Zero fits any expected numeric unit.
+## Constants and constructors
+```text
+true false ()      Some(x) None      Reached(x) Pending
+pi  EULER          Real constants, not available in exact Rat arithmetic
+now                the run date, fixed per request
+hidden             type annotations only: Bool @ hidden
+latent             draw time for undated noise: sample(k, d, latent)
+hidden_at(date) -> event time    draw time for a hidden event on that date
+Mon Tue Wed Thu Fri Sat Sun      weekday names
+```
+## Distributions (parameters need sources)
+```text
+Bernoulli(p: Prob) -> Dist<Bool>
+Categorical(outcomes: List<T>, w: Simplex<N>) -> Dist<T>   distinct outcomes, N of them
+Beta(a, b) -> Dist<Prob>          positive shapes
+Uniform01() -> Dist<Real>         strictly inside (0,1)
+UniformInt(a: Int, b: Int) -> Dist<Int>    inclusive
+Normal(m, v)                      v is variance
+Gamma(a, b)                       b is rate
+Poisson(theta)                    counts
+uniform(l: T, h: T)               only inside guess: flat on [l, h]
+lognormal90(l: T, h: T)           only inside guess: 5th and 95th percentiles, 0 < l < h
+simplex(ps: List<Prob>) -> Simplex<N>      literal list summing to one
+```
+## Source markers
+Provenance kinds: Fact Calibrated Guess Preference Decision. `decide` introduces Decision.
+```text
+fact(x: T, "citation") -> T        ground constant with a nonempty citation
+guess(x: T, "why") -> T            nonblank rationale
+preference(x: T, "why") -> T       nonblank rationale
+calibrated(x: T, n: Int, "src") -> T     positive literal n and source
+Prob.check(x) -> Option<Prob>      from a dynamic value
+```
+## Time, lists, numbers
+```text
+date("YYYY-MM-DD") -> Date         Date - Date is Days
+weekdays(a: Date, b: Date, [Mon, Thu]) -> List<Date>    a to b inclusive, empty if b < a
+days(w: Weeks) -> Days             times 7
+weeks(d: Days) -> Weeks            divided by 7
+after_tax(gross: PreTax<USD>, rate: Prob) -> AfterTax<USD>    gross * (1 - rate)
+by(h, option: Option<T>) -> By<H,T>      Reached(x) iff Some(x) and x <= h
+reached(r: By<H,T>) -> Bool
+never(r)                           probability of Pending at r's bound
+fold(xs: List<X>, z: A, |acc, x| body) -> A      strict left fold
+max(a: T, b: T) -> T               larger of two values with like units
+as_of_cut(s: Series<T>, t: Date) -> List<Record<T>>     versions visible at t
+peek(x)                            read a linear value's plain fields without using it
+```
+## Effects and processes
+```text
+sample(key, dist: Dist<T>, event) -> T      keyed draw; event is a date, hidden_at or latent
+believe(key, dist: Dist<T>) -> T            hidden keyed draw from a belief
+ar1(key, start: Date, day: Date, rho) -> Real     daily Gaussian AR(1), |rho|<1, day>=start
+scenario(Enum) -> Enum             unweighted alternative
+model(Enum) -> Enum                older spelling of scenario
+observe(w)                         Bool or nonnegative likelihood factor
+shadow(Policy, view) -> A          read a policy's action without acting
+measure(sensor, key, hidden_value, release: Date) -> T     publish a sensor's output
+```
+## Learning
+```text
+update prior from log using Bernoulli    prior over probabilities: Beta, Categorical, Uniform01
+update prior from log using Poisson      prior over nonnegative numbers: Gamma, uniform, Categorical
+update prior from log using Normal(v)    prior over the mean, v is the known variance
+```
+The result is a law over the prior's values. Beta with Bernoulli, Gamma with Poisson, Normal
+with Normal and any Categorical prior stay exact. Other pairs need simulation.
+
+## Handlers, reducers, decisions
+```text
+expected(x)  probability(b)  mean(dist)          integrate; mean is analytic
+by_scenario(S, x)  by_model(M, x)                table with one entry per variant
+assume_prior(S, weights: Simplex<N>, x)          sourced prior over S
+under(Theory, Rule, Policy, x)                   compare policy tables
+under(Theory, Rule, Grid(Policy, params, candidate), x)    candidate: (param, view) -> action
+natural(Policy, x)                 evaluate x with shadows of Policy reading its baseline
+oracle(x)                          reveal (benchmarks only)
+best(study)                        list of all optimal actions
+value(study)                       optimal criterion value
+value_of_waiting(a, b)             value(b) - value(a)
+compare_actions(Rule, Policy, x)   under(CDT, ...) for x with no linked shadow of Policy
+Theory:  CDT  EDT  FDT
+Rule:    EU  CVaR(alpha)  Maximin  MinimaxRegret  EAdmissible  EAdmissible(CredalSet)
+```
+## Inside checks
+```text
+assert_eq(actual, expected)        final assertion of check exact or always
+within(stat, target, tolerance)    correlation(x, y)
+monotone_increasing(grid, |p| x)   when(guard, assertion)
+```
+
+```omn
+let weights = guess(simplex([1 / 2, 1 / 2]), "illustrative prior");
+fn coin() -> Bool { sample("coin", Categorical([true, false], weights), now) }
+check exact even { assert_eq(probability(coin()), 1 / 2) }
+```
+
+No `min`, `len` or `sum`. Use `if` and `fold`. No `split`, `merge`, `sort_by`, `copula`
+or `bootstrap` yet. The only process is `ar1`.

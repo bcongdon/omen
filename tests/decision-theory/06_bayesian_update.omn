@@ -1,0 +1,9 @@
+data Trials: List<Bool>;
+provide Trials = [true, false, true, true];
+fn posterior() -> Dist<Prob> needs { Data<Trials> } {
+    let prior = Beta(guess(2, "prior successes"), guess(3, "prior failures"));
+    update prior from Trials using Bernoulli
+}
+// 3 successes, 1 failure. Beta(5,4), mean 5/9.
+check exact shape { assert_eq(posterior(), Beta(5, 4)) }
+check exact predictive { assert_eq(mean(posterior()), 5 / 9) }

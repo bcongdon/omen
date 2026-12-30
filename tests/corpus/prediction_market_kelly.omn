@@ -1,0 +1,73 @@
+// Synthetic forecasting record and a fictional yes/no contract. Run at 2030-01-01.
+// How much of the full Kelly stake should a forecaster with a short record take?
+require now <= date("2030-06-30");
+data Calls: List<Bool>;
+provide Calls = [
+    true,
+    true,
+    false,
+    true,
+    true,
+    true,
+    false,
+    true,
+    true,
+    false,
+    true,
+    true,
+    true,
+    false,
+    true,
+    true,
+    false,
+    true,
+    true,
+    true
+];
+let resolution = date("2030-06-30");
+let price: Prob = fact(0.6, "order book snapshot K1");
+let drift = guess(uniform(-0.1, 0.1), "conditions may have changed since the record");
+fn record() -> Dist<Prob> needs { Data<Calls> } {
+    let prior = Beta(guess(2, "mildly skilled at most"), guess(2, "mildly skilled at most"));
+    update prior from Calls using Bernoulli
+}
+// The chance that this kind of call comes true, after any change.
+fn skill() -> Prob {
+    let p = believe("skill", record()) + drift;
+    match Prob.check(p) {
+        Some(q) => q,
+        None => if p > 0 { 1 } else { 0 }
+    }
+}
+fn comes_true() -> Bool { sample("contract", Bernoulli(skill()), hidden_at(resolution)) }
+
+// Full Kelly for a yes share is (p - price) / (1 - price). It is public, since
+// it uses only the record and the price.
+fn full_kelly() -> Real { (mean(record()) - price) / (1 - price) }
+policy Stake(edge: Real) -> Real { edge }
+fn fraction(share: Real, edge: Real) -> Real { share * max(0, edge) }
+
+// A yes share costs `price` and pays one. Log growth is taken to second order.
+fn growth() -> Real {
+    let staked = decide @ now Stake(full_kelly());
+    let gain = if comes_true() { staked * (1 - price) / price } else { -staked };
+    gain - gain * gain / 2
+}
+report sizing = compare_actions(
+    EU,
+    Grid(
+        Stake,
+        [0, guess(1 / 4, "cautious"), guess(1 / 2, "usual"), guess(3 / 4, "bold"), 1, 2],
+        fraction
+    ),
+    growth()
+);
+xray sizing;
+report skill_now = skill();
+
+check exact posterior { assert_eq(record(), Beta(17, 7)) }
+check always bounded { full_kelly() > 0 && full_kelly() < 1 }
+check possible loses { !comes_true() }
+check estimate calibrated {
+    within(probability(comes_true()), fact(17 / 24, "posterior mean"), fact(0.03, "tolerance"))
+}

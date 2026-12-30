@@ -1,0 +1,83 @@
+// Part one: which draws are one draw. An imp picks a coin of bias 1/5 or 4/5.
+fn bias(imp: String) -> Prob {
+    let low = believe(("bias", imp), Bernoulli(guess(0.5, "the imp is even-handed")));
+    if low { fact(0.2, "coin table") } else { fact(0.8, "coin table") }
+}
+fn toss(imp: String, key: String) -> Bool { sample((imp, key), Bernoulli(bias(imp)), latent) }
+// One key is one toss. Fresh keys share only the bias: 2*(1/5)(4/5)=8/25.
+check exact same_toss { assert_eq(probability(toss("a", "x") != toss("a", "x")), 0) }
+check exact shared_bias { assert_eq(probability(toss("a", "x") != toss("a", "y")), 0.32) }
+check exact two_imps { assert_eq(probability(toss("a", "x") != toss("b", "x")), 0.5) }
+
+// Part two: Newcomb with open boxes. The predictor asks what the agent would do
+// on seeing the prize, and the agent sees the result before choosing.
+enum Box { OneBox, TwoBox }
+policy Take(full: Bool) -> Box {
+    if sample("disposition", Bernoulli(guess(0.5, "balanced population")), latent) {
+        OneBox
+    } else {
+        TwoBox
+    }
+}
+sensor glass(full: Bool) -> Bool because "the boxes are transparent" {
+    Bernoulli(if full { 1 } else { 0 })
+}
+facts "open box rules, revision 1" {
+    let fidelity: Prob = 0.99;
+    let prize = 1000000.USD;
+    let small = 1000.USD;
+}
+fn open_boxes() -> USD {
+    let accurate = sample("accuracy", Bernoulli(fidelity), latent);
+    let full = (shadow(Take, true) == OneBox) == accurate;
+    let action = decide @ now Take(measure(glass, "boxes", full, now));
+    (if full { prize } else { 0.USD }) + (if action == TwoBox { small } else { 0.USD })
+}
+// Seeing the box settles it for CDT and EDT, who always add the small prize to
+// a box that is full half the time. FDT fills it 99% of the time by leaving
+// the small prize whenever it sees the large one, and takes it otherwise.
+check exact open_causal { assert_eq(value(under(CDT, EU, Take, open_boxes())), 501000.USD) }
+check exact open_evidence { assert_eq(value(under(EDT, EU, Take, open_boxes())), 501000.USD) }
+check exact open_functional { assert_eq(value(under(FDT, EU, Take, open_boxes())), 990010.USD) }
+
+// Part three: the hitchhiker. The act exists only in worlds with a rescue.
+enum Reply { Pay, Refuse }
+policy Settle(view: Unit) -> Reply {
+    if sample("honesty", Bernoulli(guess(0.5, "balanced population")), latent) {
+        Pay
+    } else {
+        Refuse
+    }
+}
+sensor town(rescued: Bool) -> Bool because "a passenger knows where they are" {
+    Bernoulli(if rescued { 1 } else { 0 })
+}
+facts "desert rules, revision 1" {
+    let fare = 1000.USD;
+    let death = 1000000.USD;
+}
+fn ride(reader: Prob) -> USD {
+    let accurate = sample("reading", Bernoulli(reader), latent);
+    let rescued = (shadow(Settle, ()) == Pay) == accurate;
+    if measure(town, "arrival", rescued, now) {
+        if decide @ now Settle(()) == Pay { -fare } else { 0.USD }
+    } else {
+        -death
+    }
+}
+// A rescue happens half the time under CDT and EDT, and paying then only costs.
+// FDT is rescued 99% of the time by paying, and 1% of the time by refusing.
+check exact ride_causal { best(under(CDT, EU, Settle, ride(fidelity))) == [Refuse] }
+check exact ride_evidence { best(under(EDT, EU, Settle, ride(fidelity))) == [Refuse] }
+check exact ride_functional { best(under(FDT, EU, Settle, ride(fidelity))) == [Pay] }
+check exact ride_values {
+    assert_eq(
+        value(under(FDT, EU, Settle, ride(fidelity))) -
+            value(under(EDT, EU, Settle, ride(fidelity))),
+        489010.USD
+    )
+}
+// With a perfect reader nobody who refuses is ever rescued. CDT and FDT still
+// have answers. EDT has none, which is E-SUPPORT.
+check exact perfect_causal { best(under(CDT, EU, Settle, ride(1))) == [Refuse] }
+check exact perfect_functional { best(under(FDT, EU, Settle, ride(1))) == [Pay] }

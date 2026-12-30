@@ -1,0 +1,1081 @@
+//! Accepted and rejected programs for every rule in ADRs 0001 to 0006.
+
+use omen_diag::{Code, render_human_all};
+use omen_types::{Checked, check};
+use std::collections::BTreeMap;
+
+fn run(files: &[(&str, &str)]) -> Checked {
+    let map: BTreeMap<String, String> =
+        files.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect();
+    check(files[0].0, &map)
+}
+
+fn shown(checked: &Checked) -> String {
+    render_human_all(&checked.diagnostics, &checked.sources)
+}
+
+#[track_caller]
+fn accept_files(files: &[(&str, &str)], warnings: &[Code]) -> Checked {
+    let checked = run(files);
+    let codes: Vec<Code> = checked.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(codes, warnings, "{}\n{}", files[0].1, shown(&checked));
+    assert!(checked.typed.is_some());
+    checked
+}
+
+#[track_caller]
+fn accept(text: &str) {
+    accept_files(&[("m.omn", text)], &[]);
+}
+
+/// Exactly one error, with this code, at this source text.
+#[track_caller]
+fn refuse_files(files: &[(&str, &str)], code: Code, at: &str) {
+    let checked = run(files);
+    assert!(checked.typed.is_none(), "{} was accepted", files[0].1);
+    let errors: Vec<_> = checked.diagnostics.iter().filter(|d| d.is_error()).collect();
+    let [only] = errors.as_slice() else {
+        panic!("expected one {code}:\n{}\n{}", files[0].1, shown(&checked));
+    };
+    let span = only.primary.as_ref().expect("a primary span");
+    let text = files.iter().find(|(p, _)| *p == span.file).unwrap().1;
+    let found = &text[span.start..span.end];
+    assert!(only.code == code && found == at, "at `{found}`:\n{}\n{}", text, shown(&checked));
+}
+
+#[track_caller]
+fn refuse(text: &str, code: Code, at: &str) {
+    refuse_files(&[("m.omn", text)], code, at);
+}
+
+// ---- types, units and refinements ----------------------------------------
+
+#[test]
+fn units_are_checked() {
+    accept("report r = 2.USD / 1.Share * 1.Share - 1.USD;");
+    accept("report r = days(2.Weeks) + 1.Days;");
+    accept("report r = weeks(2.Days) - 1.Weeks;");
+    accept(
+        "let rate: Prob = guess(0.5, \"r\"); type Gross = PreTax<USD>; report r = after_tax(2.Gross, rate);",
+    );
+    accept(
+        "type Speed = Rate<1/Year>; fn f(x: Speed) -> Rat { x * 1.Year } report r = f(1 / 1.Year);",
+    );
+    accept("report r = date(\"2030-01-01\") + 2.Days;");
+    accept("fn f(x: USD) -> USD { x } report r = f(0);");
+    refuse("report r = 1.USD + 1.Share;", Code::EUnit, "1.Share");
+    refuse("report r = 1.USD + 1;", Code::EUnit, "1");
+    refuse("fn f(x: Days) -> Days { x } report r = f(1.Weeks);", Code::EUnit, "1.Weeks");
+    refuse("fn f(x: Days) -> Days { x } report r = f(1.Month);", Code::EUnit, "1.Month");
+    refuse(
+        "type Gross = PreTax<USD>; fn f(x: USD) -> USD { x } report r = f(1.Gross);",
+        Code::EUnit,
+        "1.Gross",
+    );
+    refuse("fn f(x: RealUSD<2030>) -> USD { x } report r = 1;", Code::EUnit, "x");
+    refuse("report r = after_tax(2.USD, 1);", Code::EUnit, "2.USD");
+    refuse("fn f(x: PreTax<Share>) -> Rat { 1 } report r = 1;", Code::EUnit, "PreTax<Share>");
+}
+
+#[test]
+fn numeric_domains_do_not_mix() {
+    accept("fn f(x: Rat) -> Rat { x / 2 } report r = f(1);");
+    accept("fn f(x: Real) -> Real { x / 2 } report r = f(1);");
+    accept("report r = EULER * 2; report p = pi;");
+    refuse("fn f(x: Real) -> Rat { x } report r = 1;", Code::EType, "x");
+    refuse("fn f(x: Rat) -> Real { x } report r = 1;", Code::EType, "x");
+    refuse("fn f() -> Rat { EULER } report r = 1;", Code::EType, "EULER");
+    refuse("report r = e;", Code::EName, "e");
+    accept("report r = { let e = 1; e };");
+    refuse("fn f(x: Int) -> Int { x } report r = f(2 / 1);", Code::EType, "2 / 1");
+    refuse("check exact c { sample(\"u\", Uniform01(), latent) < 1 }", Code::EType, "Uniform01()");
+    refuse("check exact c { EULER > 2 }", Code::EType, "EULER");
+}
+
+#[test]
+fn refinements_need_proof() {
+    accept("type F = Real where 0 <= self && self <= 1; fn f(x: F) -> F { x } report r = f(1);");
+    accept("fn f(x: Real) -> Prob { if 0 <= x && x <= 1 { x } else { 0 } } report r = f(2);");
+    accept("fn f(x: Prob) -> Prob { 1 - x } report r = f(1);");
+    accept("fn f(x: Prob, y: Prob) -> Prob { x * y } report r = f(1, 1);");
+    accept(
+        "fn f(x: Real) -> Prob { match Prob.check(x) { Some(p) => p, None => 0 } } report r = f(2);",
+    );
+    refuse("fn f(x: Real) -> Prob { x } report r = 1;", Code::ERefinement, "x");
+    refuse("fn f(x: Prob) -> Prob { x + x } report r = 1;", Code::ERefinement, "x + x");
+    refuse("fn f(x: Prob) -> Prob { x } report r = f(2);", Code::ERefinement, "2");
+    refuse(
+        "type F = Real where 0 <= self && self <= 1; fn f(x: F) -> F { x } report r = f(2);",
+        Code::ERefinement,
+        "2",
+    );
+    refuse("report r = 1 / 0;", Code::ENumeric, "0");
+}
+
+#[test]
+fn simplex_and_categorical() {
+    let mix = "enum Mix { Low, High } ";
+    accept(&format!(
+        "{mix}report r = sample(\"m\", Categorical([Low, High], guess(simplex([1 / 2, 1 / 2]), \"even\")), now);"
+    ));
+    accept(&format!(
+        "{mix}check exact c {{ sample(\"m\", Categorical([Low, High], guess(simplex([1 / 2, 1 / 2]), \"even\")), latent) == Low }}"
+    ));
+    refuse("report r = simplex([1, 1]);", Code::ERefinement, "[1, 1]");
+    refuse(
+        &format!("{mix}report r = sample(\"m\", Categorical([Low], simplex([1, 0])), now);"),
+        Code::EType,
+        "simplex([1, 0])",
+    );
+    refuse(
+        &format!("{mix}report r = sample(\"m\", Categorical([Low, Low], simplex([1, 0])), now);"),
+        Code::ERefinement,
+        "Low",
+    );
+}
+
+#[test]
+fn tuple_patterns() {
+    accept("report r = { let (a, b) = (1, true); if b { a } else { 0 } };");
+    accept("report r = { let (a,) = (1,); a };");
+    accept("report r = match (true, 1) { (_, n) => n };");
+    refuse("report r = { let (a, b) = (1, true, 2); a };", Code::EType, "(a, b)");
+}
+
+#[test]
+fn horizons_must_match() {
+    let defs = "fn wait(h: Date) -> By<Date, Date> { by(h, Some(date(\"2030-02-01\"))) }
+        let a = date(\"2030-01-01\"); let b = date(\"2030-03-01\"); ";
+    accept(&format!("{defs}report r = reached(wait(a)) || reached(wait(b));"));
+    accept(&format!("{defs}report r = wait(a) == wait(a);"));
+    refuse(&format!("{defs}report r = wait(a) == wait(b);"), Code::EHorizon, "wait(b)");
+    refuse(
+        &format!("{defs}report r = if now < a {{ wait(a) }} else {{ wait(b) }};"),
+        Code::EHorizon,
+        "wait(b)",
+    );
+    refuse(&format!("{defs}fn f() -> Date {{ wait(a) }} report r = 1;"), Code::EHorizon, "wait(a)");
+}
+
+// ---- provenance ----------------------------------------------------------
+
+const PHASE: &str = "enum Phase { Building, Online }
+facts \"synthetic schedule\" { let building: Prob = 0.05; let online: Prob = 0.20; }
+let hunch: Prob = guess(0.1, \"a hunch\");
+fn stage() -> Phase { if sample(\"progress\", Bernoulli(guess(0.5, \"coin\")), latent) { Building } else { Online } }
+";
+
+#[test]
+fn introduces_bounds_only_what_the_body_adds() {
+    let rate = "fn rate(p: Phase) -> Prob introduces {Fact} { if p == Building { building } else { online } } ";
+    accept(&format!("{PHASE}{rate}report r = expected(rate(stage()));"));
+    // A total bound also counts where the input came from.
+    let total =
+        "fn rate(p: Phase) -> Prob / {Fact} { if p == Building { building } else { online } } ";
+    accept(&format!("{PHASE}{total}report r = rate(Building);"));
+    refuse(
+        &format!("{PHASE}{total}report r = expected(rate(stage()));"),
+        Code::EProvenance,
+        "Prob / {Fact}",
+    );
+    refuse(
+        &format!(
+            "{PHASE}fn rate(x: Prob) -> Prob introduces {{Fact}} {{ if x > building {{ hunch }} else {{ online }} }} report r = 1;"
+        ),
+        Code::EProvenance,
+        "rate",
+    );
+    // Passing the same guess as an argument hides nothing.
+    refuse(
+        &format!(
+            "{PHASE}fn rate(x: Prob) -> Prob introduces {{Fact}} {{ if x > building {{ hunch }} else {{ online }} }} report r = rate(hunch);"
+        ),
+        Code::EProvenance,
+        "rate",
+    );
+    // Nor does a helper.
+    refuse(
+        &format!(
+            "{PHASE}fn aux() -> Prob {{ hunch }} fn rate(x: Prob) -> Prob introduces {{Fact}} {{ aux() }} report r = 1;"
+        ),
+        Code::EProvenance,
+        "rate",
+    );
+    refuse(
+        &format!("{PHASE}fn rate() -> Prob introduces {{}} {{ building }} report r = 1;"),
+        Code::EProvenance,
+        "rate",
+    );
+}
+
+#[test]
+fn control_flow_carries_sources() {
+    refuse(
+        &format!(
+            "{PHASE}fn f(p: Prob) -> Rat / {{Fact}} {{ if p > 0 {{ 1 }} else {{ 2 }} }} report r = f(hunch);"
+        ),
+        Code::EProvenance,
+        "Rat / {Fact}",
+    );
+}
+
+#[test]
+fn numbers_need_sources() {
+    accept("report r = 1 + 2 - 1;");
+    accept("report r = fact(7, \"a week\") + 1;");
+    refuse("report r = 7;", Code::EProvenance, "7");
+    refuse("report r = 1 + 0.5;", Code::EProvenance, "1 + 0.5");
+    refuse("facts \"\" { let x = 1; } report r = x;", Code::EProvenance, "\"\"");
+    refuse("report r = guess(7, \" \");", Code::EProvenance, "\" \"");
+    refuse("facts \"f\" { let x = 1; let y = x + 1; } report r = y;", Code::EProvenance, "x");
+    accept("report r = calibrated(0.4, 25, \"survey of 25\");");
+    refuse("report r = calibrated(0.4, 0, \"survey\");", Code::EProvenance, "0");
+}
+
+#[test]
+fn assert_eq_exempts_only_closed_payloads() {
+    accept("facts \"f\" { let x = 3; } check exact c { assert_eq(x, 3) }");
+    accept("check exact c { assert_eq(Beta(guess(5, \"a\"), guess(4, \"b\")), Beta(5, 4)) }");
+    accept("check exact c { assert_eq(Gamma(guess(5, \"a\"), guess(4, \"b\")), Gamma(5, 4)) }");
+    accept("facts \"f\" { let x = 3.USD; } check always c { when(x > 0, assert_eq(x, 3.USD)) }");
+    // 1. Unmarked numbers on the tested side.
+    refuse("check exact c { assert_eq(Beta(5, 1), Beta(5, 1)) }", Code::EProvenance, "5");
+    // 2. A payload that is not a constant.
+    refuse(
+        "facts \"f\" { let x = 3; } fn helper(n: Int) -> Int { n } check exact c { assert_eq(x, helper(3)) }",
+        Code::EProvenance,
+        "helper(3)",
+    );
+    refuse("facts \"f\" { let x = 3; } check exact c { assert_eq(x, x) }", Code::EProvenance, "x");
+    // 3. Wrong unit.
+    refuse(
+        "facts \"f\" { let x = 3.USD; } check exact c { assert_eq(x, 3.Days) }",
+        Code::EUnit,
+        "3.Days",
+    );
+    // 4. Invalid law.
+    refuse(
+        "check exact c { assert_eq(Beta(guess(5, \"a\"), guess(4, \"b\")), Beta(0, 4)) }",
+        Code::ERefinement,
+        "0",
+    );
+    // 5. Not the final assertion.
+    refuse(
+        "facts \"f\" { let x = 3; } check exact c { let b = assert_eq(x, 3); b }",
+        Code::EProvenance,
+        "assert_eq(x, 3)",
+    );
+    // 6. Not in this kind of check, and not in a function.
+    refuse(
+        "facts \"f\" { let x = 3; } check possible c { assert_eq(x, 3) }",
+        Code::EProvenance,
+        "assert_eq(x, 3)",
+    );
+    refuse(
+        "facts \"f\" { let x = 3; } fn f() -> Bool { assert_eq(x, 3) } report r = f();",
+        Code::EProvenance,
+        "assert_eq(x, 3)",
+    );
+    // Ordinary equality keeps ordinary rules.
+    refuse("facts \"f\" { let x = 3; } check exact c { x == 3 }", Code::EProvenance, "3");
+}
+
+// ---- effects and scenarios -----------------------------------------------
+
+#[test]
+fn rows_are_upper_bounds() {
+    let site = "data Log: List<Bool>; provide Log = [true];
+        pub fn complete() -> Prob needs { Data<Log>, Believe } {
+            let q = Beta(guess(1, \"a\"), guess(1, \"b\")); let post = update q from Log using Bernoulli; believe(\"p\", post) }
+        pub fn noisy() -> Bool { sample(\"n\", Bernoulli(complete()), latent) }";
+    let using = |body: &str| format!("import \"site.omn\" as site; {body}");
+    let ok = |body: &str| {
+        accept_files(&[("m.omn", &using(body)), ("site.omn", site)], &[]);
+    };
+    ok(
+        "fn f() -> Prob needs { DataOf<site.complete>, Believe } { site.complete() } report r = expected(f());",
+    );
+    ok("fn f() -> Prob { site.complete() } report r = expected(f());");
+    let no = |body: &str, at: &str, code| {
+        refuse_files(&[("m.omn", &using(body)), ("site.omn", site)], code, at);
+    };
+    no("fn f() -> Prob needs { Believe } { site.complete() } report r = 1;", "f", Code::EEffect);
+    no(
+        "fn f() -> Bool needs { DataOf<site.complete>, Believe } { site.noisy() } report r = 1;",
+        "f",
+        Code::EEffect,
+    );
+    no(
+        "fn f() -> Prob needs { Data<site.Log>, Believe } { site.complete() } report r = 1;",
+        "Log",
+        Code::EName,
+    );
+    refuse(
+        "fn f() -> Bool needs {} { sample(\"n\", Bernoulli(guess(0.5, \"h\")), latent) } report r = 1;",
+        Code::EEffect,
+        "f",
+    );
+}
+
+const MIX: &str = "enum Mix { Low, High } fn high() -> Bool { scenario(Mix) == High } ";
+
+#[test]
+fn scenarios_are_never_averaged() {
+    accept(&format!("{MIX}report r = by_scenario(Mix, probability(high()));"));
+    accept(&format!(
+        "{MIX}report r = probability(assume_prior(Mix, guess(simplex([1 / 3, 2 / 3]), \"prior\"), high()));"
+    ));
+    accept(&format!("{MIX}check always c {{ high() || true }}"));
+    refuse(
+        &format!("{MIX}report r = probability(high());"),
+        Code::EScenario,
+        "probability(high())",
+    );
+    refuse(&format!("{MIX}report r = high();"), Code::EScenario, "high()");
+    refuse(
+        &format!("{MIX}report r = probability(assume_prior(Mix, simplex([1, 0]), high()));"),
+        Code::EProvenance,
+        "simplex([1, 0])",
+    );
+    let weights = "guess(simplex([1 / 2, 1 / 2]), \"prior\")";
+    refuse(
+        &format!(
+            "{MIX}report r = probability(assume_prior(Mix, {weights}, assume_prior(Mix, {weights}, high())));"
+        ),
+        Code::EScenario,
+        "Mix",
+    );
+}
+
+const TWIN: &str = "enum Play { Up, Down } policy P(view: Unit) -> Play { Up }
+fn pay(a: Play) -> Rat { if a == Up { 1 } else { 0 } }
+";
+
+#[test]
+fn linked_reads_need_a_binder() {
+    accept(&format!(
+        "{TWIN}report r = under(FDT, EU, P, pay(shadow(P, ())) + pay(decide @ now P(())));"
+    ));
+    accept(&format!("{TWIN}report r = natural(P, pay(shadow(P, ())));"));
+    refuse(&format!("{TWIN}report r = pay(shadow(P, ()));"), Code::EEffect, "pay(shadow(P, ()))");
+    refuse(
+        &format!("{TWIN}report r = expected(pay(shadow(P, ())));"),
+        Code::EEffect,
+        "expected(pay(shadow(P, ())))",
+    );
+    // A measured prediction is still linked.
+    refuse(
+        &format!("{TWIN}sensor s(x: Play) -> Bool because \"seen\" {{ Bernoulli(if x == Up {{ 1 }} else {{ 0 }}) }}
+            report r = measure(s, \"s\", shadow(P, ()), now);"),
+        Code::EEffect,
+        "measure(s, \"s\", shadow(P, ()), now)",
+    );
+    refuse(&format!("{TWIN}report r = decide @ now P(());"), Code::EEffect, "decide @ now P(())");
+}
+
+// ---- policies ------------------------------------------------------------
+
+const NEWCOMB: &str = "enum Box { One, Two } enum Seen { Full, Empty }
+policy Pick(view: Seen) -> Box {
+    if sample(\"type\", Bernoulli(guess(0.5, \"population\")), latent) { One } else { Two }
+}
+sensor glass(one: Bool) -> Bool because \"the box is transparent\" {
+    Bernoulli(if one { fact(0.99, \"rules\") } else { fact(0.01, \"rules\") })
+}
+fn money(full: Bool, a: Box) -> Rat { (if full { 2 } else { 0 }) + (if a == Two { 1 } else { 0 }) }
+";
+
+#[test]
+fn transparent_newcomb_is_acyclic() {
+    let play = "fn play() -> Rat {
+        let predicted = shadow(Pick, Full) == One;
+        let full = measure(glass, \"glass\", predicted, now);
+        money(full, decide @ now Pick(if full { Full } else { Empty }))
+    }
+    report r = under(FDT, EU, Pick, play());";
+    accept_files(&[("m.omn", &format!("{NEWCOMB}{play}"))], &[Code::WDeclassify]);
+    // Without a sensor the prediction stays hidden from the player.
+    let leak = "fn play() -> Rat {
+        let full = shadow(Pick, Full) == One;
+        money(full, decide @ now Pick(if full { Full } else { Empty }))
+    }
+    report r = 1;";
+    refuse(&format!("{NEWCOMB}{leak}"), Code::EClairvoyance, "if full { Full } else { Empty }");
+}
+
+#[test]
+fn a_view_cannot_depend_on_itself() {
+    let text = format!(
+        "{NEWCOMB}fn seen() -> Seen {{ if shadow(Pick, seen()) == One {{ Full }} else {{ Empty }} }}
+        report r = 1;"
+    );
+    let checked = run(&[("m.omn", &text)]);
+    let codes: Vec<Code> = checked.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(codes, [Code::ECycle], "{}", shown(&checked));
+}
+
+const CREDIT: &str = "enum Act { Repay, Default }
+policy Pay(view: Unit) -> Act { Repay }
+sensor approval(repays: Bool) -> Bool because \"the lender announces its decision\" {
+    Bernoulli(if repays { 1 } else { 0 })
+}
+let apply = date(\"2030-01-01\"); let due = date(\"2030-06-01\");
+fn worth(a: Act) -> Rat { if a == Repay { 1 } else { 2 } }
+";
+
+#[test]
+fn an_act_may_be_conditional_but_happens_once() {
+    let loan = "fn loan() -> Rat {
+        let funded = measure(approval, \"underwriting\", shadow(Pay, ()) == Repay, apply);
+        if funded { worth(decide @ due Pay(())) } else { 0 }
+    } report r = under(FDT, EU, Pay, loan());";
+    accept_files(&[("m.omn", &format!("{CREDIT}{loan}"))], &[Code::WDeclassify]);
+    // One act in each branch is still one per world.
+    accept(&format!(
+        "{CREDIT}report r = under(CDT, EU, Pay,
+        if now < due {{ worth(decide @ due Pay(())) }} else {{ worth(decide @ now Pay(())) }});"
+    ));
+    refuse(
+        &format!(
+            "{CREDIT}report r = under(CDT, EU, Pay, worth(decide @ now Pay(())) + worth(decide @ due Pay(())));"
+        ),
+        Code::EPolicy,
+        "worth(decide @ now Pay(())) + worth(decide @ due Pay(()))",
+    );
+    refuse(
+        &format!("{CREDIT}report r = under(CDT, EU, Pay, worth(shadow(Pay, ())));"),
+        Code::EPolicy,
+        "worth(shadow(Pay, ()))",
+    );
+    refuse(
+        &format!(
+            "{CREDIT}report r = under(CDT, EU, Pay,
+            fold(weekdays(apply, due, [Mon]), 0, |s, d| s + worth(decide @ d Pay(()))));"
+        ),
+        Code::EPolicy,
+        "fold(weekdays(apply, due, [Mon]), 0, |s, d| s + worth(decide @ d Pay(())))",
+    );
+    // Whether to act must itself be known at the time.
+    refuse(
+        &format!(
+            "{CREDIT}fn loan() -> Rat {{
+            if shadow(Pay, ()) == Repay {{ worth(decide @ due Pay(())) }} else {{ 0 }}
+        }} report r = 1;"
+        ),
+        Code::EClairvoyance,
+        "decide @ due Pay(())",
+    );
+}
+
+#[test]
+fn candidate_grids_and_table_limits() {
+    let sell = "policy Sell(price: Rat) -> Bool { false }
+        let quote = guess(1.5, \"quote\");
+        fn rule(t: Rat, price: Rat) -> Bool { price > t }
+        fn gain() -> Rat { if decide @ now Sell(quote) { quote } else { 0 } } ";
+    accept(&format!("{sell}report r = under(CDT, EU, Grid(Sell, [0, 1, 2], rule), gain());"));
+    refuse(&format!("{sell}report r = under(CDT, EU, Sell, gain());"), Code::EPolicy, "Sell");
+    let wide = "struct V { a: Bool, b: Bool, c: Bool, d: Bool } policy W(v: V) -> Bool { true }
+        report r = under(CDT, EU, W, if decide @ now W(V { a: true, b: true, c: true, d: true }) { 1 } else { 0 });";
+    refuse(wide, Code::EBudget, "W");
+}
+
+// ---- time ----------------------------------------------------------------
+
+const TRADE: &str = "enum Trade { Buy, Pass } policy Go(view: Bool) -> Trade { Pass }
+let later = date(\"2030-02-01\"); let day = date(\"2030-01-01\");
+fn pay(t: Trade) -> Rat { if t == Buy { 1 } else { 0 } }
+fn demand() -> Bool { sample(\"demand\", Bernoulli(guess(0.5, \"coin\")), later) }
+fn lesion() -> Bool { sample(\"lesion\", Bernoulli(guess(0.5, \"coin\")), latent) }
+fn shock() -> Bool { sample(\"shock\", Bernoulli(guess(0.5, \"coin\")), hidden_at(later)) }
+sensor scan(x: Bool) -> Bool because \"a perfect scan\" { Bernoulli(if x { 1 } else { 0 }) }
+";
+
+#[test]
+fn choices_see_only_the_public_past() {
+    let at = |view: &str, date: &str| {
+        format!("{TRADE}report r = under(CDT, EU, Go, pay(decide @ {date} Go({view})));")
+    };
+    accept(&at("demand()", "later"));
+    accept(&at("demand()", "(later + 1.Days)"));
+    refuse(&at("demand()", "day"), Code::EClairvoyance, "demand()");
+    refuse(&at("lesion()", "later"), Code::EClairvoyance, "lesion()");
+    refuse(&at("shock()", "later"), Code::EClairvoyance, "shock()");
+    // A visible draw with a hidden law stays hidden.
+    refuse(
+        &at("sample(\"x\", Bernoulli(if lesion() { 1 } else { 0 }), later)", "later"),
+        Code::EClairvoyance,
+        "sample(\"x\", Bernoulli(if lesion() { 1 } else { 0 }), later)",
+    );
+    // So does a constant chosen by a hidden branch.
+    refuse(
+        &at("if lesion() { true } else { false }", "later"),
+        Code::EClairvoyance,
+        "if lesion() { true } else { false }",
+    );
+    // And a helper changes nothing.
+    refuse(
+        &format!(
+            "{TRADE}fn ask(v: Bool, t: Date) -> Rat {{ pay(decide @ t Go(v)) }}
+            report r = under(CDT, EU, Go, ask(demand(), day));"
+        ),
+        Code::EClairvoyance,
+        "v",
+    );
+    accept(&format!(
+        "{TRADE}fn ask(v: Bool, t: Date) -> Rat {{ pay(decide @ t Go(v)) }}
+            report r = under(CDT, EU, Go, ask(demand(), later));"
+    ));
+    refuse(
+        &format!("{TRADE}report r = sample(\"x\", Bernoulli(guess(0.5, \"h\")), hidden);"),
+        Code::EClairvoyance,
+        "hidden",
+    );
+    refuse(
+        &format!("{TRADE}fn f() -> Bool @ day {{ demand() }} report r = 1;"),
+        Code::EClairvoyance,
+        "Bool @ day",
+    );
+    refuse(
+        &format!(
+            "{TRADE}report r = sample(\"x\", Bernoulli(if demand() {{ 1 }} else {{ 0 }}), day);"
+        ),
+        Code::EClairvoyance,
+        "Bernoulli(if demand() { 1 } else { 0 })",
+    );
+}
+
+#[test]
+fn measurement_is_the_only_disclosure() {
+    let measured = |value: &str, release: &str, date: &str| {
+        format!(
+            "{TRADE}report r = under(CDT, EU, Go, pay(decide @ {date} Go(measure(scan, \"s\", {value}, {release}))));"
+        )
+    };
+    let warn = [Code::WDeclassify];
+    accept_files(&[("m.omn", &measured("lesion()", "day", "day"))], &warn);
+    accept_files(&[("m.omn", &measured("shock()", "later", "later"))], &warn);
+    refuse(&measured("shock()", "day", "later"), Code::EClairvoyance, "shock()");
+    refuse(
+        &measured("lesion()", "later", "day"),
+        Code::EClairvoyance,
+        "measure(scan, \"s\", lesion(), later)",
+    );
+    // Hidden state cannot choose whether, when or under which key to measure.
+    refuse(
+        &format!(
+            "{TRADE}report r = if lesion() {{ measure(scan, \"s\", true, day) }} else {{ false }};"
+        ),
+        Code::EClairvoyance,
+        "measure(scan, \"s\", true, day)",
+    );
+    refuse(
+        &format!(
+            "{TRADE}report r = measure(scan, (\"s\", if lesion() {{ 1 }} else {{ 2 }}), true, day);"
+        ),
+        Code::EClairvoyance,
+        "measure(scan, (\"s\", if lesion() { 1 } else { 2 }), true, day)",
+    );
+    refuse(
+        &format!(
+            "{TRADE}report r = measure(scan, \"s\", true, if lesion() {{ day }} else {{ later }});"
+        ),
+        Code::EClairvoyance,
+        "measure(scan, \"s\", true, if lesion() { day } else { later })",
+    );
+    refuse(
+        "sensor s(x: Bool) -> Bool because \" \" { Bernoulli(1) } report r = 1;",
+        Code::EProvenance,
+        "s",
+    );
+    refuse(
+        "sensor s(x: Bool) -> Bool because \"why\" { Bernoulli(if sample(\"k\", Bernoulli(1), latent) { 1 } else { 0 }) } report r = 1;",
+        Code::EEffect,
+        "s",
+    );
+}
+
+#[test]
+fn oracles_reveal_only_what_the_choice_cannot_change() {
+    let ask = |view: &str| {
+        format!("{TRADE}report r = under(CDT, EU, Go, pay(decide @ day Go(oracle({view}))));")
+    };
+    accept_files(&[("m.omn", &ask("demand()"))], &[Code::WOracle]);
+    refuse(
+        &format!("{TRADE}report r = oracle(demand());"),
+        Code::EClairvoyance,
+        "oracle(demand())",
+    );
+    // A prediction of the policy is fixed under CDT and rewritten under FDT.
+    accept_files(&[("m.omn", &ask("shadow(Go, true) == Buy"))], &[Code::WOracle]);
+    refuse(
+        &ask("shadow(Go, true) == Buy").replace("CDT", "FDT"),
+        Code::EClairvoyance,
+        "oracle(shadow(Go, true) == Buy)",
+    );
+    // Proceeds of the act cannot be revealed, even through a helper.
+    refuse(
+        &format!(
+            "{TRADE}fn peek_at(x: Rat) -> Rat {{ oracle(x) }}
+            report r = under(CDT, EU, Go, {{ let a = pay(decide @ day Go(true)); peek_at(a) }});"
+        ),
+        Code::EClairvoyance,
+        "oracle(x)",
+    );
+    // Conditioning on one is a leak too, though the result does not use it.
+    refuse(
+        &format!("{TRADE}report r = {{ let _ = observe(oracle(demand())); 1 }};"),
+        Code::EClairvoyance,
+        "{ let _ = observe(oracle(demand())); 1 }",
+    );
+    refuse(
+        &format!("{TRADE}report r = measure(scan, \"s\", oracle(demand()), day);"),
+        Code::EClairvoyance,
+        "oracle(demand())",
+    );
+}
+
+#[test]
+fn vintage_series_are_cut_as_of_a_date() {
+    let log = "require date(\"2030-01-08\") <= now;
+        data Px: Series<Real>;
+        provide Px = [
+            (\"a\", date(\"2030-01-01\"), date(\"2030-01-03\"), 0, Some(1)),
+            (\"a\", date(\"2030-01-01\"), date(\"2030-01-06\"), 1, Some(2)),
+            (\"b\", date(\"2030-01-02\"), date(\"2030-01-02\"), 0, None)
+        ];
+        fn seen(t: Date) -> List<Record<Real>> @ t { as_of_cut(Px, t) } ";
+    accept(&format!("{log}report r = seen(date(\"2030-01-05\"));"));
+    accept(&format!(
+        "{log}enum A {{ X, Y }} policy C(v: Bool) -> A {{ X }}
+        let t = date(\"2030-01-05\");
+        fn any(rs: List<Record<Real>>) -> Bool {{ fold(rs, false, |s, r| s || r.value > 0) }}
+        report r = under(CDT, EU, C, if (decide @ t C(any(seen(t)))) == X {{ 1 }} else {{ 0 }});"
+    ));
+    // The whole log is only known now, and a later cut may not exist yet.
+    refuse(&format!("{log}report r = seen(date(\"2030-02-01\"));"), Code::EClairvoyance, "t");
+    refuse(&format!("{log}fn f() -> List<Real> {{ Px }} report r = 1;"), Code::EType, "Px");
+    refuse(
+        "data Px: Series<Real>; provide Px = [(\"a\", date(\"2030-01-03\"), date(\"2030-01-01\"), 0, Some(1))]; report r = 1;",
+        Code::EData,
+        "[(\"a\", date(\"2030-01-03\"), date(\"2030-01-01\"), 0, Some(1))]",
+    );
+}
+
+#[test]
+fn entry_guards_supply_premises() {
+    let trade = |guard: &str| {
+        format!("{guard} data Log: List<Bool>; provide Log = [true];
+        enum A {{ X, Y }} policy C(v: Prob) -> A {{ X }}
+        let t = date(\"2030-03-01\");
+        fn p() -> Prob {{ let q = Beta(guess(1, \"a\"), guess(1, \"b\")); mean(update q from Log using Bernoulli) }}
+        fn cut(q: Real) -> A {{ if q > 0 {{ X }} else {{ Y }} }}
+        policy D(v: Bool) -> A {{ X }}
+        report r = under(CDT, EU, D, if (decide @ t D(p() > 0)) == X {{ 1 }} else {{ 0 }});")
+    };
+    accept(&trade("require now <= date(\"2030-03-01\");"));
+    refuse(&trade(""), Code::EClairvoyance, "p() > 0");
+    refuse("data N: Int; provide N = 1; require N < 2; report r = 1;", Code::EType, "N < 2");
+}
+
+#[test]
+fn branches_can_prove_dates() {
+    let ask = |test: &str| {
+        format!("{TRADE}fn wait(d: Date) -> Rat {{ if {test} {{ pay(decide @ d Go(demand())) }} else {{ 0 }} }}
+        report r = under(CDT, EU, Go, wait(now));")
+    };
+    accept(&ask("later <= d"));
+    refuse(&ask("d <= later"), Code::EClairvoyance, "demand()");
+}
+
+// ---- keys ----------------------------------------------------------------
+
+#[test]
+fn one_key_names_one_draw() {
+    accept(
+        "fn f() -> Bool { sample(\"k\", Bernoulli(guess(0.5, \"h\")), latent) } report r = f() == f();",
+    );
+    refuse(
+        "report r = sample(\"k\", Bernoulli(guess(0.5, \"h\")), latent) == sample(\"k\", Bernoulli(1), latent);",
+        Code::EKey,
+        "\"k\"",
+    );
+    // A stochastic function has its own namespace.
+    accept(
+        "stochastic fn f() -> Bool { sample(\"k\", Bernoulli(guess(0.5, \"h\")), latent) }
+        report r = f() == sample(\"k\", Bernoulli(1), latent);",
+    );
+}
+
+// ---- resources -----------------------------------------------------------
+
+const LOT: &str = "linear struct Lot { shares: Share, basis: USD }
+fn grant() -> Lot { Lot { shares: 1.Share, basis: 2.USD } }
+fn sell(l: Lot) -> USD { let Lot { shares, basis } = l; shares * (2.USD / 1.Share) - basis }
+";
+
+#[test]
+fn resources_are_used_exactly_once() {
+    accept(&format!(
+        "{LOT}report r = {{ let l = grant(); let a = l.basis; let b = l.basis; a + b + sell(l) }};"
+    ));
+    accept(&format!(
+        "{LOT}report r = {{ let l = grant(); let info = peek(l); sell(l) + info.basis }};"
+    ));
+    accept(&format!(
+        "{LOT}report r = {{ let l = grant(); if now < date(\"2030-01-01\") {{ sell(l) }} else {{ sell(l) + 1.USD }} }};"
+    ));
+    accept(&format!("{LOT}report r = fold([grant(), grant()], 0.USD, |s, l| s + sell(l));"));
+    refuse(
+        &format!("{LOT}report r = {{ let l = grant(); sell(l) + sell(l) }};"),
+        Code::ELinear,
+        "l",
+    );
+    refuse(
+        &format!("{LOT}report r = {{ let l = grant(); let x = sell(l); x + l.basis }};"),
+        Code::ELinear,
+        "l",
+    );
+    refuse(
+        &format!("{LOT}report r = {{ let l = grant(); let x = sell(l); x + peek(l).basis }};"),
+        Code::ELinear,
+        "l",
+    );
+    refuse(&format!("{LOT}report r = {{ let l = grant(); 1.USD }};"), Code::ELinear, "l");
+    refuse(
+        &format!(
+            "{LOT}report r = {{ let l = grant(); if now < date(\"2030-01-01\") {{ sell(l) }} else {{ 0.USD }} }};"
+        ),
+        Code::ELinear,
+        "0.USD",
+    );
+    refuse(
+        &format!("{LOT}report r = {{ let l = grant(); fold([1, 2], 0.USD, |s, n| s + sell(l)) }};"),
+        Code::ELinear,
+        "l",
+    );
+    refuse(&format!("{LOT}report r = fold([grant()], 0.USD, |s, _| s);"), Code::ELinear, "_");
+    refuse(&format!("{LOT}report r = grant();"), Code::ELinear, "grant()");
+}
+
+#[test]
+fn replayed_models_create_their_own_resources() {
+    let policy = "enum A { X, Y } policy C(v: Unit) -> A { X } ";
+    accept(&format!(
+        "{LOT}{policy}report r = under(CDT, EU, C, {{ let l = grant(); let a = decide @ now C(()); if a == X {{ sell(l) }} else {{ sell(l) + 1.USD }} }});"
+    ));
+    refuse(
+        &format!(
+            "{LOT}{policy}report r = {{ let l = grant(); under(CDT, EU, C, {{ let a = decide @ now C(()); sell(l) }}) }};"
+        ),
+        Code::ELinear,
+        "l",
+    );
+    refuse(
+        &format!("{LOT}report r = {{ let l = grant(); expected(sell(l)) }};"),
+        Code::ELinear,
+        "l",
+    );
+}
+
+#[test]
+fn only_the_defining_module_issues_resources() {
+    let bank =
+        "pub linear struct Lot { shares: Share } pub fn issue() -> Lot { Lot { shares: 1.Share } }
+        pub fn close(l: Lot) -> Share { let Lot { shares } = l; shares }";
+    accept_files(
+        &[
+            ("m.omn", "import \"bank.omn\" as bank; report r = bank.close(bank.issue());"),
+            ("bank.omn", bank),
+        ],
+        &[],
+    );
+    refuse_files(
+        &[
+            (
+                "m.omn",
+                "import \"bank.omn\" as bank; report r = bank.close(bank.Lot { shares: 1.Share });",
+            ),
+            ("bank.omn", bank),
+        ],
+        Code::ELinear,
+        "bank.Lot { shares: 1.Share }",
+    );
+}
+
+// ---- uncertain constants and updates --------------------------------------
+
+#[test]
+fn a_range_guess_is_one_hidden_draw() {
+    let cost = "let cost = guess(uniform(1.USD, 2.USD), \"bounds\"); ";
+    accept(&format!("{cost}report r = expected(cost + cost);"));
+    accept("let fee = guess(lognormal90(1.USD, 2.USD), \"fees\"); report r = expected(fee);");
+    refuse(
+        &format!("{cost}{TRADE}report r = under(CDT, EU, Go, pay(decide @ day Go(cost > 1.USD)));"),
+        Code::EClairvoyance,
+        "cost > 1.USD",
+    );
+    refuse(
+        "let c = guess(uniform(2.USD, 1.USD), \"bounds\"); report r = 1;",
+        Code::ERefinement,
+        "uniform(2.USD, 1.USD)",
+    );
+    refuse(
+        &format!("{cost}check exact c {{ cost > 0 }}"),
+        Code::EType,
+        "guess(uniform(1.USD, 2.USD), \"bounds\")",
+    );
+}
+
+#[test]
+fn conjugate_updates() {
+    let log = "data Xs: List<Real>; provide Xs = [2]; ";
+    accept(&format!(
+        "{log}fn p() -> Dist<Real> {{ let q = Normal(0, 1); update q from Xs using Normal(1) }} report r = mean(p());"
+    ));
+    // A mean over probabilities is still a mean.
+    accept(&format!(
+        "{log}report r = {{ let q = Beta(1, 1); mean(update q from Xs using Normal(1)) }};"
+    ));
+    refuse(
+        &format!(
+            "{log}report r = {{ let q = Normal(0, 1); mean(update q from Xs using Normal(0)) }};"
+        ),
+        Code::ERefinement,
+        "0",
+    );
+}
+
+const LOGS: &str = "data Flips: List<Bool>; provide Flips = [true];
+data Counts: List<Int>; provide Counts = [3];
+let coin = Categorical([guess(0.2, \"low\"), guess(0.8, \"high\")], guess(simplex([0.5, 0.5]), \"two coins\"));
+";
+
+fn update(prior: &str, log: &str, likelihood: &str) -> String {
+    format!("{LOGS}report r = {{ let q = {prior}; mean(update q from {log} using {likelihood}) }};")
+}
+
+#[test]
+fn any_law_that_fits_the_parameter_is_a_prior() {
+    for prior in ["Uniform01()", "coin", "Beta(1, 1)", "UniformInt(0, 1)"] {
+        accept(&update(prior, "Flips", "Bernoulli"));
+    }
+    for prior in ["Gamma(2, 1)", "uniform(0, guess(9, \"cap\"))", "coin", "Beta(1, 1)"] {
+        accept(&update(prior, "Counts", "Poisson"));
+    }
+    accept(&format!(
+        "{LOGS}data Seen: List<Real>; provide Seen = [1]; report r = {{ let q = uniform(-1, 1); mean(update q from Seen using Normal(1)) }};"
+    ));
+    // A declared type is proof enough, and a posterior is a prior again.
+    accept(&format!(
+        "{LOGS}fn learn(q: Dist<Prob>) -> Dist<Prob> {{ update q from Flips using Bernoulli }}
+        report r = mean(learn(learn(coin)));"
+    ));
+    accept(&format!(
+        "{LOGS}fn once() -> Dist<Prob> {{ Categorical([guess(0.2, \"l\"), guess(0.8, \"h\")], guess(simplex([0.5, 0.5]), \"w\")) }}
+        report r = {{ let q = update coin from Flips using Bernoulli;
+            mean(update q from Flips using Bernoulli) }};"
+    ));
+}
+
+#[test]
+fn a_prior_must_fit_its_likelihood() {
+    for prior in ["Normal(0, 1)", "Gamma(2, 1)", "uniform(0, guess(9, \"cap\"))", "Bernoulli(1)"] {
+        refuse(&update(prior, "Flips", "Bernoulli"), Code::EType, "q");
+    }
+    for prior in ["Normal(0, 1)", "uniform(-1, 1)", "UniformInt(-1, 1)"] {
+        refuse(&update(prior, "Counts", "Poisson"), Code::EType, "q");
+    }
+    refuse(&update("1", "Flips", "Bernoulli"), Code::EType, "q");
+}
+
+#[test]
+fn exact_checks_take_conjugate_and_finite_posteriors() {
+    let exact = |prior: &str, log: &str, likelihood: &str| {
+        format!(
+            "{LOGS}check exact c {{ let q = {prior}; mean(update q from {log} using {likelihood}) >= 0 }}"
+        )
+    };
+    accept(&exact("Beta(1, 1)", "Flips", "Bernoulli"));
+    accept(&exact("coin", "Flips", "Bernoulli"));
+    refuse(
+        &exact("Beta(1, 1)", "Counts", "Poisson"),
+        Code::EType,
+        "update q from Counts using Poisson",
+    );
+}
+
+// ---- comparisons without a named theory ----------------------------------
+
+#[test]
+fn compare_actions_needs_a_model_where_the_theories_agree() {
+    let model = "policy P(v: Unit) -> Trade { Pass }
+        fn predicted() -> Trade { shadow(P, ()) }
+        fn plain() -> Rat { pay(decide @ day P(())) }
+        fn linked() -> Rat { if predicted() == decide @ day P(()) { 1 } else { 0 } }
+        ";
+    accept(&format!("{TRADE}{model}report r = compare_actions(EU, P, plain());"));
+    accept(&format!("{TRADE}{model}report r = under(CDT, EU, P, linked());"));
+    accept(&format!(
+        "{TRADE}{model}report r = compare_actions(EU, P, plain() + pay(natural(P, predicted())));"
+    ));
+    for body in ["linked()", "plain() + pay(shadow(P, ()))"] {
+        let call = format!("compare_actions(EU, P, {body})");
+        refuse(&format!("{TRADE}{model}report r = {call};"), Code::EPolicy, &call);
+    }
+    accept(&format!("{TRADE}{model}reject \"E-POLICY\" {{ compare_actions(EU, P, linked()) }}"));
+}
+
+// ---- credal sets ---------------------------------------------------------
+
+const URN: &str = "enum Mix { BlackRich, YellowRich } enum Market { Up, Down }
+policy P(v: Unit) -> Bool { false }
+fn one() -> Rat { if decide @ now P(()) == (scenario(Mix) == BlackRich) { 1 } else { 0 } }
+fn two() -> Rat { let x = one(); if scenario(Market) == Up { x } else { 0 } }
+";
+
+fn urn(axes: &str, bounds: &str, model: &str) -> String {
+    format!(
+        "{URN}credal C({axes}) because \"draw records\" {{ {bounds} }}
+        report r = best(under(CDT, EAdmissible(C), P, {model}));"
+    )
+}
+
+#[test]
+fn a_credal_set_bounds_the_open_scenarios() {
+    let bounds = "BlackRich >= 3 / 5, BlackRich <= 4 / 5";
+    accept(&urn("Mix", bounds, "one()"));
+    accept(&urn("Mix", "2 * BlackRich - YellowRich / 2 == 1, -(BlackRich) <= 0", "one()"));
+    accept(&urn("Mix, Market", "(BlackRich, Down) + (BlackRich, Up) >= 1 / 2", "two()"));
+    accept(&urn("Market, Mix", "(Down, BlackRich) == 1", "two()"));
+    let short = format!(
+        "{URN}credal C(Mix) because \"records\" {{ {bounds} }}
+        report r = best(compare_actions(EAdmissible(C), P, one()));"
+    );
+    let checked = accept_files(&[("m.omn", &short)], &[]);
+    let typed = checked.typed.unwrap();
+    let source = typed.ledger.iter().position(|s| s.id == "m.C").unwrap();
+    assert_eq!(typed.ledger[source].detail, "records");
+    let graph = typed.graphs[0].as_ref().unwrap();
+    let cited = graph.nodes.iter().any(|n| n.sources.contains(&(source as u32)));
+    assert!(cited, "the set's source is missing from the graph");
+}
+
+#[test]
+fn a_credal_set_is_imported_by_name() {
+    accept_files(
+        &[
+            (
+                "m.omn",
+                "import \"urn.omn\" as urn; policy P(v: Unit) -> Bool { false }
+                fn win() -> Rat { if decide @ now P(()) == (scenario(urn.Mix) == urn.A) { 1 } else { 0 } }
+                report r = best(under(FDT, EAdmissible(urn.C), P, win()));",
+            ),
+            ("urn.omn", "pub enum Mix { A, B } pub credal C(Mix) because \"r\" { A >= 1 / 2 }"),
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn bad_credal_sets_are_refused() {
+    let refused = |bounds: &str, code, at: &str| refuse(&urn("Mix", bounds, "one()"), code, at);
+    refused("BlackRich >= 4 / 5, BlackRich <= 3 / 5", Code::ERefinement, "C");
+    refused("BlackRich >= 2", Code::ERefinement, "C");
+    refused("BlackRich > 0", Code::EType, "BlackRich > 0");
+    refused("BlackRich >= 0 && BlackRich <= 1", Code::EType, "BlackRich >= 0 && BlackRich <= 1");
+    refused("BlackRich * YellowRich >= 0", Code::EType, "BlackRich * YellowRich");
+    refused("1 / BlackRich >= 0", Code::EType, "1 / BlackRich");
+    refused("BlackRich >= 1 / 0", Code::ENumeric, "1 / 0");
+    refused("Up >= 0", Code::EScenario, "Up");
+    refused("(BlackRich, Up) >= 0", Code::EScenario, "(BlackRich, Up)");
+    refused("GreenRich >= 0", Code::EName, "GreenRich");
+    refuse(&urn("Mix, Market", "BlackRich >= 0", "two()"), Code::EScenario, "BlackRich");
+    refuse(&urn("Mix, Mix", "(BlackRich, BlackRich) >= 0", "one()"), Code::EScenario, "Mix");
+    refuse(
+        &format!("{URN}credal C(Mix) because \" \" {{ BlackRich >= 0 }}"),
+        Code::EProvenance,
+        "C",
+    );
+}
+
+#[test]
+fn a_credal_set_names_exactly_the_open_scenarios() {
+    let rule = "EAdmissible(C)";
+    refuse(&urn("Mix", "BlackRich >= 0", "two()"), Code::EScenario, rule);
+    refuse(&urn("Mix, Market", "(BlackRich, Up) >= 0", "one()"), Code::EScenario, rule);
+    accept(&urn("Mix", "BlackRich >= 0", "one()"));
+    // A stratified axis is no longer open.
+    accept(&format!(
+        "{URN}credal C(Mix) because \"records\" {{ BlackRich >= 0 }}
+        report r = by_scenario(Market, best(under(CDT, EAdmissible(C), P, two())));"
+    ));
+    refuse(
+        &format!("{URN}report r = best(under(CDT, EAdmissible(P), P, one()));"),
+        Code::EType,
+        "P",
+    );
+}
+
+// ---- reject blocks -------------------------------------------------------
+
+#[test]
+fn reject_blocks_are_judged() {
+    accept("reject \"E-UNIT\" { 1.USD + 1.Share }");
+    accept("reject \"E-NAME\" { missing }");
+    refuse(
+        "reject \"E-UNIT\" { 1.USD + 1.USD }",
+        Code::ECheck,
+        "reject \"E-UNIT\" { 1.USD + 1.USD }",
+    );
+    let checked = run(&[("m.omn", "reject \"E-TYPE\" { 1.USD + 1.Share }")]);
+    let codes: Vec<Code> = checked.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(codes.len(), 2, "{}", shown(&checked));
+    assert!(codes.contains(&Code::ECheck) && codes.contains(&Code::EUnit));
+}
+
+#[test]
+fn a_fold_takes_its_type_from_the_step() {
+    accept(
+        "fn first(days: List<Date>) -> Option<Date> {
+            let found = fold(days, None, |done, day| match done { Some(d) => done, None => Some(day) });
+            found
+        } report r = first([date(\"2030-01-01\")]);",
+    );
+}
+
+#[test]
+fn censored_values_do_not_compare_with_dates() {
+    refuse(
+        "fn done(x: By<Date, Date>) -> Bool { x < date(\"2030-01-01\") } report r = 1;",
+        Code::EHorizon,
+        "x",
+    );
+}
+
+#[test]
+fn short_circuits_guard_like_if() {
+    const SEEN: &str = "measure(scan, \"s\", lesion(), day)";
+    // Skipping a reading on a later fact would tell that fact to its date.
+    for body in [
+        format!("demand() || {SEEN}"),
+        format!("demand() && {SEEN}"),
+        format!("if demand() {{ true }} else {{ {SEEN} }}"),
+    ] {
+        refuse(&format!("{TRADE}report r = probability({body});"), Code::EClairvoyance, SEEN);
+    }
+    // Reading first is fine, and so is a guard known by then.
+    for body in
+        [format!("{{ let seen = {SEEN}; demand() || seen }}"), format!("{SEEN} || demand()")]
+    {
+        let source = format!("{TRADE}report r = probability({body});");
+        accept_files(&[("m.omn", &source)], &[Code::WDeclassify]);
+    }
+    refuse(
+        &format!(
+            "{TRADE}report r = under(CDT, EU, Go, if demand() && decide @ day Go(true) == Buy {{ 1 }} else {{ 0 }});"
+        ),
+        Code::EClairvoyance,
+        "decide @ day Go(true)",
+    );
+}

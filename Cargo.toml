@@ -1,0 +1,48 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/omen-diag",
+    "crates/omen-syntax",
+    "crates/omen-hir",
+    "crates/omen-types",
+    "crates/omen-mir",
+    "crates/omen-vm",
+    "crates/omen-infer",
+    "crates/omen-cli",
+    "crates/omen-wasm",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.85"
+
+[workspace.dependencies]
+blake3 = "1"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+omen-diag = { path = "crates/omen-diag" }
+omen-syntax = { path = "crates/omen-syntax" }
+omen-hir = { path = "crates/omen-hir" }
+omen-types = { path = "crates/omen-types" }
+omen-mir = { path = "crates/omen-mir" }
+omen-vm = { path = "crates/omen-vm" }
+omen-infer = { path = "crates/omen-infer" }
+
+# Tests and debug builds simulate many thousands of worlds.
+[profile.dev.package]
+blake3 = { opt-level = 3 }
+omen-infer = { opt-level = 2 }
+omen-types = { opt-level = 2 }
+omen-vm = { opt-level = 2 }
+
+# The formatter and parser tests are exhaustive over token positions.
+[profile.test]
+opt-level = 1
+
+# Third-party code gains nothing from it and compiles faster without.
+[profile.test.package."*"]
+opt-level = 0

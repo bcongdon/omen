@@ -1,0 +1,283 @@
+//! Command line parsing.
+
+use omen_diag::{Code, Diagnostic, Op, closest};
+use omen_infer::snapshot::check_options;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Human,
+    Json,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Command {
+    Check {
+        entry: String,
+    },
+    Fmt {
+        entry: String,
+        check: bool,
+    },
+    /// `run`, `test` or `xray`.
+    Simulate {
+        op: Op,
+        entry: String,
+        options: omen_infer::Options,
+        /// Path of the snapshot array.
+        data: Option<String>,
+    },
+    Guide {
+        topic: Option<String>,
+    },
+    Version,
+}
+
+type Parse<T> = Result<T, Box<Diagnostic>>;
+
+fn request(message: impl Into<String>) -> Diagnostic {
+    Diagnostic::new(Code::ERequest, message)
+}
+
+/// The requested output format, even when the rest of the line is invalid.
+pub fn format(raw: &[String]) -> Format {
+    let separate = raw.windows(2).any(|w| w[0] == "--format" && w[1] == "json");
+    if separate || raw.iter().any(|a| a == "--format=json") { Format::Json } else { Format::Human }
+}
+
+/// The command to name in the envelope. Unknown commands are answered as `guide`.
+pub fn op(raw: &[String]) -> Op {
+    raw.first().and_then(|word| Op::parse(word)).unwrap_or(Op::Guide)
+}
+
+pub fn parse(raw: &[String]) -> Parse<Command> {
+    let Some(word) = raw.first() else { return Ok(Command::Guide { topic: None }) };
+    match word.as_str() {
+        "help" | "--help" | "-h" => return Ok(Command::Guide { topic: None }),
+        "--version" | "-V" => return Ok(Command::Version),
+        // `omen --format json` is the overview as JSON.
+        "--format" | "--format=json" | "--format=human" => {
+            options(raw, Op::Guide)?;
+            return Ok(Command::Guide { topic: None });
+        }
+        _ => {}
+    }
+    let Some(op) = Op::parse(word) else {
+        let commands = Op::ALL.iter().map(|op| op.as_str());
+        let near = closest(word, commands.clone());
+        let commands = commands.collect::<Vec<_>>().join(", ");
+        let mut d = request(format!("`{word}` is not a command.")).context("command", word.clone());
+        if let Some(near) = near.first() {
+            d = d.context("candidates", *near).help(format!("Did you mean `omen {near}`?"));
+        }
+        return Err(Box::new(
+            d.context("commands", commands.clone()).help(format!("Commands: {commands}.")),
+        ));
+    };
+    if raw[1..].iter().any(|a| a == "--help" || a == "-h") {
+        return Ok(Command::Guide { topic: None });
+    }
+    let Flags { positional, check, simulation, data } = options(&raw[1..], op)?;
+    if let Some(extra) = positional.get(1) {
+        return Err(Box::new(
+            request(format!("`omen {}` takes one argument.", op.as_str()))
+                .context("argument", extra.clone()),
+        ));
+    }
+    let first = positional.into_iter().next();
+    if op == Op::Guide {
+        return Ok(Command::Guide { topic: first });
+    }
+    let Some(entry) = first else {
+        return Err(Box::new(
+            request(format!("`omen {}` needs a file.", op.as_str()))
+                .help(format!("Usage: omen {} model.omn", op.as_str())),
+        ));
+    };
+    Ok(match op {
+        Op::Fmt => Command::Fmt { entry, check },
+        Op::Run | Op::Test | Op::Xray => {
+            check_options(op, &simulation, data.is_some())?;
+            Command::Simulate { op, entry, options: simulation, data }
+        }
+        _ => Command::Check { entry },
+    })
+}
+
+#[derive(Default)]
+struct Flags {
+    positional: Vec<String>,
+    /// `fmt --check`.
+    check: bool,
+    simulation: omen_infer::Options,
+    data: Option<String>,
+}
+
+/// The flags each command takes, besides `--format`.
+fn flags(op: Op) -> &'static [&'static str] {
+    match op {
+        Op::Fmt => &["--check"],
+        Op::Run => &["--as-of", "--data", "--seed", "--worlds"],
+        Op::Test => &["--as-of", "--data", "--seed", "--worlds", "--replay"],
+        Op::Xray => &["--root", "--as-of", "--data", "--seed", "--worlds"],
+        Op::Check | Op::Guide => &[],
+    }
+}
+
+/// Splits positional arguments from flags.
+fn options(raw: &[String], op: Op) -> Parse<Flags> {
+    let mut found = Flags::default();
+    let mut seen = Vec::new();
+    let mut args = raw.iter();
+    while let Some(arg) = args.next() {
+        if !arg.starts_with('-') || arg.len() == 1 {
+            found.positional.push(arg.clone());
+            continue;
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value.to_string())),
+            None => (arg.as_str(), None),
+        };
+        if name != "--format" && !flags(op).contains(&name) {
+            return Err(Box::new(unknown(op, arg)));
+        }
+        if seen.contains(&name) {
+            let d = request(format!("`{name}` is given twice.")).context("flag", name);
+            return Err(Box::new(d));
+        }
+        seen.push(name);
+        if name == "--check" {
+            if inline.is_some() {
+                return Err(Box::new(request("`--check` takes no value.").context("flag", name)));
+            }
+            found.check = true;
+            continue;
+        }
+        // A following flag is not a value.
+        let value = inline.or_else(|| args.next().filter(|v| !v.starts_with("--")).cloned());
+        let Some(value) = value else {
+            let d = request(format!("`{name}` needs a value.")).context("flag", name);
+            return Err(Box::new(d));
+        };
+        set(&mut found, name, value)?;
+    }
+    Ok(found)
+}
+
+fn set(found: &mut Flags, name: &str, value: String) -> Parse<()> {
+    let simulation = &mut found.simulation;
+    match name {
+        "--as-of" => simulation.as_of = Some(value),
+        "--seed" => simulation.seed = Some(value),
+        "--replay" => simulation.replay = Some(value),
+        "--root" => simulation.root = Some(value),
+        "--data" => found.data = Some(value),
+        "--worlds" => {
+            let whole = value.bytes().all(|b| b.is_ascii_digit());
+            let Some(worlds) = value.parse().ok().filter(|_| whole) else {
+                let d = request("`--worlds` is a positive whole number.").context("worlds", value);
+                return Err(Box::new(d));
+            };
+            simulation.worlds = Some(worlds);
+        }
+        _ if matches!(value.as_str(), "human" | "json") => {}
+        _ => {
+            let d = request("`--format` is `human` or `json`.").context("format", value);
+            return Err(Box::new(d));
+        }
+    }
+    Ok(())
+}
+
+fn unknown(op: Op, arg: &str) -> Diagnostic {
+    let flags = [&["--format"], flags(op)].concat().join(", ");
+    request(format!("`omen {}` has no flag `{arg}`.", op.as_str()))
+        .context("flag", arg)
+        .context("flags", flags.clone())
+        .help(format!("Flags: {flags}."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(text: &str) -> Vec<String> {
+        text.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn accepts_flags_anywhere() {
+        let fmt = Command::Fmt { entry: "a.omn".into(), check: true };
+        assert_eq!(parse(&line("fmt --check a.omn --format json")).unwrap(), fmt);
+        assert_eq!(parse(&line("fmt --format=json a.omn --check")).unwrap(), fmt);
+        assert_eq!(parse(&line("")).unwrap(), Command::Guide { topic: None });
+        assert_eq!(
+            parse(&line("guide E-KEY")).unwrap(),
+            Command::Guide { topic: Some("E-KEY".into()) }
+        );
+    }
+
+    #[test]
+    fn reads_simulation_flags() {
+        let simulate = |op, options, data: Option<&str>| Command::Simulate {
+            op,
+            entry: "a.omn".into(),
+            options,
+            data: data.map(Into::into),
+        };
+        let root = omen_infer::Options { root: Some("choice".into()), ..Default::default() };
+        assert_eq!(
+            parse(&line("xray a.omn --root choice")).unwrap(),
+            simulate(Op::Xray, root, None)
+        );
+        let options = omen_infer::Options {
+            as_of: Some("2030-01-01".into()),
+            seed: Some("7".into()),
+            worlds: Some(100),
+            ..Default::default()
+        };
+        assert_eq!(
+            parse(&line("run a.omn --as-of=2030-01-01 --seed 7 --worlds=100 --data d.json"))
+                .unwrap(),
+            simulate(Op::Run, options, Some("d.json"))
+        );
+        let replay = omen_infer::Options { replay: Some("om0_x".into()), ..Default::default() };
+        assert_eq!(
+            parse(&line("test a.omn --replay om0_x")).unwrap(),
+            simulate(Op::Test, replay, None)
+        );
+    }
+
+    #[test]
+    fn rejects_bad_requests() {
+        for text in [
+            "chekc a.omn",
+            "check",
+            "check a.omn b.omn",
+            "check a.omn --check",
+            "fmt a.omn --format xml",
+            "fmt a.omn --format",
+            "xray a.omn --root",
+            "xray a.omn --worlds 10",
+            "xray a.omn --seed 1",
+            "xray a.omn --data d.json",
+            "xray a.omn --replay om0_x",
+            "run a.omn",
+            "run a.omn --as-of 2030-02-30",
+            "run a.omn --as-of",
+            "run a.omn --as-of --seed 1",
+            "run a.omn --as-of 2030-01-01 --as-of 2030-01-01",
+            "run a.omn --as-of 2030-01-01 --seed -1",
+            "run a.omn --as-of 2030-01-01 --seed 18446744073709551616",
+            "run a.omn --as-of 2030-01-01 --worlds 0",
+            "run a.omn --as-of 2030-01-01 --worlds +5",
+            "run a.omn --as-of 2030-01-01 --worlds 10000001",
+            "run a.omn --as-of 2030-01-01 --root r",
+            "test a.omn --root r",
+            "fmt a.omn --check --check",
+            "fmt a.omn --check=yes",
+            "check a.omn --format json --format json",
+        ] {
+            assert_eq!(parse(&line(text)).unwrap_err().code, Code::ERequest, "{text}");
+        }
+    }
+}

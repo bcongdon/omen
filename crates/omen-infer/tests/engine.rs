@@ -1,0 +1,614 @@
+//! What programs do when they run, against results worked out by hand.
+
+use omen_diag::Response;
+use omen_infer::report::RunReport;
+use omen_infer::{Options, respond_run, respond_test, respond_xray};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+fn files(source: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([("m.omn".to_string(), source.to_string())])
+}
+
+fn day() -> Options {
+    Options { as_of: Some("2030-01-01".into()), ..Options::default() }
+}
+
+fn run_with(source: &str, options: &Options, data: &[Value]) -> Response {
+    respond_run("m.omn", &files(source), options, data)
+}
+
+/// Runs reports that must succeed.
+fn run(source: &str) -> (RunReport, Vec<String>) {
+    let response = run_with(source, &day(), &[]);
+    assert_eq!(response.exit as u8, 0, "{:#?}", response.diagnostics);
+    (report(&response), codes(&response))
+}
+
+fn report(response: &Response) -> RunReport {
+    serde_json::from_value(response.report.clone().unwrap()).unwrap()
+}
+
+fn codes(response: &Response) -> Vec<String> {
+    response.diagnostics.iter().map(|d| d.code.as_str().to_string()).collect()
+}
+
+fn test(source: &str) -> Response {
+    // Enough for every tolerance here, and quick to resample.
+    let options = Options { worlds: Some(2_000), ..Options::default() };
+    respond_test("m.omn", &files(source), &options, &[])
+}
+
+/// The status of each check, in order.
+fn statuses(response: &Response) -> Vec<String> {
+    report(response).checks.into_iter().map(|c| c.status).collect()
+}
+
+fn near(actual: f64, expected: f64, tolerance: f64) {
+    assert!((actual - expected).abs() <= tolerance, "{actual} is not {expected} ± {tolerance}");
+}
+
+// ---- checks ---------------------------------------------------------------
+
+#[test]
+fn false_checks_fail_with_evidence() {
+    let response = test(
+        r#"
+fn coin() -> Bool { sample("coin", Bernoulli(guess(0.25, "bias")), now) }
+check exact rate { assert_eq(probability(coin()), 1 / 2) }
+check exact sure { coin() }
+check always heads { coin() }
+check possible never { coin() && !coin() }
+check estimate far { within(probability(coin()), 0.5, 0.01) }
+check estimate edge { within(probability(coin()), 0.26, 0.01) }
+check estimate good { within(probability(coin()), 0.25, 0.05) }
+check always vacuous { when(coin() && !coin(), coin()) }
+"#,
+    );
+    let expected = ["fail", "fail", "fail", "inconclusive", "fail", "inconclusive", "pass", "fail"];
+    assert_eq!(statuses(&response), expected);
+    assert_eq!(response.exit as u8, 1);
+    let of = |name: &str, code: &str| {
+        let root = format!("check:m.{name}");
+        let mut all = response.diagnostics.iter();
+        all.find(|d| d.context.get("root") == Some(&root) && d.code.as_str() == code)
+            .unwrap_or_else(|| panic!("{name} has no {code}"))
+    };
+    let rate = of("rate", "E-CHECK");
+    assert_eq!((&*rate.context["actual"], &*rate.context["expected"]), ("0.25", "0.5"));
+    assert!(rate.primary.is_some() && rate.replay.is_some());
+    of("never", "W-INCONCLUSIVE");
+    of("edge", "W-INCONCLUSIVE");
+    of("vacuous", "W-VACUOUS-CHECK");
+    let rows = report(&response).checks;
+    assert_eq!((rows[1].visits, rows[1].hits, rows[1].violations), (2, 1, 1), "two branches");
+    let heads = &rows[2];
+    assert_eq!(heads.hits + heads.violations, 2_000);
+    near(heads.hits as f64, 500.0, 90.0);
+}
+
+#[test]
+fn every_stratum_must_pass() {
+    let response = test(
+        r#"
+enum Side { Left, Right }
+check exact left { scenario(Side) == Left }
+check always both { scenario(Side) == Left || scenario(Side) == Right }
+"#,
+    );
+    assert_eq!(statuses(&response), ["pass", "fail", "pass", "pass"]);
+    let strata: Vec<_> = report(&response).checks.into_iter().map(|c| c.stratum).collect();
+    assert_eq!(strata[..2], [vec!["Side=Left".to_string()], vec!["Side=Right".to_string()]]);
+}
+
+const FLAKY: &str = r#"
+let faces = guess(6, "a die");
+fn roll() -> Int { sample("roll", UniformInt(1, faces), now) }
+check always low { roll() < faces }
+check possible top { roll() == faces }
+check exact chance { assert_eq(probability(roll() == faces), 1 / 7) }
+"#;
+
+fn replay(source: &str, token: &str, options: Options) -> Response {
+    let options = Options { replay: Some(token.into()), ..options };
+    respond_test("m.omn", &files(source), &options, &[])
+}
+
+#[test]
+fn tokens_reproduce_failures_and_witnesses() {
+    let options = Options { seed: Some("9".into()), worlds: Some(300), ..Options::default() };
+    let first = respond_test("m.omn", &files(FLAKY), &options, &[]);
+    let rows = report(&first).checks;
+    for (row, exit, visits) in [(&rows[0], 1, 1), (&rows[1], 0, 1), (&rows[2], 1, 1)] {
+        let token = row.replay.as_deref().unwrap();
+        let again = replay(FLAKY, token, Options::default());
+        assert_eq!(again.exit as u8, exit, "{:#?}", again.diagnostics);
+        let own = report(&again);
+        assert_eq!((own.seed.as_deref(), own.worlds), (Some("9"), 300));
+        let [only] = own.checks.as_slice() else { panic!("one row") };
+        assert_eq!((&only.root, &only.status, only.visits), (&row.root, &row.status, visits));
+        assert_eq!(only.replay, row.replay, "the same result has the same token");
+    }
+}
+
+#[test]
+fn replays_refuse_drift() {
+    let token = report(&test(FLAKY)).checks[0].replay.clone().unwrap();
+    let field = |response: Response| {
+        assert_eq!((codes(&response), response.exit as u8), (vec!["E-REPLAY".to_string()], 2));
+        response.diagnostics[0].context["field"].clone()
+    };
+    let changed = FLAKY.replace("guess(6,", "guess(7,");
+    assert_eq!(field(replay(&changed, &token, Options::default())), "modelDigest");
+    let other = Options { seed: Some("1".into()), ..Options::default() };
+    assert_eq!(field(replay(FLAKY, &token, other)), "seed");
+    assert_eq!(field(replay(FLAKY, "om0_AAAA", Options::default())), "token");
+}
+
+#[test]
+fn keys_name_one_draw() {
+    let response = test(
+        r#"
+fn draw(p: Prob) -> Bool { sample("same", Bernoulli(p), now) }
+check always clash { draw(guess(0.2, "a")) || !draw(guess(0.8, "b")) }
+"#,
+    );
+    let clash = &response.diagnostics[0];
+    assert_eq!(clash.code.as_str(), "E-KEY");
+    assert_eq!(clash.context["root"], "check:m.clash");
+    assert_eq!(statuses(&response), ["fail"]);
+}
+
+#[test]
+fn short_circuits_skip_the_right_operand() {
+    // A literal zero divisor never compiles, so this one comes from data.
+    let response = test(
+        r#"
+data Zero: Rat;
+provide Zero = 0;
+check exact and { !(false && (1 / Zero == 0)) }
+check exact or { true || (1 / Zero == 0) }
+check always sampled { !(false && (1 / Zero == 0)) }
+"#,
+    );
+    assert_eq!(statuses(&response), ["pass", "pass", "pass"], "{:#?}", response.diagnostics);
+    let reached =
+        test("data Zero: Rat; provide Zero = 0; check exact reached { true && (1 / Zero == 0) }");
+    assert!(codes(&reached).contains(&"E-NUMERIC".to_string()), "{:#?}", reached.diagnostics);
+}
+
+#[test]
+fn exact_checks_have_a_budget() {
+    let response = test(
+        r#"
+let sides = guess(300, "two large dice");
+fn roll(key: String) -> Int { sample(key, UniformInt(1, sides), now) }
+check exact many { roll("a") + roll("b") > 0 }
+"#,
+    );
+    assert_eq!(codes(&response), ["E-BUDGET"]);
+    assert_eq!(response.diagnostics[0].context["limit"], "65536");
+}
+
+#[test]
+fn guards_and_data_come_first() {
+    let source = r#"
+require now <= date("2030-01-01");
+data Log: List<Bool>;
+provide Log = [true];
+fn learned() -> Dist<Prob> {
+    let prior = Beta(guess(1, "a"), guess(1, "b"));
+    update prior from Log using Bernoulli
+}
+report share = mean(learned());
+"#;
+    let late = Options { as_of: Some("2030-01-02".into()), ..Options::default() };
+    let response = run_with(source, &late, &[]);
+    assert_eq!((codes(&response), response.exit as u8), (vec!["E-DATA".to_string()], 2));
+    near(run(source).0.outcomes[0].mean.unwrap(), 2.0 / 3.0, 1e-12);
+    let entry = json!({"hook": "m.Log", "schema": "List<Bool>", "standing": "Fact",
+        "source_uri": "urn:fixture:x", "synced_at": "2029-12-31T00:00:00Z",
+        "max_age_days": null, "n": null, "value": [false, false]});
+    let supplied = report(&run_with(source, &day(), &[entry]));
+    near(supplied.outcomes[0].mean.unwrap(), 0.25, 1e-12);
+    assert_eq!(supplied.sources[0].source_uri.as_deref(), Some("urn:fixture:x"));
+    assert_ne!(supplied.data_digest, run(source).0.data_digest);
+}
+
+// ---- decision theories ----------------------------------------------------
+
+/// Predictor accuracy is a parameter. The act happens only after a rescue.
+const HITCHHIKER: &str =
+    include_str!("../../../tests/decision-theory/08_imp_and_transparent_newcomb.omn");
+
+#[test]
+fn evidential_ranking_needs_support() {
+    let exact = format!(
+        "{HITCHHIKER}\ncheck exact lost {{ best(under(EDT, EU, Settle, ride(1))) == [Pay] }}\n"
+    );
+    let response = test(&exact);
+    let error = response.diagnostics.iter().find(|d| d.code.as_str() == "E-SUPPORT").unwrap();
+    assert_eq!((&*error.context["policy"], &*error.context["support"]), ("Refuse", "impossible"));
+    assert_eq!(statuses(&response).last().unwrap(), "fail");
+
+    let sampled = format!("{HITCHHIKER}\nreport lost = under(EDT, EU, Settle, ride(1));\n");
+    let (report, codes) = run(&sampled);
+    assert!(codes.contains(&"W-INCONCLUSIVE".to_string()));
+    let [ranking] = report.rankings.as_slice() else { panic!("one ranking") };
+    assert!(ranking.best.is_empty(), "nothing is certified");
+    let refuse = report.outcomes.iter().find(|o| o.policy.as_deref() == Some("Refuse")).unwrap();
+    assert_eq!(refuse.mean, None);
+}
+
+#[test]
+fn sampled_theories_agree_with_exact_ones() {
+    let source = format!(
+        "{HITCHHIKER}
+report causal = under(CDT, EU, Take, open_boxes());
+report evidence = under(EDT, EU, Take, open_boxes());
+report functional = under(FDT, EU, Take, open_boxes());
+"
+    );
+    let (report, _) = run(&source);
+    for (ranking, expected) in report.rankings.iter().zip([501_000.0, 501_000.0, 990_010.0]) {
+        let top = ranking.scores.iter().find(|s| s.policy == ranking.best[0]).unwrap();
+        near(top.score.unwrap(), expected, 20_000.0);
+    }
+    let methods: Vec<_> = report.deltas.iter().map(|d| (&*d.root, d.win.is_some())).collect();
+    assert!(methods.contains(&("report:m.causal", true)));
+    assert!(methods.contains(&("report:m.evidence", false)), "conditioning breaks the pairs");
+}
+
+#[test]
+fn compared_actions_still_name_the_theory() {
+    let (report, _) = run(r#"
+policy Go(view: Unit) -> Bool { false }
+fn win() -> Rat {
+    let up = sample("state", Bernoulli(guess(0.75, "rate")), latent);
+    if decide @ now Go(()) { if up { 1 } else { -1 } } else { 0 }
+}
+report plain = compare_actions(EU, Go, win());
+report named = under(CDT, EU, Go, win());
+"#);
+    let [plain, named] = report.rankings.as_slice() else { panic!("two rankings") };
+    assert_eq!((&*plain.theory, &*plain.rule), ("CDT", "EU"));
+    assert_eq!((&plain.best, &plain.scores), (&named.best, &named.scores));
+    assert_eq!(plain.best, ["true"]);
+    let [delta, _] = report.deltas.as_slice() else { panic!("two contrasts") };
+    near(delta.mean.unwrap(), 0.5, 0.05);
+    near(delta.win.unwrap(), 0.75, 0.03);
+    near(delta.se.unwrap(), 0.75f64.sqrt() / 100.0, 1e-3);
+}
+
+#[test]
+fn tail_risk_splits_the_atom_at_its_edge() {
+    let source = r#"
+policy Go(view: Unit) -> Bool { false }
+fn win() -> Rat {
+    let up = sample("state", Bernoulli(guess(3 / 4, "rate")), latent);
+    if decide @ now Go(()) { if up { 8 } else { 0 } } else { 3 }
+}
+check exact half { assert_eq(value(compare_actions(CVaR(guess(1 / 2, "x")), Go, win())), 4) }
+check exact fifth { assert_eq(value(compare_actions(CVaR(guess(1 / 5, "x")), Go, win())), 3) }
+check exact whole { assert_eq(value(compare_actions(CVaR(1), Go, win())), 6) }
+"#
+    .replace("{ 8 }", "{ fact(8, \"prize\") }")
+    .replace("{ 3 }", "{ fact(3, \"sure\") }");
+    assert_eq!(statuses(&test(&source)), ["pass"; 3], "{:#?}", test(&source).diagnostics);
+}
+
+// ---- evidence -------------------------------------------------------------
+
+#[test]
+fn only_likelihoods_give_evidence() {
+    let model = |factor: &str| {
+        format!(
+            r#"
+fn rain() -> Bool {{ sample("rain", Bernoulli(guess(0.25, "climate")), latent) }}
+fn wet() -> Bool {{ rain() || sample("sprinkler", Bernoulli(guess(0.5, "habit")), latent) }}
+fn posterior() -> Bool {{
+    let seen = {factor};
+    let _ = seen;
+    rain()
+}}
+report chance = posterior();
+"#
+        )
+    };
+    // P(wet) = 1 - 3/4 * 1/2 = 5/8, and P(rain | wet) = 2/5.
+    let (event, _) = run(&model("observe(wet())"));
+    let row = &event.inference[0];
+    near(event.outcomes[0].mean.unwrap(), 0.4, 0.02);
+    near(row.log_evidence.unwrap(), (5.0f64 / 8.0).ln(), 0.02);
+    assert_eq!(row.log_normalizer, None);
+    near(row.survival.unwrap(), 0.625, 0.02);
+    near(row.ess.unwrap(), 6250.0, 200.0);
+
+    // A score has an arbitrary scale. It may reweigh worlds but never counts
+    // as evidence, or a model could buy itself any amount.
+    let score = |high: &str| {
+        model(&format!("observe(if wet() {{ guess({high}, \"score\") }} else {{ 0 }})"))
+    };
+    let (one, _) = run(&score("3"));
+    let (ten, _) = run(&score("3000"));
+    for report in [&one, &ten] {
+        assert_eq!(report.inference[0].log_evidence, None);
+        near(report.outcomes[0].mean.unwrap(), 0.4, 0.02);
+    }
+    let gap = ten.inference[0].log_normalizer.unwrap() - one.inference[0].log_normalizer.unwrap();
+    near(gap, 1000f64.ln(), 1e-9);
+}
+
+#[test]
+fn thin_and_surprising_evidence_warns() {
+    let (_, thin) = run(r#"
+fn hit() -> Bool { sample("hit", Bernoulli(guess(1 / 2000, "rare")), latent) }
+fn seen() -> Rat {
+    let _ = observe(hit());
+    if hit() { 1 } else { 0 }
+}
+report rare = seen();
+"#);
+    assert_eq!(thin, ["W-LOW-ESS", "W-SURPRISE"]);
+    let response = run_with(
+        r#"
+fn seen() -> Rat {
+    let _ = observe(false);
+    1
+}
+report none = seen();
+"#,
+        &day(),
+        &[],
+    );
+    assert_eq!(codes(&response), ["E-SUPPORT"]);
+}
+
+#[test]
+fn particles_match_the_conjugate_answer() {
+    let model = |prior: &str| {
+        format!(
+            r#"
+data Log: List<Bool>;
+provide Log = [true, true, false, true, true, true, false, true];
+fn learned() -> Dist<Prob> {{
+    let prior = {prior};
+    update prior from Log using Bernoulli
+}}
+report rate = learned();
+"#
+        )
+    };
+    let (closed, _) = run(&model(r#"Beta(guess(1, "flat"), guess(1, "flat"))"#));
+    let (sampled, _) = run(&model("Uniform01()"));
+    let (a, b) = (&closed.outcomes[0], &sampled.outcomes[0]);
+    near(a.mean.unwrap(), 0.7, 1e-12);
+    near(b.mean.unwrap(), 0.7, 0.01);
+    for (x, y) in a.quantiles.iter().zip(&b.quantiles) {
+        near(y.value.as_f64().unwrap(), x.value.as_f64().unwrap(), 0.02);
+    }
+    let (x, y) = (&closed.inference[0], &sampled.inference[0]);
+    assert_eq!((&*x.method, x.particles), ("conjugate", 0));
+    assert!(y.particles > 0 && y.ess.unwrap() > 100.0);
+    // B(7, 3) / B(1, 1) = 6! 2! / 9!
+    near(x.log_evidence.unwrap(), (1.0f64 / 252.0).ln(), 1e-9);
+    near(y.log_evidence.unwrap(), (1.0f64 / 252.0).ln(), 0.05);
+}
+
+#[test]
+fn evidence_stays_in_its_stratum() {
+    let (report, _) = run(r#"
+enum Coin { Fair, Loaded }
+fn toss(key: String) -> Bool {
+    let p = match scenario(Coin) {
+        Fair => guess(0.5, "fair"),
+        Loaded => guess(0.9, "loaded")
+    };
+    sample(key, Bernoulli(p), latent)
+}
+fn both() -> Bool {
+    let _ = observe(toss("first"));
+    toss("second")
+}
+report next = by_scenario(Coin, both());
+"#);
+    let [fair, loaded] = report.outcomes.as_slice() else { panic!("two strata") };
+    assert_eq!(
+        (&fair.stratum[0], &loaded.stratum[0]),
+        (&"Coin=Fair".into(), &"Coin=Loaded".into())
+    );
+    near(fair.mean.unwrap(), 0.5, 0.03);
+    near(loaded.mean.unwrap(), 0.9, 0.02);
+    let survival: Vec<f64> = report.inference.iter().map(|i| i.survival.unwrap()).collect();
+    near(survival[0], 0.5, 0.02);
+    near(survival[1], 0.9, 0.02);
+}
+
+#[test]
+fn priors_mix_scenarios_once_per_world() {
+    let response = test(
+        r#"
+enum Side { Left, Right }
+fn left() -> Bool { scenario(Side) == Left }
+check exact mixed {
+    assert_eq(
+        probability(assume_prior(Side, guess(simplex([1 / 4, 3 / 4]), "split"), left() == left())),
+        1
+    )
+}
+check exact share {
+    assert_eq(
+        probability(assume_prior(Side, guess(simplex([1 / 4, 3 / 4]), "split"), left())),
+        0.25
+    )
+}
+"#,
+    );
+    assert_eq!(statuses(&response), ["pass", "pass"], "{:#?}", response.diagnostics);
+}
+
+// ---- outcomes -------------------------------------------------------------
+
+#[test]
+fn censored_results_keep_their_mass() {
+    let (report, codes) = run(r#"
+let horizon = date("2030-01-10");
+fn finish() -> By<Date, Date> {
+    by(horizon, Some(now + sample("wait", UniformInt(1, guess(20, "queue")), now) * 1.Days))
+}
+report done = finish();
+"#);
+    assert_eq!(codes, ["W-NONTERMINATION"]);
+    let done = &report.outcomes[0];
+    near(done.completed_mass.unwrap(), 0.45, 0.02);
+    near(done.completed_mass.unwrap() + done.pending.unwrap(), 1.0, 1e-12);
+    assert_eq!((done.mean, done.horizon.as_deref()), (None, Some("2030-01-10")));
+    let at = |p: f64, conditional: bool| {
+        let found = done.quantiles.iter().find(|q| q.p == p && q.conditional == conditional);
+        found.map(|q| (q.value.clone(), q.pending)).unwrap()
+    };
+    assert_eq!(at(0.5, false), (Value::Null, true), "the median world is still pending");
+    assert_eq!(at(0.5, true), (json!("2030-01-06"), false));
+}
+
+#[test]
+fn aggregates_have_bootstrap_errors() {
+    let (report, _) = run(r#"
+fn coin() -> Bool { sample("coin", Bernoulli(guess(0.5, "fair")), now) }
+report rate = probability(coin());
+report coin_law = coin();
+report fixed = fact(3.USD, "price");
+"#);
+    let [rate, law, fixed] = report.outcomes.as_slice() else { panic!("three outcomes") };
+    near(rate.se.unwrap(), 0.005, 0.001);
+    near(law.se.unwrap(), 0.005, 1e-4);
+    assert_eq!(rate.mean, law.mean, "one address is one draw across reports");
+    assert_eq!((fixed.mean, fixed.se, &*fixed.unit), (Some(3.0), Some(0.0), "USD"));
+}
+
+#[test]
+fn runs_are_reproducible_and_seeded() {
+    let source = r#"
+fn walk() -> Real { ar1("w", now, now + 30.Days, guess(0.8, "rho")) }
+report end = walk();
+"#
+    .replace("30.Days", "guess(30.Days, \"span\")");
+    let text = |seed: &str| {
+        run_with(&source, &Options { seed: Some(seed.into()), ..day() }, &[]).to_json()
+    };
+    assert_eq!(text("4"), text("4"));
+    assert_ne!(text("4"), text("5"));
+    let (report, _) = run(&source);
+    near(report.outcomes[0].mean.unwrap(), 0.0, 0.04);
+}
+
+#[test]
+fn processes_have_their_declared_correlation() {
+    let response = test(
+        r#"
+let rho = guess(0.6, "persistence");
+stochastic fn at(day: Date) -> Real { ar1("w", now, day, rho) }
+check estimate two_days {
+    within(correlation(at(date("2030-01-05")), at(date("2030-01-07"))), 0.36, 0.1)
+}
+fn above(p: Real) -> Bool { at(date("2030-01-05")) < p }
+check estimate rising {
+    monotone_increasing([-1, 0, 1], |p| probability(above(p)))
+}
+check estimate falling {
+    monotone_increasing([-1, 0, 1], |p| 1 - probability(above(p)))
+}
+"#,
+    );
+    assert_eq!(statuses(&response), ["pass", "pass", "fail"], "{:#?}", response.diagnostics);
+}
+
+// ---- analysis -------------------------------------------------------------
+
+const RESEARCH: &str = r#"
+fn good() -> Prob { believe("quality", Beta(guess(2, "a"), guess(2, "b"))) }
+fn noise() -> Prob { believe("noise", Beta(guess(3, "a"), guess(3, "b"))) }
+let bar = preference(0.55, "how picky");
+policy Buy(view: Unit) -> Bool { false }
+fn gain() -> Real {
+    let bought = decide @ now Buy(());
+    let chatter = sample("chatter", Bernoulli(noise()), latent);
+    if bought { good() - bar } else { if chatter { 0 } else { 0 } }
+}
+report choice = compare_actions(EU, Buy, gain());
+"#;
+
+#[test]
+fn leverage_separates_what_to_learn_from_what_to_decide() {
+    let (report, _) = run(RESEARCH);
+    let row = |part: &str| {
+        let mut all = report.leverage.iter();
+        all.find(|l| l.source.contains(part)).unwrap_or_else(|| panic!("no {part}"))
+    };
+    // E[max(0, q - 0.55)] for q ~ Beta(2, 2), against zero for never buying.
+    let bar: f64 = 0.55;
+    let above = |q: f64| 2.0 * q.powi(3) - 1.5 * q.powi(4) - bar * (3.0 * q * q - 2.0 * q.powi(3));
+    let evpi = above(1.0) - above(bar);
+    let quality = row("good");
+    near(quality.evpi.unwrap(), evpi, 0.006);
+    assert_eq!((&*quality.action, quality.rank), ("Research", Some(1)));
+    assert!(quality.lower.unwrap() > 0.0 && quality.upper.unwrap() > evpi - 0.004);
+    let noise = row("noise");
+    assert_eq!((&*noise.action, noise.rank), ("Ignore", None));
+    let bar = row("bar");
+    assert_eq!((&*bar.action, bar.evpi), ("Reflect", None), "a preference has no EVPI");
+    let [flip] = bar.flips.as_slice() else { panic!("one flip: {:?}", bar.flips) };
+    assert_eq!((&*flip.a, &*flip.b), ("false", "true"));
+    assert!(flip.lo <= 0.51 && 0.49 <= flip.hi, "{flip:?}");
+}
+
+#[test]
+fn robust_rules_get_no_information_value() {
+    let source = RESEARCH.replace("compare_actions(EU,", "compare_actions(Maximin,");
+    let (report, _) = run(&source);
+    assert!(report.leverage.iter().all(|l| l.evpi.is_none() && l.rank.is_none()));
+}
+
+#[test]
+fn variance_is_attributed_to_its_source() {
+    let (report, _) = run(r#"
+let big = guess(uniform(0.USD, 12.USD), "wide");
+let small = guess(uniform(0.USD, 1.USD), "narrow");
+report total = big + small;
+"#);
+    near(report.outcomes[0].mean.unwrap(), 6.5, 0.15);
+    let of = |name: &str| {
+        report.variance.iter().find(|v| v.group == name).and_then(|v| v.estimate).unwrap()
+    };
+    near(of("m.big"), 12.0, 0.4);
+    near(of("m.small"), 1.0 / 12.0, 0.1);
+}
+
+#[test]
+fn weighted_graphs_carry_simulated_values() {
+    let source = r#"
+fn rate() -> Prob { believe("rate", Beta(guess(2, "a"), guess(2, "b"))) }
+fn event() -> Bool { sample("event", Bernoulli(rate()), latent) }
+report happens = event();
+"#;
+    let response = respond_xray("m.omn", &files(source), &day(), &[]);
+    let graph = response.graph.unwrap();
+    assert_eq!((&graph["worlds"], &graph["seed"]), (&json!(10_000), &json!("0")));
+    let node = |kind: &str| {
+        graph["nodes"].as_array().unwrap().iter().find(|n| n["kind"] == kind).unwrap().clone()
+    };
+    let (believe, sample, root) = (node("believe"), node("sample"), node("report"));
+    near(believe["summary"]["variance"].as_f64().unwrap(), 0.05, 0.003);
+    near(sample["summary"]["mean"].as_f64().unwrap(), 0.5, 0.02);
+    assert_eq!(root["summary"]["mean"], sample["summary"]["mean"]);
+    let edges = graph["edges"].as_array().unwrap();
+    let edge = |from: &Value, to: &Value| {
+        edges.iter().find(|e| e["from"] == from["id"] && e["to"] == to["id"]).unwrap()
+    };
+    // Var(E[event | rate]) is the variance of the rate.
+    near(edge(&believe, &sample)["variance"].as_f64().unwrap(), 0.05, 0.01);
+    near(edge(&sample, &root)["variance"].as_f64().unwrap(), 0.25, 0.01);
+    assert!(edge(&believe, &sample)["method"].is_string());
+    let still = respond_xray("m.omn", &files(source), &Options::default(), &[]).graph.unwrap();
+    assert_eq!((&still["worlds"], &still["asOf"]), (&json!(0), &Value::Null));
+}
