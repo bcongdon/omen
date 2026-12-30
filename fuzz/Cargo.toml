@@ -1,0 +1,35 @@
+# cargo-fuzz layout. Run with a nightly compiler: `cargo +nightly fuzz run source`.
+# The target bodies live in `omen-testgen`, which also runs them on stable.
+[workspace]
+
+[package]
+name = "omen-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+omen-testgen = { path = "../crates/omen-testgen" }
+
+[[bin]]
+name = "source"
+path = "fuzz_targets/source.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "request"
+path = "fuzz_targets/request.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "module"
+path = "fuzz_targets/module.rs"
+test = false
+doc = false
