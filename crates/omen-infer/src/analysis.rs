@@ -4,14 +4,14 @@
 //! rules are chosen on four fifths of the worlds and valued on the rest.
 
 use crate::calc::mean_error;
-use crate::compare::Study;
+use crate::compare::{Laws, Study};
 use crate::engine::{Beliefs, Engine, REPLICATE_GRAIN, Scenario, Shared, parallel};
-use crate::report::{Flip, Leverage, Variance};
+use crate::report::{Flip, Leverage, Sweep, Variance};
 use crate::run::{Reporter, counts, no_scales};
 use omen_mir::{Op, Rank, SourceId, SourceKind, Theory};
 use omen_types::Rational;
 use omen_vm::{Group, Run, Scales};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const FOLDS: usize = 5;
@@ -37,11 +37,21 @@ pub struct Rows<'a> {
 
 /// One hidden input that an analyst could learn.
 struct Factor {
+    group: Group,
     name: String,
     sources: Vec<SourceId>,
-    /// `None` when a world draws it more than once.
-    bins: Option<Bins>,
+    /// Or why no world can be sorted by it.
+    bins: Result<Bins, &'static str>,
 }
+
+const SEVERAL: &str = "several draws per world";
+const ABSENT: &str = "some worlds never draw this input";
+/// An input that not every candidate reads is no experiment to run before
+/// choosing among them.
+const PARTIAL: &str = "some candidates never draw this input";
+const NO_STUDY: &str = "information value needs expected utility under CDT or FDT, \
+                        one scenario cell, paired worlds and at most 256 candidates";
+const UNRANKED: &str = "this report ranks nothing";
 
 struct Bins {
     of: Vec<u32>,
@@ -49,9 +59,9 @@ struct Bins {
 }
 
 /// Cuts values into groups of equal size, or one per distinct value when there
-/// are few. Worlds that never drew the input share the last bin.
-fn bins(values: &[Option<f64>]) -> Bins {
-    let mut sorted: Vec<f64> = values.iter().flatten().copied().collect();
+/// are few.
+fn bins(values: &[f64]) -> Bins {
+    let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
     let limit = BINS.min(values.len() / 50).max(2);
     let mut edges = sorted.clone();
@@ -60,11 +70,8 @@ fn bins(values: &[Option<f64>]) -> Bins {
         edges = (0..limit).map(|i| sorted[i * sorted.len() / limit]).collect();
         edges.dedup();
     }
-    let place = |value: &Option<f64>| match value {
-        Some(value) => edges.partition_point(|e| e <= value).saturating_sub(1) as u32,
-        None => edges.len() as u32,
-    };
-    Bins { of: values.iter().map(place).collect(), count: edges.len() + 1 }
+    let place = |value: &f64| edges.partition_point(|e| e <= value).saturating_sub(1) as u32;
+    Bins { of: values.iter().map(place).collect(), count: edges.len() }
 }
 
 fn factors(reporter: &Reporter<'_>, beliefs: &[Beliefs]) -> Vec<Factor> {
@@ -106,7 +113,13 @@ fn factors(reporter: &Reporter<'_>, beliefs: &[Beliefs]) -> Vec<Factor> {
         let mut sources: Vec<SourceId> = sources.copied().collect();
         sources.sort();
         sources.dedup();
-        Factor { name, sources, bins: (!several).then(|| bins(&values)) }
+        let drawn: Option<Vec<f64>> = values.into_iter().collect();
+        let bins = match drawn {
+            _ if several => Err(SEVERAL),
+            Some(values) => Ok(bins(&values)),
+            None => Err(ABSENT),
+        };
+        Factor { group, name, sources, bins }
     };
     found.into_iter().map(describe).collect()
 }
@@ -126,12 +139,13 @@ pub fn outcome(
     for factor in factors(reporter, beliefs) {
         let value =
             factor.bins.as_ref().map(|b| explained(b, rows.weights, rows.scores[rows.best]));
-        let method = match value {
-            Some(_) => {
+        let method = match &value {
+            Ok(_) => {
                 format!("held-out explained variance of {of}, binned regression on one input")
             }
-            None => "unavailable: several draws per world".to_string(),
+            Err(why) => format!("unavailable: {why}"),
         };
+        let value = value.ok();
         found.push(Variance {
             root: reporter.root.id.clone(),
             stratum: stratum.to_vec(),
@@ -247,48 +261,89 @@ pub fn study(
     let module = &reporter.session.program.module;
     let comparison = &module.comparisons[laws.comparison.index()];
     let unit = module.types[comparison.outcome.index()].schema.clone();
-    let Some(best) = study.best.first().copied() else { return Ok(()) };
-    for index in 0..laws.cells.len() {
-        let Some(weights) = reporter.engine.weights(laws, index, best)? else { continue };
-        let own = reporter.engine.stratum(&laws.cells[index]);
-        let (weights, scores) = (weights.real(), laws.values(index, best).real());
-        let rows = Rows { weights: &weights, scores: &[&scores], best: 0 };
-        let policy = Some(laws.candidates[best].label.clone());
-        outcome(reporter, &rows, &laws.tables[index].beliefs, &own, policy, false);
+    let best = study.certified().ok().and_then(|all| {
+        let first = *all.first()?;
+        Some((first, choice(study, all)))
+    });
+    if let Some((first, _)) = &best {
+        for index in 0..laws.cells.len() {
+            let Some(weights) = reporter.engine.weights(laws, index, *first)? else { continue };
+            let own = reporter.engine.stratum(&laws.cells[index]);
+            let (weights, scores) = (weights.real(), laws.values(index, *first).real());
+            let rows = Rows { weights: &weights, scores: &[&scores], best: 0 };
+            let policy = Some(laws.candidates[*first].label.clone());
+            outcome(reporter, &rows, &laws.tables[index].beliefs, &own, policy, false);
+        }
     }
     let factors = factors(reporter, &laws.tables[0].beliefs);
-    let usable = study.rule == Rank::ExpectedUtility
+    let usable = best.is_some()
+        && study.rule == Rank::ExpectedUtility
         && laws.theory != Theory::Edt
         && laws.cells.len() == 1
         && laws.paired(0)
         && laws.candidates.len() <= 256;
     let mut rows = Vec::new();
     if usable {
-        let weights = laws.tables[0].weights[0].real();
-        let scores: Vec<Vec<f64>> =
-            (0..laws.candidates.len()).map(|k| laws.values(0, k).real()).collect();
-        let scores: Vec<&[f64]> = scores.iter().map(Vec::as_slice).collect();
-        let known: Vec<&Bins> = factors.iter().filter_map(|f| f.bins.as_ref()).collect();
-        let (seed, name) = (reporter.engine.inputs.seed, format!("{}/evpi", reporter.root.id));
-        let worlds = weights.len() as u64;
-        let replicate = |index: usize| {
-            let counts = counts(seed, &name, index, worlds);
-            known.iter().map(|b| gain(b, &weights, &scores, Some(&counts))).collect::<Vec<_>>()
-        };
-        let draws: Vec<Vec<f64>> = parallel(REPLICATES, REPLICATE_GRAIN, |from, to| {
-            (from..to).map(replicate).collect::<Vec<_>>()
-        })
-        .into_iter()
-        .flatten()
-        .collect();
-        let total: f64 = weights.iter().sum();
-        let mean = mean_error(&weights, scores[best]).0;
-        let square = weights.iter().zip(scores[best]).map(|(w, y)| w * (y - mean).powi(2));
-        let material = MATERIAL * (square.sum::<f64>() / total).sqrt();
-        let mut position = 0;
+        let first = best.as_ref().map_or(0, |b| b.0);
+        rows = evpi(reporter, laws, first, &factors, &laws.tables[0].partial, stratum, &unit);
+    } else {
         for factor in &factors {
             let mut row = blank(reporter, stratum, factor_name(reporter, factor), &unit);
-            if let Some(bins) = &factor.bins {
+            row.reason = Some(factor.bins.as_ref().err().copied().unwrap_or(NO_STUDY).into());
+            rows.push(row);
+        }
+    }
+    let best = best.map(|b| b.1);
+    rows.extend(sweeps(reporter, &factors, code, cell, stratum, &unit, best.as_ref()));
+    reporter.found.leverage.append(&mut rows);
+    Ok(())
+}
+
+fn learnable<'f>(factor: &'f Factor, partial: &BTreeSet<Group>) -> Result<&'f Bins, &'static str> {
+    match &factor.bins {
+        Ok(_) if partial.contains(&factor.group) => Err(PARTIAL),
+        Ok(bins) => Ok(bins),
+        Err(why) => Err(why),
+    }
+}
+
+/// What each input is worth to know before choosing, most valuable first.
+fn evpi(
+    reporter: &Reporter<'_>,
+    laws: &Laws,
+    best: usize,
+    factors: &[Factor],
+    partial: &BTreeSet<Group>,
+    stratum: &[String],
+    unit: &str,
+) -> Vec<Leverage> {
+    let weights = laws.tables[0].weights[0].real();
+    let scores: Vec<Vec<f64>> =
+        (0..laws.candidates.len()).map(|k| laws.values(0, k).real()).collect();
+    let scores: Vec<&[f64]> = scores.iter().map(Vec::as_slice).collect();
+    let known: Vec<&Bins> = factors.iter().filter_map(|f| learnable(f, partial).ok()).collect();
+    let (seed, name) = (reporter.engine.inputs.seed, format!("{}/evpi", reporter.root.id));
+    let worlds = weights.len() as u64;
+    let replicate = |index: usize| {
+        let counts = counts(seed, &name, index, worlds);
+        known.iter().map(|b| gain(b, &weights, &scores, Some(&counts))).collect::<Vec<_>>()
+    };
+    let draws: Vec<Vec<f64>> = parallel(REPLICATES, REPLICATE_GRAIN, |from, to| {
+        (from..to).map(replicate).collect::<Vec<_>>()
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    let total: f64 = weights.iter().sum();
+    let mean = mean_error(&weights, scores[best]).0;
+    let square = weights.iter().zip(scores[best]).map(|(w, y)| w * (y - mean).powi(2));
+    let material = MATERIAL * (square.sum::<f64>() / total).sqrt();
+    let mut position = 0;
+    let mut rows = Vec::new();
+    for factor in factors {
+        let mut row = blank(reporter, stratum, factor_name(reporter, factor), unit);
+        match learnable(factor, partial) {
+            Ok(bins) => {
                 let (lower, upper) = interval(draws.iter().map(|d| d[position]).collect(), 0.05);
                 position += 1;
                 row.evpi = Some(gain(bins, &weights, &scores, None));
@@ -302,32 +357,31 @@ pub fn study(
                 }
                 .into();
             }
-            rows.push(row);
+            Err(why) => row.reason = Some(why.into()),
         }
-        rows.sort_by(|a, b| b.evpi.unwrap_or(f64::MIN).total_cmp(&a.evpi.unwrap_or(f64::MIN)));
-        let research = rows.iter_mut().filter(|r| r.action == "Research");
-        research.zip(1..).for_each(|(row, rank)| row.rank = Some(rank));
-    } else {
-        for factor in &factors {
-            rows.push(blank(reporter, stratum, factor_name(reporter, factor), &unit));
-        }
+        rows.push(row);
     }
-    let label = (best, laws.candidates[best].label.clone());
-    rows.extend(sweeps(reporter, &factors, code, cell, stratum, &unit, &label));
-    reporter.found.leverage.append(&mut rows);
-    Ok(())
+    rows.sort_by(|a, b| b.evpi.unwrap_or(f64::MIN).total_cmp(&a.evpi.unwrap_or(f64::MIN)));
+    let research = rows.iter_mut().filter(|r| r.action == "Research");
+    research.zip(1..).for_each(|(row, rank)| row.rank = Some(rank));
+    rows
 }
 
 /// Leverage rows for a report that ranks nothing.
 pub fn unresolved(reporter: &mut Reporter<'_>, stratum: &[String], beliefs: &[Beliefs]) {
     let factors = factors(reporter, beliefs);
     let unit = reporter.found.outcomes.last().map(|o| o.unit.clone()).unwrap_or_default();
-    let names = factors.iter().map(|f| factor_name(reporter, f));
-    let names: Vec<String> = names
-        .chain(constants(reporter, &factors).into_iter().map(|id| ledger(reporter, id)))
-        .collect();
-    let rows =
-        names.into_iter().map(|name| blank(reporter, stratum, name, &unit)).collect::<Vec<_>>();
+    let mut rows = Vec::new();
+    for factor in &factors {
+        let mut row = blank(reporter, stratum, factor_name(reporter, factor), &unit);
+        row.reason = Some(UNRANKED.into());
+        rows.push(row);
+    }
+    for id in constants(reporter, &factors) {
+        let mut row = blank(reporter, stratum, ledger(reporter, id), &unit);
+        row.sweep = Some(skipped(UNRANKED));
+        rows.push(row);
+    }
     reporter.found.leverage.extend(rows);
 }
 
@@ -355,6 +409,8 @@ fn blank(reporter: &Reporter<'_>, stratum: &[String], source: String, unit: &str
         upper: None,
         unit: unit.into(),
         flips: Vec::new(),
+        reason: None,
+        sweep: None,
     }
 }
 
@@ -370,11 +426,21 @@ fn constants(reporter: &Reporter<'_>, factors: &[Factor]) -> Vec<SourceId> {
     all.filter(judged).filter(|id| !covered(id)).collect()
 }
 
-/// Position and label of a candidate. A sweep may move the label itself.
-type Choice = (usize, String);
+/// The positions of the best candidates and their labels. A sweep may move a
+/// label, so only positions are compared.
+type Choice = (Vec<usize>, String);
+
+fn choice(study: &Study, best: &[usize]) -> Choice {
+    let labels: Vec<&str> = best.iter().map(|k| study.laws.candidates[*k].label.as_str()).collect();
+    (best.to_vec(), labels.join(" or "))
+}
+
+/// The best candidates with a constant multiplied by a factor, or the code of
+/// the diagnostic that stopped that run.
+type Choose<'a> = dyn Fn(Rational) -> Result<Choice, String> + 'a;
 
 /// Moves each constant between half and twice its value and finds where the
-/// best candidate changes.
+/// best candidates change.
 fn sweeps(
     reporter: &Reporter<'_>,
     factors: &[Factor],
@@ -382,50 +448,94 @@ fn sweeps(
     cell: &Scenario,
     stratum: &[String],
     unit: &str,
-    best: &Choice,
+    best: Option<&Choice>,
 ) -> Vec<Leverage> {
     let session = reporter.session;
     let worlds = session.settings.worlds.min(SWEEP_WORLDS);
-    let choose = |source: SourceId, factor: Rational| -> Option<Choice> {
+    let run = |scales: Scales| -> Result<Choice, String> {
         let shared = Shared::default();
         let engine = Engine::new(&session.program, &session.inputs, worlds, &shared);
-        let scales: Scales = match factor == Rational::ONE {
-            true => no_scales(),
-            false => Arc::from([(source, factor)]),
-        };
-        let (value, _) = engine.once(code, cell, &scales).ok()?;
-        let study = Study::read(&reporter.inner(value, cell)?).ok()?;
-        let first = *study.certified().ok()?.first()?;
-        Some((first, study.laws.candidates[first].label.clone()))
+        let fault = |fault: Box<omen_vm::Fault>| fault.code.as_str().to_string();
+        let (value, _) = engine.once(code, cell, &scales).map_err(fault)?;
+        let value = reporter.inner(value, cell).ok_or_else(|| "E-INTERNAL".to_string())?;
+        let study = Study::read(&value).map_err(fault)?;
+        let best = study.certified().map_err(fault)?;
+        Ok(choice(&study, best))
     };
     let constants = constants(reporter, factors);
-    // A smaller sample may already disagree, and then its flips mean nothing.
-    let steady =
-        constants.first().is_some_and(|first| choose(*first, Rational::ONE).as_ref() == Some(best));
+    let mut unswept = None;
     let mut rows = Vec::new();
     for (index, id) in constants.into_iter().enumerate() {
         let mut row = blank(reporter, stratum, ledger(reporter, id), unit);
-        if steady
-            && index < SWEEPS
-            && let Some((value, schema)) = session.compiled.constant(id)
-        {
-            row.flips = flips(value, &schema, best, &|factor| choose(id, factor));
-            let reflect = session.program.module.sources[id.index()].kind == SourceKind::Preference;
-            if reflect && !row.flips.is_empty() {
-                row.action = "Reflect".into();
+        let constant = session.compiled.constant(id).filter(|(value, _)| *value != Rational::ZERO);
+        row.sweep = Some(match (constant, best) {
+            _ if index >= SWEEPS => skipped("over the 32-constant cap"),
+            (None, _) => skipped("not a constant with multiples"),
+            (_, None) => skipped("the run certifies no best action"),
+            (Some((value, schema)), Some(best)) => {
+                // A smaller sample may already disagree, and then its flips
+                // mean nothing.
+                let baseline = unswept.get_or_insert_with(|| run(no_scales()));
+                let moved = |factor| run(Arc::from([(id, factor)]));
+                let (found, flips) = sweep(value, &schema, best, baseline, &moved);
+                row.flips = flips;
+                Sweep { worlds, ..found }
             }
+        });
+        let reflect = session.program.module.sources[id.index()].kind == SourceKind::Preference;
+        if reflect && !row.flips.is_empty() {
+            row.action = "Reflect".into();
         }
         rows.push(row);
     }
     rows
 }
 
-fn flips(
+fn skipped(reason: &str) -> Sweep {
+    let status = "skipped".into();
+    Sweep { status, lo: None, hi: None, worlds: 0, reason: Some(reason.into()) }
+}
+
+/// What one constant's sweep amounts to. `worlds` is left for the caller.
+fn sweep(
     value: Rational,
     schema: &str,
     best: &Choice,
-    choose: &dyn Fn(Rational) -> Option<Choice>,
-) -> Vec<Flip> {
+    baseline: &Result<Choice, String>,
+    choose: &Choose<'_>,
+) -> (Sweep, Vec<Flip>) {
+    let untested = |status: &str, reason: String| {
+        let (status, reason) = (status.into(), Some(reason));
+        (Sweep { status, lo: None, hi: None, worlds: 0, reason }, Vec::new())
+    };
+    match baseline {
+        Err(code) => return untested("failed", code.clone()),
+        Ok(other) if other.0 != best.0 => {
+            let reason = format!("the smaller sample prefers {}", other.1);
+            return untested("disagreed", reason);
+        }
+        Ok(_) => {}
+    }
+    let found = flips(value, schema, best, choose);
+    let status = match &found.failed {
+        Some(_) => "failed",
+        None if found.flips.is_empty() => "stable",
+        None => "flips",
+    };
+    let (lo, hi) = (Some(found.range.0), Some(found.range.1));
+    let sweep = Sweep { status: status.into(), lo, hi, worlds: 0, reason: found.failed };
+    (sweep, found.flips)
+}
+
+struct Swept {
+    flips: Vec<Flip>,
+    /// The least and greatest factor that ran.
+    range: (f64, f64),
+    /// The code of the first run that stopped.
+    failed: Option<String>,
+}
+
+fn flips(value: Rational, schema: &str, best: &Choice, choose: &Choose<'_>) -> Swept {
     let ratio = |n: i64, d: i128| Rational::new(i128::from(n), d);
     let whole = schema == "Int";
     let point = |factor: Rational| -> Option<Rational> {
@@ -436,14 +546,21 @@ fn flips(
         let probability = schema.starts_with("Prob");
         (!probability || (moved >= Rational::ZERO && moved <= Rational::ONE)).then_some(factor)
     };
-    let mut found = Vec::new();
-    if value == Rational::ZERO {
-        return found;
-    }
+    let (mut found, mut range, mut failed) = (Vec::new(), (1.0f64, 1.0f64), None);
+    let mut at = |factor: Rational| match choose(factor) {
+        Ok(choice) => {
+            range = (range.0.min(factor.to_f64()), range.1.max(factor.to_f64()));
+            Some(choice)
+        }
+        Err(code) => {
+            failed.get_or_insert(code);
+            None
+        }
+    };
     for path in [[ratio(4, 5), ratio(1, 2)], [ratio(5, 4), ratio(2, 1)]] {
         let mut near = Rational::ONE;
         for factor in path.into_iter().flatten().filter_map(point) {
-            let Some(other) = choose(factor) else { break };
+            let Some(other) = at(factor) else { break };
             if other.0 == best.0 {
                 near = factor;
                 continue;
@@ -453,7 +570,7 @@ fn flips(
             for _ in 0..4 {
                 let middle = near.add(far).and_then(|s| s.div(Rational::int(2))).and_then(point);
                 let Some(middle) = middle.filter(|m| *m != near && *m != far) else { break };
-                let Some(choice) = choose(middle) else { break };
+                let Some(choice) = at(middle) else { break };
                 if choice.0 == best.0 {
                     near = middle;
                 } else {
@@ -467,12 +584,13 @@ fn flips(
                 lo: ends[0].min(ends[1]),
                 hi: ends[0].max(ends[1]),
                 unit: schema.into(),
+                value: value.to_f64(),
             });
             break;
         }
     }
     found.sort_by(|a, b| a.lo.total_cmp(&b.lo));
-    found
+    Swept { flips: found, range, failed }
 }
 
 /// Percentile bounds that leave `outside` of the draws out.
@@ -486,8 +604,7 @@ pub fn interval(mut draws: Vec<f64>, outside: f64) -> (f64, f64) {
 
 /// Share of the variance of `y` that `x` explains, over worlds with both.
 pub fn explains(x: &[f64], y: &[f64], weights: &[f64]) -> f64 {
-    let x: Vec<Option<f64>> = x.iter().map(|v| Some(*v)).collect();
-    explained(&bins(&x), weights, y).0
+    explained(&bins(x), weights, y).0
 }
 
 #[cfg(test)]
@@ -496,32 +613,28 @@ mod tests {
 
     #[test]
     fn bins_follow_values() {
-        let values = |all: &[f64]| all.iter().map(|v| Some(*v)).collect::<Vec<_>>();
-        let few = bins(&values(&[1.0, 0.0, 1.0, 1.0]));
-        assert_eq!((few.of, few.count), (vec![1, 0, 1, 1], 3));
+        let few = bins(&[1.0, 0.0, 1.0, 1.0]);
+        assert_eq!((few.of, few.count), (vec![1, 0, 1, 1], 2));
         let many: Vec<f64> = (0..3200).map(f64::from).collect();
-        let many = bins(&values(&many));
-        assert_eq!(many.count, 33);
+        let many = bins(&many);
+        assert_eq!(many.count, 32);
         assert_eq!((many.of[0], many.of[99], many.of[100], many.of[3199]), (0, 0, 1, 31));
-        assert_eq!(bins(&[None, Some(2.0)]).of, [1, 0]);
     }
 
     #[test]
     fn a_decisive_input_has_value_and_noise_has_none() {
         // The sign of `x` decides which of two actions wins 1.
         let n = 5000;
-        let x: Vec<Option<f64>> = (0..n).map(|i| Some(f64::from(i * 7919 % n) - 2499.5)).collect();
-        let wins = |sign: f64| {
-            x.iter().map(|v| f64::from(u8::from(v.unwrap() * sign > 0.0))).collect::<Vec<_>>()
-        };
+        let x: Vec<f64> = (0..n).map(|i| f64::from(i * 7919 % n) - 2499.5).collect();
+        let wins =
+            |sign: f64| x.iter().map(|v| f64::from(u8::from(v * sign > 0.0))).collect::<Vec<_>>();
         let (a, b) = (wins(1.0), wins(-1.0));
         let weights = vec![1.0; n as usize];
         let value = gain(&bins(&x), &weights, &[&a, &b], None);
         assert!((value - 0.5).abs() < 0.02, "{value}");
-        let noise: Vec<Option<f64>> = (0..n).map(|i| Some(f64::from(i % 11))).collect();
+        let noise: Vec<f64> = (0..n).map(|i| f64::from(i % 11)).collect();
         assert!(gain(&bins(&noise), &weights, &[&a, &b], None).abs() < 0.05);
-        let all: Vec<f64> = x.iter().map(|v| v.unwrap()).collect();
-        assert!((explains(&all, &a, &weights) - 0.25).abs() < 0.01);
+        assert!((explains(&x, &a, &weights) - 0.25).abs() < 0.01);
     }
 
     #[test]
@@ -530,18 +643,43 @@ mod tests {
         assert_eq!(interval(draws, 0.05), (25.0, 975.0));
     }
 
+    fn pick(past: bool) -> Choice {
+        (vec![usize::from(past)], if past { "b" } else { "a" }.to_string())
+    }
+
     #[test]
     fn flips_bracket_the_change() {
         // The choice changes at a value of 13.
-        let choose = |factor: Rational| {
-            let past = factor.to_f64() * 10.0 > 13.0;
-            Some((usize::from(past), if past { "b" } else { "a" }.to_string()))
-        };
-        let best = (0, "a".to_string());
-        let found = flips(Rational::int(10), "Rat", &best, &choose);
-        let [flip] = found.as_slice() else { panic!("{found:?}") };
+        let choose = |factor: Rational| Ok(pick(factor.to_f64() * 10.0 > 13.0));
+        let found = flips(Rational::int(10), "Rat", &pick(false), &choose);
+        let [flip] = found.flips.as_slice() else { panic!("{:?}", found.flips) };
         assert!(flip.lo <= 13.0 && 13.0 < flip.hi && flip.hi - flip.lo < 0.5, "{flip:?}");
-        let found = flips(Rational::int(10), "Int", &best, &choose);
-        assert_eq!((found[0].lo, found[0].hi), (13.0, 14.0));
+        let found = flips(Rational::int(10), "Int", &pick(false), &choose);
+        assert_eq!((found.flips[0].lo, found.flips[0].hi), (13.0, 14.0));
+    }
+
+    #[test]
+    fn an_untested_constant_says_why() {
+        let ten = Rational::int(10);
+        let same = |_| Ok(pick(false));
+        let run = |baseline: Result<Choice, String>, choose: &Choose<'_>| {
+            let (found, _) = sweep(ten, "Rat", &pick(false), &baseline, choose);
+            (found.status, found.reason, found.lo, found.hi)
+        };
+        let stable = ("stable".to_string(), None, Some(0.5), Some(2.0));
+        assert_eq!(run(Ok(pick(false)), &same), stable);
+        let (status, reason, ..) = run(Ok(pick(true)), &same);
+        assert_eq!(
+            (&*status, reason.as_deref()),
+            ("disagreed", Some("the smaller sample prefers b"))
+        );
+        // A run that stops keeps what the others found.
+        let broken = |factor: Rational| match factor.to_f64() {
+            f if f > 1.0 => Err("E-NUMERIC".to_string()),
+            f => Ok(pick(f < 0.7)),
+        };
+        let (found, flips) = sweep(ten, "Rat", &pick(false), &Ok(pick(false)), &broken);
+        assert_eq!((&*found.status, found.reason.as_deref()), ("failed", Some("E-NUMERIC")));
+        assert_eq!((flips.len(), found.hi), (1, Some(1.0)));
     }
 }

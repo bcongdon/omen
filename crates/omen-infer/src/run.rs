@@ -407,6 +407,7 @@ impl Reporter<'_> {
         });
         self.found.rankings.push(Ranking {
             root: self.root.id.clone(),
+            stratum: stratum.clone(),
             theory: theory_name(laws.theory).into(),
             rule: study.rule_name(),
             best: study.best.iter().map(label).collect(),

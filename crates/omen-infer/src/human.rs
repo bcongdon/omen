@@ -522,12 +522,16 @@ mod tests {
                 lo: 0.2,
                 hi: 0.3,
                 unit: "1".into(),
+                value: 0.5,
             }],
+            reason: None,
+            sweep: None,
         };
         RunReport {
             outcomes: vec![outcome("Wait"), outcome("Buy")],
             rankings: vec![Ranking {
                 root: "report:m.r".into(),
+                stratum: vec![],
                 theory: "CDT".into(),
                 rule: "EU".into(),
                 best: vec!["Buy".into()],

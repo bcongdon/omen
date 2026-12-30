@@ -64,6 +64,8 @@ wire! {
     }
     Ranking {
         root: String,
+        /// The scenario the ranking holds in. Empty for a robust rule.
+        stratum: Vec<String>,
         theory: String,
         rule: String,
         best: Vec<String>,
@@ -108,6 +110,19 @@ wire! {
         upper: Option<f64>,
         unit: String,
         flips: Vec<Flip>,
+        /// Why an input has no information value, where it has none.
+        reason: Option<String>,
+        /// Null unless this row is a constant that a sweep could move.
+        sweep: Option<Sweep>,
+    }
+    Sweep {
+        /// `flips`, `stable`, `skipped`, `disagreed` or `failed`.
+        status: String,
+        /// The least and greatest factor of the constant that was tried.
+        lo: Option<f64>,
+        hi: Option<f64>,
+        worlds: u64,
+        reason: Option<String>,
     }
     Flip {
         a: String,
@@ -115,6 +130,8 @@ wire! {
         lo: f64,
         hi: f64,
         unit: String,
+        /// The constant as it is now.
+        value: f64,
     }
     CheckRow {
         root: String,

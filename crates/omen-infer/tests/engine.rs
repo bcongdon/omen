@@ -533,7 +533,8 @@ policy Buy(view: Unit) -> Bool { false }
 fn gain() -> Real {
     let bought = decide @ now Buy(());
     let chatter = sample("chatter", Bernoulli(noise()), latent);
-    if bought { good() - bar } else { if chatter { 0 } else { 0 } }
+    let quality = good();
+    if bought { quality - bar } else { if chatter { 0 } else { 0 } }
 }
 report choice = compare_actions(EU, Buy, gain());
 "#;
@@ -827,4 +828,74 @@ report r = value(under(CDT, EU, Grid(Sell, [Floor, 1], rule), gain()));
 "#;
     let response = run_with(source, &day(), &[]);
     assert_eq!(codes(&response), ["E-POLICY"], "{:#?}", response.diagnostics);
+}
+
+/// Whether an input was drawn at all tells something here, so it is not an
+/// experiment anyone could run before acting.
+#[test]
+fn an_input_some_world_or_action_never_draws_has_no_value() {
+    let hidden = RESEARCH.replace(
+        "let quality = good();",
+        "let quality = if sample(\"open\", Bernoulli(guess(0.5, \"h\")), latent) { good() } else { 0 };",
+    );
+    let by_action =
+        RESEARCH.replace("let quality = good();", "").replace("quality - bar", "good() - bar");
+    for source in [hidden, by_action] {
+        let (report, _) = run(&source);
+        let row = report.leverage.iter().find(|l| l.source.contains("good")).unwrap();
+        assert_eq!((&*row.action, row.evpi, row.rank), ("Unresolved", None, None));
+        assert!(row.reason.as_deref().unwrap().contains("never draw"), "{:?}", row.reason);
+    }
+}
+
+#[test]
+fn every_constant_says_what_its_sweep_found() {
+    let (report, _) = run(r#"
+let idle = preference(0.001, "too small to matter");
+let bar = preference(0.5, "how picky");
+let floor = guess(3, "lowest face");
+let nothing = guess(0, "no offset");
+policy Buy(view: Unit) -> Bool { false }
+fn face() -> Int { sample("face", UniformInt(floor, fact(5, "die")), latent) }
+fn gain() -> Real {
+    let stake = if decide @ now Buy(()) { fact(0.6, "quote") - bar + idle + nothing } else { 0 };
+    if face() > 0 { stake } else { 0 }
+}
+report choice = compare_actions(EU, Buy, gain());
+"#);
+    let of = |name: &str| {
+        let mut all = report.leverage.iter();
+        let row = all.find(|l| l.source.starts_with(&format!("m.{name}"))).unwrap_or_else(|| {
+            panic!("{name}: {:?}", report.leverage.iter().map(|l| &l.source).collect::<Vec<_>>())
+        });
+        (row.sweep.clone().unwrap(), row.flips.len())
+    };
+    let (idle, _) = of("idle");
+    assert_eq!(
+        (&*idle.status, idle.lo, idle.hi, idle.worlds),
+        ("stable", Some(0.5), Some(2.0), 1000)
+    );
+    let (bar, flips) = of("bar");
+    assert_eq!((&*bar.status, flips), ("flips", 1));
+    let (floor, _) = of("floor");
+    assert_eq!((&*floor.status, floor.reason.as_deref()), ("failed", Some("E-NUMERIC")));
+    let (nothing, _) = of("nothing");
+    assert_eq!((&*nothing.status, nothing.lo, nothing.worlds), ("skipped", None, 0));
+}
+
+#[test]
+fn constants_past_the_cap_are_listed_as_skipped() {
+    let names: Vec<String> = (0..34).map(|i| format!("c{i}")).collect();
+    let consts: String =
+        names.iter().map(|n| format!("let {n} = preference(0.001, \"{n}\");\n")).collect();
+    let source = format!(
+        "{consts}policy Buy(view: Unit) -> Bool {{ false }}\n\
+         report choice = compare_actions(EU, Buy, if decide @ now Buy(()) {{ {} }} else {{ 0 }});",
+        names.join(" + ")
+    );
+    let (report, _) = run(&source);
+    let status = |wanted: &str| {
+        report.leverage.iter().filter(|l| l.sweep.as_ref().unwrap().status == wanted).count()
+    };
+    assert_eq!((status("stable"), status("skipped")), (32, 2));
 }

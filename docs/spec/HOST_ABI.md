@@ -98,8 +98,9 @@ The standalone JSON Schema below defines the report field. Every key is required
     "se":{"anyOf":[{"type":"number"},{"type":"null"}]},
     "quantiles":{"type":"array","items":{"$ref":"#/$defs/quantile"}},
     "sources":{"type":"array","items":{"type":"string"}}}},
-  "ranking":{"type":"object","additionalProperties":false,"required":["root","theory","rule","best","scores"],
+  "ranking":{"type":"object","additionalProperties":false,"required":["root","stratum","theory","rule","best","scores"],
    "properties":{"root":{"type":"string"},
+    "stratum":{"type":"array","items":{"type":"string"}},
     "theory":{"type":"string"},
     "rule":{"type":"string"},
     "best":{"type":"array","items":{"type":"string"}},
@@ -127,7 +128,7 @@ The standalone JSON Schema below defines the report field. Every key is required
     "estimate":{"anyOf":[{"type":"number"},{"type":"null"}]},
     "se":{"anyOf":[{"type":"number"},{"type":"null"}]},
     "method":{"type":"string"}}},
-  "leverage":{"type":"object","additionalProperties":false,"required":["root","stratum","source","rank","action","evpi","lower","upper","unit","flips"],
+  "leverage":{"type":"object","additionalProperties":false,"required":["root","stratum","source","rank","action","evpi","lower","upper","unit","flips","reason","sweep"],
    "properties":{"root":{"type":"string"},
     "stratum":{"type":"array","items":{"type":"string"}},
     "source":{"type":"string"},
@@ -137,13 +138,22 @@ The standalone JSON Schema below defines the report field. Every key is required
     "lower":{"anyOf":[{"type":"number"},{"type":"null"}]},
     "upper":{"anyOf":[{"type":"number"},{"type":"null"}]},
     "unit":{"type":"string"},
-    "flips":{"type":"array","items":{"$ref":"#/$defs/flip"}}}},
-  "flip":{"type":"object","additionalProperties":false,"required":["a","b","lo","hi","unit"],
+    "flips":{"type":"array","items":{"$ref":"#/$defs/flip"}},
+    "reason":{"anyOf":[{"type":"string"},{"type":"null"}]},
+    "sweep":{"anyOf":[{"$ref":"#/$defs/sweep"},{"type":"null"}]}}},
+  "sweep":{"type":"object","additionalProperties":false,"required":["status","lo","hi","worlds","reason"],
+   "properties":{"status":{"enum":["flips","stable","skipped","disagreed","failed"]},
+    "lo":{"anyOf":[{"type":"number"},{"type":"null"}]},
+    "hi":{"anyOf":[{"type":"number"},{"type":"null"}]},
+    "worlds":{"type":"integer","minimum":0},
+    "reason":{"anyOf":[{"type":"string"},{"type":"null"}]}}},
+  "flip":{"type":"object","additionalProperties":false,"required":["a","b","lo","hi","unit","value"],
    "properties":{"a":{"type":"string"},
     "b":{"type":"string"},
     "lo":{"type":"number"},
     "hi":{"type":"number"},
-    "unit":{"type":"string"}}},
+    "unit":{"type":"string"},
+    "value":{"type":"number"}}},
   "check":{"type":"object","additionalProperties":false,"required":["root","stratum","policy","mode","status","visits","eligible","hits","violations","replay"],
    "properties":{"root":{"type":"string"},
     "stratum":{"type":"array","items":{"type":"string"}},
@@ -253,6 +263,8 @@ Canary–Cluster–Verify is Omen's proposed change process. Start with a smalle
 ## Analysis extensions [v1-solver]
 
 Populate variance, leverage, edge weights and flip intervals only when supported. In v0 return an Unresolved row per applicable guess or preference with null rank and estimates. Report availability in method fields. A solver must keep scenario-specific estimates separate, identify its baseline and include uncertainty. Do not rank by magnitude of a static dependency count.
+
+A leverage row for an input has `sweep: null`, and `reason` says why it has no information value: not every world or candidate draws it, several draws per world, or a ranking the estimate does not cover. A row for a constant carries `sweep`. Its `lo` and `hi` are the least and greatest factors of the constant that ran, so `stable` means only that the best actions never changed between them. `flip.value` is the constant as it is now.
 
 ## Backend experiments [v2-research]
 
