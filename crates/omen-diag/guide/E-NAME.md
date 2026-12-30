@@ -21,7 +21,7 @@ Also check:
 - Enum constructors live in the module namespace, so two enums cannot both declare `Low`.
 - An imported name needs its alias (`lib.thing`) and `pub` at its declaration.
 - Imports are relative to the importing file and must form a DAG.
-- Prelude names are listed in `omen guide std`. There is no `min`, `len` or `sum`.
+- Prelude names are listed in `omen guide std`. A local or declaration may reuse one.
 - There is no `e`; Euler's number is `EULER`.
 - `data` is private unless `pub data`. `needs { DataOf<other.f> }` covers hooks you
   cannot name.
