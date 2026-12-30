@@ -22,7 +22,9 @@ pub fn run(report: &RunReport) -> String {
     outcomes(&mut out, &report.outcomes);
     rankings(&mut out, report);
     deltas(&mut out, report);
-    leverage(&mut out, &report.leverage, &names);
+    // Without a ranking there is nothing to flip or to learn for.
+    let ranks = report.leverage.iter().filter(|l| ranked(report, &l.root));
+    leverage(&mut out, &ranks.cloned().collect::<Vec<_>>(), &names);
     variance(&mut out, report, &names);
     inference(&mut out, report);
     sources(&mut out, &report.sources);
@@ -37,8 +39,9 @@ pub fn test(report: &RunReport) -> String {
     }
     let count = |status: &str| report.checks.iter().filter(|c| c.status == status).count();
     out += &format!(
-        "\n{} checks: {} passed, {} failed, {} inconclusive\n",
+        "\n{} {}: {} passed, {} failed, {} inconclusive\n",
         report.checks.len(),
+        if report.checks.len() == 1 { "check" } else { "checks" },
         count("pass"),
         count("fail"),
         count("inconclusive"),
@@ -182,6 +185,39 @@ fn headlines(out: &mut String, report: &RunReport, names: &Names) {
         }
         wrap(out, "  ", &nearest_flip(&report.leverage, ranking, names));
     }
+    for outcome in report.outcomes.iter().filter(|o| !ranked(report, &o.root)) {
+        if let Some(line) = summary(outcome) {
+            let strata = stratum(&outcome.stratum);
+            out.push('\n');
+            wrap(out, "", &format!("{}{strata}: {line}", name(&outcome.root)));
+        }
+    }
+}
+
+fn ranked(report: &RunReport, root: &str) -> bool {
+    report.rankings.iter().any(|r| r.root == root)
+}
+
+/// One outcome in a sentence. `None` when it has no number and no quantile.
+fn summary(outcome: &Outcome) -> Option<String> {
+    let given = outcome.horizon.is_some();
+    let has = |p| outcome.quantiles.iter().any(|q| q.p == p && q.conditional == given);
+    let at = |p| quantile(outcome, p, given).text;
+    let spread = match has(0.05) && has(0.5) && has(0.95) && at(0.05) != at(0.95) {
+        true => format!(", median {}, 90% between {} and {}", at(0.5), at(0.05), at(0.95)),
+        false => String::new(),
+    };
+    if let (Some(horizon), Some(share)) = (&outcome.horizon, outcome.completed_mass) {
+        let when = if spread.is_empty() { spread } else { format!("; when it does{spread}") };
+        return Some(format!("happens by {horizon} in {} of worlds{when}", percent(share)));
+    }
+    let Some(mean) = outcome.mean else {
+        return (!spread.is_empty()).then(|| spread.trim_start_matches(", ").to_string());
+    };
+    if outcome.unit == "Bool" {
+        return Some(format!("true in {} of worlds", percent(mean)));
+    }
+    Some(format!("mean {}{}{spread}", number(mean), unit(&outcome.unit)))
 }
 
 fn about<'a>(all: &'a [Leverage], ranking: &'a Ranking) -> impl Iterator<Item = &'a Leverage> {
@@ -1121,6 +1157,34 @@ mod tests {
         assert_eq!(names.get("m.twin#body/then"), "m.twin#body/then");
         assert_eq!(said("false: Buy, true: Walk"), "Walk if true else Buy");
         assert_eq!(said("false: Buy, true: Buy or Wait"), "always Buy or Wait");
+    }
+
+    #[test]
+    fn an_outcome_reads_as_a_sentence() {
+        let point = |p, value, conditional| Quantile { p, value, pending: false, conditional };
+        let all = |values: [Value; 3], conditional| {
+            let points = [0.05, 0.5, 0.95].into_iter().zip(values);
+            points.map(|(p, v)| point(p, v, conditional)).collect::<Vec<_>>()
+        };
+        let plain = Outcome { horizon: None, completed_mass: None, ..outcome("-") };
+        let of = |unit: &str, mean, quantiles| {
+            summary(&Outcome { unit: unit.into(), mean, quantiles, ..plain.clone() })
+        };
+        let spread = all([json!(5), json!(12), json!(20)], false);
+        assert_eq!(
+            of("USD", Some(12.5), spread).unwrap(),
+            "mean 12.5 USD, median 12, 90% between 5 and 20"
+        );
+        assert_eq!(of("Bool", Some(0.25), vec![]).unwrap(), "true in 25.0% of worlds");
+        let same = all([json!(0.3), json!(0.3), json!(0.3)], false);
+        assert_eq!(of("Prob", Some(0.3), same).unwrap(), "mean 0.3");
+        assert_eq!(of("m.Sky", None, vec![]), None);
+        let dates = all([json!("2030-01-05"), json!("2030-02-01"), json!("2030-03-01")], true);
+        assert_eq!(
+            summary(&Outcome { mean: None, quantiles: dates, ..outcome("-") }).unwrap(),
+            "happens by 2030-06-01 in 80.0% of worlds; when it does, median 2030-02-01, \
+             90% between 2030-01-05 and 2030-03-01"
+        );
     }
 
     #[test]

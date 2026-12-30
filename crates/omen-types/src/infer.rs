@@ -29,6 +29,15 @@ pub struct Table {
     pub sampled: BTreeSet<SiteId>,
     /// Holes, with the type their place asks for.
     pub holes: BTreeMap<SiteId, Option<Ty>>,
+    /// Marked numbers and constants used where a probability belongs.
+    pub shares: BTreeSet<Share>,
+}
+
+/// A number written in this scope, or a constant that it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Share {
+    Site(SiteId),
+    Constant(SymbolId),
 }
 
 impl Table {
@@ -56,6 +65,7 @@ pub(crate) struct Body<'e, 'a> {
     facts: Vec<(Place, Interval)>,
     sampled: BTreeSet<SiteId>,
     holes: BTreeMap<SiteId, Option<Ty>>,
+    shares: BTreeSet<Share>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -152,6 +162,7 @@ impl<'e, 'a> Body<'e, 'a> {
             facts: Vec::new(),
             sampled: BTreeSet::new(),
             holes: BTreeMap::new(),
+            shares: BTreeSet::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -164,7 +175,14 @@ impl<'e, 'a> Body<'e, 'a> {
         for (site, want) in &self.holes {
             exprs[site.0 as usize] = want.clone().or(Some(Ty::Error));
         }
-        let table = Table { exprs, locals, consts, sampled: self.sampled, holes: self.holes };
+        let table = Table {
+            exprs,
+            locals,
+            consts,
+            sampled: self.sampled,
+            holes: self.holes,
+            shares: self.shares,
+        };
         (table, self.diagnostics)
     }
 
@@ -252,6 +270,7 @@ impl<'e, 'a> Body<'e, 'a> {
                     (Some(false), _) | (_, Some(false)) => Some(false),
                     _ => None,
                 };
+                self.share(expr);
                 self.refine(info, inside, "Prob", "0 <= self && self <= 1", expr)
             }
             Ty::Refined(id, base) if info.ty != *want => {
@@ -268,6 +287,21 @@ impl<'e, 'a> Body<'e, 'a> {
             _ => self.coerce_base(info, want, expr),
         };
         if result.ty.is_error() { result } else { Info { ty: want.clone(), ..result } }
+    }
+
+    /// Notes which numbers an expression hands on as a probability.
+    fn share(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::Symbol(id) => {
+                self.shares.insert(Share::Constant(*id));
+            }
+            ExprKind::Block { result, .. } => self.share(result),
+            ExprKind::Case { arms, .. } => arms.iter().for_each(|arm| self.share(&arm.body)),
+            _ if crate::sources::marker(expr).is_some() => {
+                self.shares.insert(Share::Site(expr.site));
+            }
+            _ => {}
+        }
     }
 
     fn probabilities(&self, law: &Info) -> bool {

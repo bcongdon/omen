@@ -34,7 +34,7 @@ pub use constant::{Const, civil_from_days, days_from_civil, parse_date, show_dat
 pub use credal::CredalSet;
 pub use feasible::{Constraint, Overflow, feasible};
 pub use graph::{EdgeKind, Graph, Input, Node, NodeId, NodeKind};
-pub use infer::Table;
+pub use infer::{Share, Table};
 pub use rational::Rational;
 pub use rows::{Label, Row};
 pub use sources::{Owner, Source};

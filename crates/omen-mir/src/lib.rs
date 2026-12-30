@@ -113,15 +113,24 @@ impl Compiled {
 
     /// The number a source marks and its type, when it marks a plain constant.
     pub fn constant(&self, source: SourceId) -> Option<(omen_types::Rational, String)> {
-        use omen_types::Owner;
+        use omen_types::{Owner, Share};
         let typed = &self.typed;
         let program = &typed.program;
+        // A number that serves as a probability stays one, whatever its type.
+        let schema = |ty: &omen_types::Ty, share: bool| match share {
+            true => "Prob".to_string(),
+            false => ty.schema(program),
+        };
+        let named = |id| typed.tables.values().any(|t| t.shares.contains(&Share::Constant(id)));
         if let Some((symbol, _)) = typed.declared.iter().find(|(_, s)| **s == source.0) {
             let hir::Definition::Const { value, .. } = &program.symbol(*symbol).def else {
                 return None;
             };
             let table = typed.tables.get(&Owner::Symbol(*symbol))?;
-            return Some((table.constant(value)?.number()?, table.ty(value).schema(program)));
+            return Some((
+                table.constant(value)?.number()?,
+                schema(table.ty(value), named(*symbol)),
+            ));
         }
         let ((owner, site), _) = typed.marked.iter().find(|(_, s)| **s == source.0)?;
         let body = match owner {
@@ -141,7 +150,10 @@ impl Compiled {
             if expr.site == *site {
                 let hir::ExprKind::Call { args, .. } = &expr.kind else { return None };
                 let value = table.constant(args.first()?)?.number()?;
-                return Some((value, table.ty(expr).schema(program)));
+                let whole =
+                    matches!(owner, Owner::Symbol(id) if expr.site == body.site && named(*id));
+                let share = whole || table.shares.contains(&Share::Site(*site));
+                return Some((value, schema(table.ty(expr), share)));
             }
             queue.extend(expr.children());
         }

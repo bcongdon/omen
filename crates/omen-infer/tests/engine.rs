@@ -899,6 +899,24 @@ report choice = compare_actions(EU, Buy, gain());
     assert_eq!((&*nothing.status, nothing.lo, nothing.worlds), ("skipped", None, 0));
 }
 
+/// 0.9 doubled is no probability, so the sweep ends at the largest one.
+#[test]
+fn a_number_used_as_a_probability_is_swept_inside_its_range() {
+    let (report, _) = run(r#"
+let often = guess(0.9, "named");
+policy Go(view: Unit) -> Bool { false }
+fn a() -> Bool { sample("a", Bernoulli(often), latent) }
+fn b() -> Bool {
+    sample("b", Bernoulli(if a() { guess(0.95, "inline") } else { 0 }), latent)
+}
+report choice = compare_actions(EU, Go, if decide @ now Go(()) && b() { 1 } else { 0 });
+"#);
+    for row in report.leverage.iter().filter(|l| l.sweep.is_some()) {
+        let sweep = row.sweep.as_ref().unwrap();
+        assert_eq!((&*sweep.status, sweep.lo, sweep.hi), ("stable", Some(0.5), Some(1.0)));
+    }
+}
+
 #[test]
 fn constants_past_the_cap_are_listed_as_skipped() {
     let names: Vec<String> = (0..34).map(|i| format!("c{i}")).collect();
