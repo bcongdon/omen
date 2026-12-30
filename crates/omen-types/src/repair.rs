@@ -228,7 +228,7 @@ impl Bodies<'_, '_> {
 
     /// Places worth trying other names at: holes, and values known too late.
     pub fn gaps(&self, diagnostics: &[Diagnostic]) -> Vec<Gap> {
-        let mut found = Vec::new();
+        let mut found: Vec<Gap> = Vec::new();
         for body in bodies(self.env.hir) {
             let file = &self.env.source(body.module).path;
             let table = &self.tables[&body.owner];
@@ -241,6 +241,10 @@ impl Bodies<'_, '_> {
                 };
                 let here = |e: &Expr| e.span.start == at.start && e.span.end == at.end;
                 let Some(expr) = find(body.expr, &here) else { continue };
+                // Every root that reaches a place reports it again.
+                if found.iter().any(|g| (&g.file, g.start, g.end) == (file, at.start, at.end)) {
+                    continue;
+                }
                 // Replacing an act or a draw would change what the model is about.
                 let acts =
                     |e: &Expr| matches!(e.kind, ExprKind::Decide { .. } | ExprKind::Perform { .. });

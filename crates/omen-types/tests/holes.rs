@@ -149,6 +149,21 @@ fn a_late_view_gets_the_same_suggestions() {
     assert_eq!(only.context["candidates"], "early, survey()");
 }
 
+/// The declaration and the report both find the same late view.
+#[test]
+fn each_name_is_offered_once() {
+    let (_, checked) = run("fn gain() -> Rat { go(demand()) }
+report r = compare_actions(EU, Go, gain());");
+    let found = errors(&checked);
+    let [late] = found.as_slice() else { panic!("{found:#?}") };
+    let mut offered = names(late);
+    assert!(offered.contains(&"survey()"), "{offered:?}");
+    let count = offered.len();
+    offered.sort();
+    offered.dedup();
+    assert_eq!(offered.len(), count);
+}
+
 #[test]
 fn a_late_part_of_a_view_is_blamed_alone() {
     let view = |view: &str| {
