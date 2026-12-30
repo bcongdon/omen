@@ -132,7 +132,7 @@ fn report_schema() -> Value {
 fn every_program_passes_its_own_tests() {
     let schema = jsonschema::validator_for(&report_schema()).unwrap();
     let names = [programs("tests/decision-theory"), programs("tests/corpus")].concat();
-    assert_eq!(names.len(), 11);
+    assert_eq!(names.len(), 12);
     for name in names {
         let response = json(&["test", &name]);
         assert_eq!(response["exit"], 0, "{name}");
@@ -142,7 +142,9 @@ fn every_program_passes_its_own_tests() {
         let source = std::fs::read_to_string(root().join(&name)).unwrap();
         let declared =
             source.lines().filter(|l| l.starts_with("check ") || l.starts_with("reject "));
-        assert_eq!(checks.len(), declared.count(), "{name}");
+        let roots: std::collections::BTreeSet<_> =
+            checks.iter().map(|c| c["root"].as_str().unwrap()).collect();
+        assert_eq!(roots.len(), declared.count(), "{name}");
         assert!(checks.iter().all(|c| c["status"] == "pass"), "{name}: {checks:#?}");
         let human = omen(&["test", &name]);
         let text = String::from_utf8(human.stdout).unwrap();
@@ -174,10 +176,10 @@ fn corpus_models_run_and_draw() {
         let nodes = drawn["graph"]["nodes"].as_array().unwrap();
         assert!(nodes.iter().any(|n| !n["summary"].is_null()), "{name}");
         let edges = drawn["graph"]["edges"].as_array().unwrap();
-        // Every path of the sizing model runs through arithmetic, which has no
-        // site to record.
+        // Every path of these two runs through arithmetic or a table, which
+        // has no site to record.
         let weighted = edges.iter().any(|e| !e["variance"].is_null());
-        assert_eq!(weighted, !name.contains("kelly"), "{name}");
+        assert_eq!(weighted, !name.contains("kelly") && !name.contains("endowment"), "{name}");
         // Human `run` names roots without their kind.
         for (op, wanted) in [("run", first.trim_start_matches("report:")), ("xray", first)] {
             let output = omen(&[&[op, &name][..], &flags].concat());
@@ -632,6 +634,13 @@ fn report_types_match_the_schema() {
             "scores": [{"policy": "a", "score": 1.0, "dominated": false}]}],
         "deltas": [{"root": "r", "stratum": stratum, "a": "a", "b": "b", "mean": 0.0,
             "se": 0.0, "win": 0.0, "tie": 1.0, "pairs": 1, "method": "crn"}],
+        "trajectories": [{"root": "r", "stratum": stratum, "policy": null, "unit": "USD",
+            "steps": [
+                {"at": "2030-02-01", "p05": 0.0, "p25": 0.5, "p50": 1.0, "p75": 1.5, "p95": 2.0,
+                    "mean": 1.0, "pending": 0.0},
+                {"at": 2, "p05": 0.0, "p25": 0.5, "p50": 1.0, "p75": 1.5, "p95": null,
+                    "mean": null, "pending": 0.1}],
+            "paths": [{"world": 0, "values": [1.0, null]}]}],
         "variance": [{"root": "r", "stratum": stratum, "policy": null, "group": "g",
             "sources": [], "estimate": null, "se": null, "method": "none"}],
         "leverage": [{"root": "r", "stratum": stratum, "source": "s", "rank": null,

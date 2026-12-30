@@ -85,7 +85,7 @@ Matches must be exhaustive and disjoint. All branches return a value.
 ## Not in the language
 
 - `else` is never optional, also at the end of an `else if` chain.
-- No loops, recursion, `return`, assignment or mutation. Use `fold`.
+- No loops, recursion, `return`, assignment or mutation. Use `fold`, `scan` or `map`.
 - No exponents (`1e6`), no `%`, no negative literals (use unary `-`).
 - Decimals need digits on both sides: `0.5` and `5.0`, never `.5` or `5.`.
 - `?` is a hole: legal to write, never legal to run. `omen check` says what belongs there.

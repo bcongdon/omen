@@ -14,6 +14,7 @@ pub mod report;
 mod run;
 mod session;
 pub mod snapshot;
+mod trajectory;
 
 /// For tests that no result depends on how work is divided.
 #[doc(hidden)]
@@ -81,6 +82,7 @@ pub fn respond_run(
                     graph = graph::weigh(&session, &root.id, &found);
                 }
                 report.outcomes.append(&mut found.outcomes);
+                report.trajectories.append(&mut found.trajectories);
                 report.rankings.append(&mut found.rankings);
                 report.deltas.append(&mut found.deltas);
                 report.variance.append(&mut found.variance);

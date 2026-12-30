@@ -401,3 +401,32 @@ report choice = compare_actions(EU, Hold, total());
     let row = |i: usize| format!("m.history#value/item{i}/field:stocks");
     assert!((0..4).all(|i| varied.contains(&row(i).as_str())), "{varied:?}");
 }
+
+#[test]
+fn scans_and_maps_match_their_definitions() {
+    passes(
+        r#"
+struct Fund { month: Date, cash: Rat }
+let rates = fact([1, 2, 0], "table"); let four = fact(4, "worked by hand");
+fn none() -> List<Int> { [] }
+fn step(f: Fund, m: Date) -> Fund { Fund { ..f, month: m, cash: f.cash * 2 } }
+check exact prefix { assert_eq(scan([1, 2, 1], 0, |a, x| a + x), [1, 1 + 2, 2 + 2]) }
+check exact doubled { assert_eq(map([1, 2, 1], |x| x * 2), [2, 2 + 2, 2]) }
+check exact empty { len(scan(none(), 0, |a, x| a + x)) == 0 && len(map(none(), |x| x)) == 0 }
+check exact last_state { scan(rates, 1, |a, x| a - x)[2] == fold(rates, 1, |a, x| a - x) }
+check exact pairs {
+    assert_eq(scan([1, 2], (0, 0), |s, x| { let (_, t) = s; (x, t + x) }), [(1, 1), (2, 1 + 2)])
+}
+check exact records {
+    let found = scan(months(now, date("2030-02-01")), Fund { month: now, cash: 1 }, |f, m| step(f, m));
+    map(found, |f| (f.month, f.cash)) == [(now, 2), (date("2030-02-01"), four)]
+}
+check exact outer_values { let k = 2; assert_eq(map([1, 2], |x| scan([x], k, |a, y| a * y)[0]), [2, 2 * 2]) }
+check exact drawn { assert_eq(expected(sum(map([1, 2], |k| sample(("k", k), UniformInt(0, 1), latent)))), 1) }
+check always one_draw {
+    let x = sample("x", UniformInt(0, 1), latent);
+    scan([1, 2], 0, |_, _| x)[0] == sample("x", UniformInt(0, 1), latent)
+}
+"#,
+    );
+}

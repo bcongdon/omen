@@ -46,5 +46,5 @@ cargo check --target wasm32-unknown-unknown -p omen-wasm
 ## Non-Negotiable Invariants
 
 - **Native & WASM determinism:** All core crates (`omen-diag` through `omen-infer`) must compile cleanly on both native and `wasm32-unknown-unknown` with zero ambient I/O, clocks, or OS randomness.
-- **Litmus & Corpus always green:** As phases come online, every applicable test in `tests/decision-theory/` (8 analytical games) and `tests/corpus/` (3 composed models) must pass, and so must `examples/`, which `README.md` quotes with its output.
+- **Litmus & Corpus always green:** As phases come online, every applicable test in `tests/decision-theory/` (8 analytical games) and `tests/corpus/` (4 composed models) must pass, and so must `examples/`, which `README.md` quotes with its output.
 - **No silent semantic shortcuts:** If a spec detail is ambiguous or seems broken during implementation, stop and surface it rather than silently weakening a type, linearity, filtration, or scenario rule.

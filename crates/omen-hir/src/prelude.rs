@@ -120,6 +120,8 @@ const TABLE: &[Entry] = &[
     entry("by", Function),
     entry("reached", Function),
     entry("fold", Function),
+    entry("scan", Function),
+    entry("map", Function),
     entry("max", Function),
     entry("min", Function),
     entry("abs", Function),

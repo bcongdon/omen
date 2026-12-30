@@ -105,6 +105,27 @@ enum Val {
     },
 }
 
+/// The three ways to go through a list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Loop {
+    /// The last state.
+    Fold,
+    /// Every state after the start.
+    Scan,
+    /// One result per item, without a state.
+    Map,
+}
+
+impl Loop {
+    fn name(self) -> &'static str {
+        match self {
+            Loop::Fold => "fold",
+            Loop::Scan => "scan",
+            Loop::Map => "map",
+        }
+    }
+}
+
 impl Val {
     fn leaf(grade: Grade) -> Val {
         Val::Leaf { grade, term: None }
@@ -1356,7 +1377,9 @@ impl<'c, 'a> Flow<'c, 'a> {
                 self.inexact_result(&mut grade, builtin.name(), expr);
                 Val::leaf(grade)
             }
-            "fold" => self.fold(args, expr, pc),
+            "fold" => self.fold(Loop::Fold, args, expr, pc),
+            "scan" => self.fold(Loop::Scan, args, expr, pc),
+            "map" => self.fold(Loop::Map, args, expr, pc),
             "get" => {
                 let values = self.eval_all(args, pc);
                 let index = values[1].total();
@@ -1446,15 +1469,24 @@ impl<'c, 'a> Flow<'c, 'a> {
 
     // ---- folds --------------------------------------------------------
 
-    fn fold(&mut self, args: &[Expr], expr: &Expr, pc: &Grade) -> Val {
+    fn fold(&mut self, kind: Loop, args: &[Expr], expr: &Expr, pc: &Grade) -> Val {
         let list = self.eval(&args[0], pc);
-        let start = self.eval(&args[1], pc);
-        let ExprKind::Lambda { params, body } = &args[2].kind else { return start };
+        let start = match kind {
+            Loop::Map => Val::leaf(Grade::default()),
+            _ => self.eval(&args[1], pc),
+        };
+        let step = &args[args.len() - 1];
+        let ExprKind::Lambda { params, body } = &step.kind else { return start };
+        let (state_name, item_name) = match params.as_slice() {
+            [item] => (None, *item),
+            [state, item] => (Some(*state), *item),
+            _ => return start,
+        };
         let (length, item, range) = match list {
             Val::List { length, item, range } => (length, *item, range),
             other => (other.total(), Val::leaf(other.total()), None),
         };
-        let name = self.frame.scope.local(params[1]).name.clone();
+        let name = self.frame.scope.local(item_name).name.clone();
         // Everything decided on one tick is known by that tick. The state
         // entering it was settled on the tick before.
         let symbol = |name: String, lo, hi| Symbol { name, origin: Origin::Loop, lo, hi };
@@ -1471,7 +1503,7 @@ impl<'c, 'a> Flow<'c, 'a> {
             (&item.total(), "items", EdgeKind::Value),
             (&pc.as_control(), "guard", EdgeKind::Control),
         ]);
-        let entry = self.node(NodeKind::Step, &args[2], name, &entering, inputs, &[], None);
+        let entry = self.node(NodeKind::Step, step, name, &entering, inputs, &[], None);
         // What depends on the step carries all of the step's sources, or the
         // graph would lose one when a result ignores the item or the start.
         let through = |mut value: Val| {
@@ -1515,9 +1547,14 @@ impl<'c, 'a> Flow<'c, 'a> {
         let mut result;
         let mut rounds = 0;
         loop {
-            self.frame.locals[params[0].0 as usize] = Some(state.clone());
-            self.frame.locals[params[1].0 as usize] = Some(item.clone());
+            if let Some(name) = state_name {
+                self.frame.locals[name.0 as usize] = Some(state.clone());
+            }
+            self.frame.locals[item_name.0 as usize] = Some(item.clone());
             result = self.eval(body, &inner);
+            if state_name.is_none() {
+                break;
+            }
             let mut next = result.clone();
             shift(&mut next, earlier, &self.clock);
             let next = Val::join(state.clone(), through(next));
@@ -1532,18 +1569,22 @@ impl<'c, 'a> Flow<'c, 'a> {
             }
         }
         shift(&mut result, range.map(|(_, hi)| hi), &self.clock);
-        let after = Val::join(start, result);
+        let after = if kind == Loop::Fold { Val::join(start, result) } else { result };
         let mut total = after.total().with(&length);
         total.deps.insert(entry);
         total.sources.extend(&entering.sources);
         let inputs = Self::inputs(&[(&total, "step", EdgeKind::Value)]);
-        let node = self.node(NodeKind::Fold, expr, "fold", &total, inputs, &[], None);
+        let node = self.node(NodeKind::Fold, expr, kind.name(), &total, inputs, &[], None);
         let mut after = after.joined(&length.as_control());
         after.map(&mut |g| {
             *g = std::mem::take(g).through(node);
             g.sources.extend(&total.sources);
         });
-        after
+        if kind == Loop::Fold {
+            return after;
+        }
+        strip_terms(&mut after, &|_| true);
+        Val::List { length, item: Box::new(after), range: None }
     }
 
     fn unsettled(&mut self, span: Span) {

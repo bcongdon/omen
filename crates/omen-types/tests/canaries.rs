@@ -1520,8 +1520,10 @@ fn a_list_of_resources_has_no_index() {
 #[test]
 fn a_constructor_is_checked_above_its_enum() {
     let toss = |reply: &str| {
-        format!("fn toss(p: Prob) -> Bool {{ sample(\"k\", {reply}, latent) }}
-        report a = probability(toss(1)); enum Reply {{ Pay, Refuse }}")
+        format!(
+            "fn toss(p: Prob) -> Bool {{ sample(\"k\", {reply}, latent) }}
+        report a = probability(toss(1)); enum Reply {{ Pay, Refuse }}"
+        )
     };
     accept(&toss("Bernoulli(p)"));
     refuse(&toss("Refuse(p)"), Code::EType, "Refuse(p)");
@@ -1530,4 +1532,76 @@ fn a_constructor_is_checked_above_its_enum() {
     let twice = "fn twice(h: Held) -> List<Held> { [h, h] }
         enum Held { One(Lot), Nothing } linear struct Lot { n: Int } report a = 1;";
     refuse(twice, Code::ELinear, "h");
+}
+
+#[test]
+fn a_scan_or_map_has_one_result_per_item() {
+    accept(&table("scan(xs, 0, |a, x| a + x)[2]"));
+    refuse(&table("scan(xs, 0, |a, x| a + x)[3]"), Code::ERefinement, "3");
+    accept(&table("map(xs, |x| x / 2)[2]"));
+    refuse(&table("map(xs, |x| x / 2)[3]"), Code::ERefinement, "3");
+    accept(&table("sum(map(Log, |x| 1 - x))"));
+    // A length known only at run time proves no index.
+    refuse(&table("map(Log, |x| x)[0]"), Code::ERefinement, "0");
+    // The state keeps the type of the start, and dates may differ from it.
+    let pair = "|s, x| { let (t, day) = s; (t + x, day + 1.Days) }";
+    accept(&table(&format!("let (t, _) = scan([1, 2], (0, now), {pair})[0]; t")));
+    accept(
+        "fn f(xs: List<Rat>) -> List<USD> { map(xs, |x| x * 1.USD) } report r = sum(f([1, 2]));",
+    );
+}
+
+#[test]
+fn a_scan_or_map_refuses_what_it_cannot_walk() {
+    for (expr, at) in [
+        ("map(now, |x| x)", "now"),
+        ("scan(now, 0, |a, x| a)", "now"),
+        ("map(xs, 1)", "1"),
+        ("map(xs, |a, x| a)", "|a, x| a"),
+        ("scan(xs, 0, |x| x)", "|x| x"),
+        ("scan(xs, 0, |a, x| true)", "true"),
+    ] {
+        refuse(&table(expr), Code::EType, at);
+    }
+    // A list of every state would hold one resource many times.
+    let lots = |expr: &str| format!("{LOT}report r = len({expr});");
+    refuse(&lots("map([grant()], |l| sell(l))"), Code::ELinear, "[grant()]");
+    refuse(&lots("map([1, 2], |n| grant())"), Code::ELinear, "|n| grant()");
+    refuse(&lots("scan([1, 2], grant(), |l, n| l)"), Code::ELinear, "|l, n| l");
+    let twice = format!("{LOT}report r = {{ let l = grant(); map([1, 2], |n| sell(l)) }};");
+    refuse(&twice, Code::ELinear, "l");
+}
+
+/// As in `fold`, a result carries every source of the items it passed.
+#[test]
+fn a_scan_or_map_keeps_the_sources_of_its_items() {
+    let ask = |from: &str, expr: &str| {
+        format!("{TABLE}fn f() -> Rat / {{{from}}} {{ {expr}[0] }} report r = expected(f());")
+    };
+    let start = |kind: &str| format!("scan([1, 2], {kind}(0.5, \"c\"), |_, _| fact(0.5, \"c\"))");
+    accept(&ask("Fact", "map(xs, |x| x)"));
+    accept(&ask("Fact", &start("fact")));
+    for expr in ["map(rows, |r| r.bonds)", &start("guess")] {
+        accept(&ask("Fact, Guess", expr));
+        refuse(&ask("Fact", expr), Code::EProvenance, "Rat / {Fact}");
+    }
+}
+
+/// Seeing any step means seeing the draws behind all of them.
+#[test]
+fn a_scan_or_map_is_as_hidden_as_its_steps() {
+    let ask = |walk: &str, event: &str| {
+        let coin = format!("sample((\"c\", k), Bernoulli(guess(0.5, \"fair\")), {event})");
+        let expr = walk.replace("coin", &coin);
+        format!(
+            "{}report r = under(CDT, EU, Go, pay(decide @ now Go({expr}[0])));",
+            TRADE.replace("sensor scan", "sensor look")
+        )
+    };
+    for walk in ["map([1, 2], |k| coin)", "scan([1, 2], false, |s, k| s || coin)"] {
+        accept(&ask(walk, "now"));
+        let checked = run(&[("m.omn", &ask(walk, "latent"))]);
+        let codes: Vec<Code> = checked.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(codes, [Code::EClairvoyance], "{}", shown(&checked));
+    }
 }

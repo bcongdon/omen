@@ -556,6 +556,12 @@ pub enum Op {
     },
     /// The premise of `when` is false.
     Vacuous,
+    // Later additions go last. The place of an instruction is part of every
+    // digest, and so of every replay token.
+    /// `list, start`. The state after each item, as a list.
+    Scan(CodeId),
+    /// `list`. The result for each item, as a list.
+    Map(CodeId),
 }
 
 impl Op {
@@ -573,8 +579,8 @@ impl Op {
     /// The block this instruction runs, and how many values it passes.
     pub fn block(&self) -> Option<(CodeId, u32)> {
         Some(match self {
-            Op::Fold(code) => (*code, 2),
-            Op::Monotone(code) => (*code, 1),
+            Op::Fold(code) | Op::Scan(code) => (*code, 2),
+            Op::Map(code) | Op::Monotone(code) => (*code, 1),
             Op::Reduce(_, code, _) | Op::Belief(code, _) | Op::Oracle(code, _) => (*code, 0),
             Op::Stratify(_, code, _) | Op::Prior(_, code, _) | Op::Natural(_, code) => (*code, 0),
             _ => return None,

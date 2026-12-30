@@ -1,0 +1,152 @@
+// A fictional endowment picks a mix of stocks and bonds and pays grants for six years.
+// How large the requests will be has no odds, so the choice limits the worst regret.
+// Every number is invented, and money is in thousands. Run at 2030-01-01.
+enum Mix { Cautious, Balanced, Growth }
+enum GrantDemand { Low, High }
+struct Month { stocks: Real, bonds: Real }
+struct Campaign { gifts: USD, costs: USD }
+struct Fund { month: Date, invested: USD, cash: USD, unmet: USD }
+let last_month = date("2035-12-01");
+let year_long = fact(12, "months in a year");
+// Four invented years of monthly returns. Rows stay whole and in order when resampled.
+let history = fact(
+    [
+        Month { stocks: -0.058, bonds: 0.018 },
+        Month { stocks: 0.022, bonds: -0.007 },
+        Month { stocks: 0.053, bonds: 0.006 },
+        Month { stocks: -0.022, bonds: -0.002 },
+        Month { stocks: -0.063, bonds: 0.008 },
+        Month { stocks: 0.000, bonds: -0.008 },
+        Month { stocks: 0.027, bonds: 0.009 },
+        Month { stocks: 0.058, bonds: -0.003 },
+        Month { stocks: -0.057, bonds: 0.012 },
+        Month { stocks: -0.061, bonds: 0.005 },
+        Month { stocks: 0.038, bonds: 0.000 },
+        Month { stocks: 0.027, bonds: -0.010 },
+        Month { stocks: 0.080, bonds: 0.006 },
+        Month { stocks: 0.052, bonds: 0.003 },
+        Month { stocks: -0.002, bonds: 0.016 },
+        Month { stocks: -0.010, bonds: -0.006 },
+        Month { stocks: 0.131, bonds: 0.004 },
+        Month { stocks: -0.011, bonds: 0.004 },
+        Month { stocks: -0.036, bonds: 0.001 },
+        Month { stocks: -0.053, bonds: 0.000 },
+        Month { stocks: 0.008, bonds: 0.000 },
+        Month { stocks: 0.011, bonds: -0.008 },
+        Month { stocks: -0.014, bonds: -0.013 },
+        Month { stocks: 0.000, bonds: -0.006 },
+        Month { stocks: 0.017, bonds: 0.005 },
+        Month { stocks: 0.038, bonds: 0.015 },
+        Month { stocks: 0.058, bonds: 0.009 },
+        Month { stocks: 0.014, bonds: 0.010 },
+        Month { stocks: -0.086, bonds: 0.007 },
+        Month { stocks: 0.038, bonds: 0.006 },
+        Month { stocks: -0.067, bonds: 0.000 },
+        Month { stocks: -0.005, bonds: 0.006 },
+        Month { stocks: -0.070, bonds: 0.017 },
+        Month { stocks: 0.003, bonds: -0.005 },
+        Month { stocks: -0.035, bonds: -0.009 },
+        Month { stocks: 0.014, bonds: 0.019 },
+        Month { stocks: 0.167, bonds: 0.001 },
+        Month { stocks: 0.001, bonds: 0.009 },
+        Month { stocks: 0.045, bonds: 0.008 },
+        Month { stocks: -0.062, bonds: -0.014 },
+        Month { stocks: -0.011, bonds: 0.025 },
+        Month { stocks: 0.036, bonds: 0.017 },
+        Month { stocks: -0.001, bonds: 0.000 },
+        Month { stocks: 0.022, bonds: 0.006 },
+        Month { stocks: 0.008, bonds: -0.001 },
+        Month { stocks: -0.047, bonds: -0.011 },
+        Month { stocks: 0.031, bonds: -0.003 },
+        Month { stocks: -0.037, bonds: 0.002 }
+    ],
+    "invented monthly returns"
+);
+// Two campaigns went the same way. They are two rows, so that result is twice as likely.
+let campaigns = fact(
+    [
+        Campaign { gifts: 900.USD, costs: 200.USD },
+        Campaign { gifts: 600.USD, costs: 150.USD },
+        Campaign { gifts: 600.USD, costs: 150.USD },
+        Campaign { gifts: 100.USD, costs: 250.USD }
+    ],
+    "invented campaign results, in thousands"
+);
+let endowment = fact(20000.USD, "opening balance sheet, in thousands");
+let reserve = fact(1500.USD, "opening balance sheet, in thousands");
+let base_grants = guess(100.USD, "monthly grants in a quiet year, in thousands");
+let surge = guess(3.7, "a hard year multiplies requests");
+let hardship = preference(12, "a dollar of unmet grants counts twelve times");
+policy Allocation(view: Unit) -> Mix { Balanced }
+
+fn share(mix: Mix) -> Prob {
+    match mix {
+        Cautious => fact(0.2, "investment policy"),
+        Balanced => fact(0.6, "investment policy"),
+        Growth => fact(0.95, "investment policy")
+    }
+}
+fn grants() -> USD {
+    match scenario(GrantDemand) {
+        Low => base_grants,
+        High => base_grants * surge
+    }
+}
+fn returns(m: Date, stocks: Prob) -> Real {
+    let row = bootstrap_window(("returns", year(m)), history, year_long, latent)[month(m) - 1];
+    stocks * row.stocks + (1 - stocks) * row.bonds
+}
+fn raised(m: Date) -> USD {
+    if month(m) == 1 {
+        let c = campaigns[sample(("campaign", year(m)), UniformIndex(campaigns), m)];
+        c.gifts - c.costs
+    } else {
+        0.USD
+    }
+}
+fn grow(f: Fund, m: Date, stocks: Prob) -> Fund {
+    Fund {
+        ..f,
+        month: m,
+        invested: f.invested * (1 + returns(m, stocks)),
+        cash: f.cash + raised(m)
+    }
+}
+fn pay(f: Fund, due: USD) -> Fund {
+    let sold = min(f.invested, max(0.USD, due - f.cash));
+    let paid = min(due, f.cash + sold);
+    Fund {
+        ..f,
+        invested: f.invested - sold,
+        cash: f.cash + sold - paid,
+        unmet: f.unmet + due - paid
+    }
+}
+fn path(mix: Mix) -> List<Fund> {
+    let opening = Fund { month: now, invested: endowment, cash: reserve, unmet: 0.USD };
+    let (stocks, due) = (share(mix), grants());
+    scan(months(now, last_month), opening, |f, m| pay(grow(f, m, stocks), due))
+}
+fn worth(f: Fund) -> USD { f.invested + f.cash }
+fn terminal_value() -> USD {
+    fold(path(decide @ now Allocation(())), 0.USD, |_, f| worth(f) - hardship * f.unmet)
+}
+report choice = compare_actions(MinimaxRegret, Allocation, terminal_value());
+report balance = by_scenario(GrantDemand, map(path(Balanced), |f| (f.month, worth(f))));
+xray choice;
+
+check always never_overdrawn {
+    fold(path(Growth), true, |ok, f| ok && f.cash >= 0.USD && f.invested >= 0.USD)
+}
+check possible keeps_paying { fold(path(Balanced), 0.USD, |_, f| f.unmet) == 0.USD }
+check possible high_demand_runs_dry {
+    scenario(GrantDemand) == Low || fold(path(Growth), 0.USD, |_, f| f.unmet) > 0.USD
+}
+check exact twin_campaigns_count_twice {
+    assert_eq(
+        probability(
+            campaigns[sample("one", UniformIndex(campaigns), now)].gifts == campaigns[1].gifts
+        ),
+        0.5
+    )
+}

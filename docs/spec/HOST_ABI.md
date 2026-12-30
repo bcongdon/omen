@@ -54,7 +54,7 @@ The standalone JSON Schema below defines the report field. Every key is required
  "$schema":"https://json-schema.org/draft/2020-12/schema",
  "$id":"https://omen.invalid/v0/RunReport.schema.json",
  "type":"object","additionalProperties":false,
- "required":["abi","engine","modelDigest","dataDigest","asOf","seed","worlds","sources","outcomes","rankings","deltas","variance","leverage","checks","inference"],
+ "required":["abi","engine","modelDigest","dataDigest","asOf","seed","worlds","sources","outcomes","trajectories","rankings","deltas","variance","leverage","checks","inference"],
  "properties":{
   "abi":{"const":"omen/0"},
   "engine":{"type":"string"},
@@ -65,6 +65,7 @@ The standalone JSON Schema below defines the report field. Every key is required
   "worlds":{"type":"integer","minimum":0},
   "sources":{"type":"array","items":{"$ref":"#/$defs/source"}},
   "outcomes":{"type":"array","items":{"$ref":"#/$defs/outcome"}},
+  "trajectories":{"type":"array","items":{"$ref":"#/$defs/trajectory"}},
   "rankings":{"type":"array","items":{"$ref":"#/$defs/ranking"}},
   "deltas":{"type":"array","items":{"$ref":"#/$defs/delta"}},
   "variance":{"type":"array","items":{"$ref":"#/$defs/variance"}},
@@ -98,6 +99,25 @@ The standalone JSON Schema below defines the report field. Every key is required
     "se":{"anyOf":[{"type":"number"},{"type":"null"}]},
     "quantiles":{"type":"array","items":{"$ref":"#/$defs/quantile"}},
     "sources":{"type":"array","items":{"type":"string"}}}},
+  "trajectory":{"type":"object","additionalProperties":false,"required":["root","stratum","policy","unit","steps","paths"],
+   "properties":{"root":{"type":"string"},
+    "stratum":{"type":"array","items":{"type":"string"}},
+    "policy":{"anyOf":[{"type":"string"},{"type":"null"}]},
+    "unit":{"type":"string"},
+    "steps":{"type":"array","minItems":1,"items":{"$ref":"#/$defs/step"}},
+    "paths":{"type":"array","maxItems":25,"items":{"$ref":"#/$defs/path"}}}},
+  "step":{"type":"object","additionalProperties":false,"required":["at","p05","p25","p50","p75","p95","mean","pending"],
+   "properties":{"at":{"anyOf":[{"type":"string"},{"type":"integer"}]},
+    "p05":{"anyOf":[{"type":"number"},{"type":"null"}]},
+    "p25":{"anyOf":[{"type":"number"},{"type":"null"}]},
+    "p50":{"anyOf":[{"type":"number"},{"type":"null"}]},
+    "p75":{"anyOf":[{"type":"number"},{"type":"null"}]},
+    "p95":{"anyOf":[{"type":"number"},{"type":"null"}]},
+    "mean":{"anyOf":[{"type":"number"},{"type":"null"}]},
+    "pending":{"type":"number","minimum":0,"maximum":1}}},
+  "path":{"type":"object","additionalProperties":false,"required":["world","values"],
+   "properties":{"world":{"type":"integer","minimum":0},
+    "values":{"type":"array","items":{"anyOf":[{"type":"number"},{"type":"null"}]}}}},
   "ranking":{"type":"object","additionalProperties":false,"required":["root","stratum","theory","rule","best","scores"],
    "properties":{"root":{"type":"string"},
     "stratum":{"type":"array","items":{"type":"string"}},
@@ -179,6 +199,14 @@ The standalone JSON Schema below defines the report field. Every key is required
 }
 ~~~
 
+## Trajectories [v0-core]
+
+A report of type `List<(Date, T)>` or `List<(Int, T)>`, where `T` is a number or `By<H,T>`, gives one entry of `trajectories` per stratum and no outcome. `at` is an ISO date or an integer and increases. `unit` is the unit of `T`.
+
+`steps` summarizes all worlds by weight. A quantile that falls among pending worlds is null, `mean` is null while any world is pending, and `pending` is always a number. `paths` holds worlds 0 to 24 whole, without those of weight zero, and with null for a pending step. One `world` number names one world in every trajectory of a report, whatever the stratum, policy, root or number of worlds. A path that no draw affects has `paths` empty. `policy` is null in this version.
+
+If the times are empty, do not increase or differ between worlds, the report has a blank outcome and W-INCONCLUSIVE instead. One report keeps at most 50000000 numbers over all worlds, steps and strata, and more is E-BUDGET.
+
 ## XRay.schema.json [v0-core]
 
 Extract reachable typed MIR before destructive optimization. Represent bounded loops as a single fold node with an acyclic step summary or unroll into ordered steps. Never emit a feedback edge. Use a stable digest of module, qualified declaration, instantiation and named binding or normalized AST child path, excluding trivia and byte offsets. Anonymous sibling insertion may change paths. Site records a relative file and byte interval. Provenance lists source IDs from the ledger, also represented by source nodes with those IDs. Edges go from dependency to consumer. Linkage uses a common policy node feeding shadow and act, never a backward action-to-predictor arrow. Mark causal=true only for declared structural dependencies. Evidence and information links are distinct.
@@ -258,7 +286,7 @@ Validate unique IDs, reachable roots, endpoint integrity and acyclicity with a t
 
 Front end feeds MIR, VM consumes verified bytecode, inference drives VM through a typed operation interface. Drivers assemble this pipeline. Keep phase-local IDs out of wire formats. Immutable snapshot and posterior banks outlive arenas. Copy only owned report scalars, traces and necessary checkpoints before arena reset. Use deterministic chunk reductions. Benchmark 100000 discrete-event worlds on a named model, machine, build and seed, reporting compile, update and simulation separately. Tens of milliseconds is a goal, not a measured result. No JIT prerequisite.
 
-Canary–Cluster–Verify is Omen's proposed change process. Start with a smallest failing program and expected span or result. Change the owning phase and run its tests. Then run all golden compile failures, finite run passes, both anonymous corpus models, schema validation, formatter idempotence and native/WASM trace parity. Record semantic changes in numbered ADRs with rejected alternatives and migration tests. Generate guide signatures and skill examples from one registry. A drift test parses each example, checks mentioned codes and compares embedded cards to source.
+Canary–Cluster–Verify is Omen's proposed change process. Start with a smallest failing program and expected span or result. Change the owning phase and run its tests. Then run all golden compile failures, finite run passes, all corpus models, schema validation, formatter idempotence and native/WASM trace parity. Record semantic changes in numbered ADRs with rejected alternatives and migration tests. Generate guide signatures and skill examples from one registry. A drift test parses each example, checks mentioned codes and compares embedded cards to source.
 
 ## Analysis extensions [v1-solver]
 

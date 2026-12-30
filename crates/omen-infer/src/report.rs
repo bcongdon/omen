@@ -23,6 +23,7 @@ wire! {
         worlds: u64,
         sources: Vec<SourceRow>,
         outcomes: Vec<Outcome>,
+        trajectories: Vec<Trajectory>,
         rankings: Vec<Ranking>,
         deltas: Vec<Delta>,
         variance: Vec<Variance>,
@@ -61,6 +62,34 @@ wire! {
         se: Option<f64>,
         quantiles: Vec<Quantile>,
         sources: Vec<String>,
+    }
+    /// A quantity over time, in place of an outcome.
+    Trajectory {
+        root: String,
+        stratum: Vec<String>,
+        policy: Option<String>,
+        unit: String,
+        steps: Vec<Step>,
+        /// Whole worlds. One number names the same world in every trajectory.
+        paths: Vec<SamplePath>,
+    }
+    /// The spread over all worlds at one time. A quantile that falls among
+    /// pending worlds is null, and so is the mean while any world is pending.
+    Step {
+        /// An ISO date or an integer.
+        at: Value,
+        p05: Option<f64>,
+        p25: Option<f64>,
+        p50: Option<f64>,
+        p75: Option<f64>,
+        p95: Option<f64>,
+        mean: Option<f64>,
+        pending: f64,
+    }
+    SamplePath {
+        world: u64,
+        /// One entry per step, null while pending.
+        values: Vec<Option<f64>>,
     }
     Ranking {
         root: String,

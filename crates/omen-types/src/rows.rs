@@ -582,14 +582,17 @@ impl<'c, 'a> Rows<'c, 'a> {
                             count
                         })
                     }
-                    ExprKind::Builtin(b) if b.name() == "fold" && args.len() == 3 => {
-                        let step = self.acts(&args[2], policy);
+                    ExprKind::Builtin(b)
+                        if matches!((b.name(), args.len()), ("fold" | "scan", 3) | ("map", 2)) =>
+                    {
+                        let (step, before) = args.split_last().expect("a step");
+                        let step = self.acts(step, policy);
                         let times = match &args[0].kind {
                             ExprKind::List(items) => items.len() as u32,
                             _ => MANY,
                         };
                         let step = if step == 0 { 0 } else { step.saturating_mul(times) };
-                        return sum(args[..2].iter().collect()).saturating_add(step);
+                        return sum(before.iter().collect()).saturating_add(step);
                     }
                     _ => self.acts(callee, policy),
                 };

@@ -1014,13 +1014,18 @@ impl<'t> Lower<'t> {
             "window" => self.pure(args, Pure::Window),
             "UniformIndex" => self.pure(args, Pure::UniformIndex),
             "WeightedIndex" => self.pure(args, Pure::WeightedIndex),
-            "fold" => {
-                self.all(&args[..2]);
-                let Some((params, body)) = lambda(&args[2]) else {
-                    return self.bug(self.home, args[2].span, "a fold has no step");
+            "fold" | "scan" | "map" => {
+                let (step, before) = args.split_last().expect("a loop has a step");
+                self.all(before);
+                let Some((params, body)) = lambda(step) else {
+                    return self.bug(self.home, step.span, "a loop has no step");
                 };
                 let step = self.block(&params, &body);
-                self.emit(Op::Fold(step));
+                self.emit(match name {
+                    "fold" => Op::Fold(step),
+                    "scan" => Op::Scan(step),
+                    _ => Op::Map(step),
+                });
             }
             "monotone_increasing" => {
                 self.expr(&args[0]);

@@ -668,6 +668,18 @@ impl Walk<'_> {
                 }
                 push(state, start.max(result));
             }
+            Op::Scan(step) => {
+                (0..2).try_for_each(|_| free(state))?;
+                block(state, *step, 2)?;
+                replayed(*step)?;
+                push(state, Use::Free);
+            }
+            Op::Map(step) => {
+                free(state)?;
+                block(state, *step, 1)?;
+                replayed(*step)?;
+                push(state, Use::Free);
+            }
             Op::Monotone(step) => {
                 free(state)?;
                 block(state, *step, 1)?;

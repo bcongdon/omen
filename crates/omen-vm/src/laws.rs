@@ -78,16 +78,6 @@ fn last_start(args: &[Val]) -> Run<i64> {
     Ok(length - count)
 }
 
-/// Equality of laws, quick for two uses of one list.
-pub(crate) fn alike(a: &Dist, b: &Dist) -> bool {
-    if let (Dist::Named(Law::WindowStart, a), Dist::Named(Law::WindowStart, b)) = (a, b)
-        && let ([Val::List(xs), n], [Val::List(ys), m]) = (a.as_slice(), b.as_slice())
-    {
-        return n == m && (Arc::ptr_eq(xs, ys) || xs == ys);
-    }
-    a == b
-}
-
 /// The outcomes and weights of a `Categorical`.
 fn table(args: &[Val]) -> Run<(&[Val], &[Val])> {
     let (outcomes, weights) = (items(&args[0])?, items(&args[1])?);

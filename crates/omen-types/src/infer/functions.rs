@@ -259,7 +259,7 @@ impl Body<'_, '_> {
         }
     }
 
-    fn unrestricted(&mut self, item: &Ty, span: Span) -> bool {
+    pub(super) fn unrestricted(&mut self, item: &Ty, span: Span) -> bool {
         if self.env.usage(item) == Usage::Unrestricted {
             return true;
         }

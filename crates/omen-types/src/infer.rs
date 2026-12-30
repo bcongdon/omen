@@ -517,7 +517,7 @@ impl<'e, 'a> Body<'e, 'a> {
                 span,
                 "Nothing here gives this lambda its parameter types.",
                 "unsolved parameters",
-                |d| d.help("Pass it directly to `fold`, or declare a function."),
+                |d| d.help("Pass it directly to `fold`, `scan` or `map`, or declare a function."),
             ),
             ExprKind::Tuple(items) => {
                 let hints = match hint {
@@ -1717,7 +1717,7 @@ impl<'e, 'a> Body<'e, 'a> {
             | "probability" | "never" | "oracle" | "Some" | "Reached" | "variance" | "stddev"
             | "exp" | "ln" | "sqrt" | "normal_cdf" | "normal_icdf" | "abs" | "floor" | "ceil"
             | "round" | "sum" | "len" | "year" | "month" | "day" | "weekday" | "UniformIndex" => 1,
-            "window" | "weekdays" | "fold" | "sample" | "calibrated" | "assume_prior"
+            "window" | "weekdays" | "fold" | "scan" | "sample" | "calibrated" | "assume_prior"
             | "within" | "compare_actions" => 3,
             "ar1" | "bootstrap_window" | "measure" | "under" => 4,
             _ => 2,
@@ -1871,6 +1871,8 @@ impl<'e, 'a> Body<'e, 'a> {
                 self.env.info(Ty::Bool)
             }
             "fold" => self.fold(args, hint),
+            "scan" => self.scan(args, hint),
+            "map" => self.map(args, hint),
             "max" | "min" => {
                 let a = self.infer(&args[0], hint);
                 let b = self.infer(&args[1], hint);
@@ -2325,6 +2327,60 @@ impl<'e, 'a> Body<'e, 'a> {
         policy
     }
 
+    /// `scan(items, start, |state, item| next)`: every state after the start.
+    fn scan(&mut self, args: &[Expr], hint: Option<&Ty>) -> Info {
+        let want = match hint {
+            Some(Ty::List(state)) => Some((**state).clone()),
+            _ => None,
+        };
+        let state = self.fold(args, want.as_ref()).ty;
+        self.per_item(&args[0], state, &args[2])
+    }
+
+    /// `map(items, |item| result)`.
+    fn map(&mut self, args: &[Expr], hint: Option<&Ty>) -> Info {
+        let items = self.infer(&args[0], None);
+        let item = match &items.ty {
+            Ty::List(item) => (**item).clone(),
+            Ty::Error => Ty::Error,
+            other => self.mismatch(&Ty::list(Ty::Hole), &other.clone(), args[0].span).ty,
+        };
+        let ExprKind::Lambda { params, body } = &args[1].kind else {
+            let message = "`map` takes a lambda written in place.";
+            return self.report(Code::EType, args[1].span, message, "expected a lambda", |d| {
+                d.help("Write `map(items, |item| result)`.")
+            });
+        };
+        let [param] = params.as_slice() else {
+            let message = "The lambda of a `map` takes one item.";
+            return self.fail(Code::EType, args[1].span, message, "expected one parameter");
+        };
+        self.locals[param.0 as usize] = Some(self.env.info(item));
+        let result = match hint {
+            Some(Ty::List(want)) if !want.has(&|t| *t == Ty::Hole) => self.check(body, want),
+            _ => self.infer(body, None),
+        };
+        self.infos[args[1].site.0 as usize] = Some(self.env.info(result.ty.clone()));
+        self.per_item(&args[0], result.ty, &args[1])
+    }
+
+    /// A list with one result for each item of `items`.
+    fn per_item(&mut self, items: &Expr, result: Ty, step: &Expr) -> Info {
+        let known = self.infos[items.site.0 as usize].clone();
+        let source = known.as_ref().and_then(|i| match &i.ty {
+            Ty::List(item) | Ty::Vec(item, _) => Some((**item).clone()),
+            _ => None,
+        });
+        let Some(source) = source.filter(|_| !result.is_error()) else {
+            return self.env.info(Ty::Error);
+        };
+        if !self.unrestricted(&source, items.span) || !self.unrestricted(&result, step.span) {
+            return self.env.info(Ty::Error);
+        }
+        let len = known.map(|i| i.len).unwrap_or_default();
+        Info { len, ..self.env.info(Ty::list(result)) }
+    }
+
     fn fold(&mut self, args: &[Expr], hint: Option<&Ty>) -> Info {
         let items = self.infer(&args[0], None);
         let item = match &items.ty {
@@ -2335,14 +2391,14 @@ impl<'e, 'a> Body<'e, 'a> {
         };
         let ExprKind::Lambda { params, body } = &args[2].kind else {
             self.infer(&args[1], None);
-            let message = "The step of a `fold` is a lambda written in place.";
+            let message = "The step is a lambda written in place.";
             return self.report(Code::EType, args[2].span, message, "expected a lambda", |d| {
                 d.help("Write `fold(items, start, |acc, item| next)`.")
             });
         };
         if params.len() != 2 {
             self.infer(&args[1], None);
-            let message = "The step of a `fold` takes the accumulator and the item.";
+            let message = "The step takes the accumulator and the item.";
             return self.fail(Code::EType, args[2].span, message, "expected two parameters");
         }
         let start = match hint {

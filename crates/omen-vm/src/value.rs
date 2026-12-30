@@ -204,8 +204,8 @@ impl PartialEq for Val {
             (Val::Product(a), Val::Product(b))
             | (Val::List(a), Val::List(b))
             | (Val::Strata(a), Val::Strata(b))
-            | (Val::Table(a), Val::Table(b)) => a == b,
-            (Val::Law(a), Val::Law(b)) => a == b,
+            | (Val::Table(a), Val::Table(b)) => Arc::ptr_eq(a, b) || a == b,
+            (Val::Law(a), Val::Law(b)) => Arc::ptr_eq(a, b) || a == b,
             (Val::Event(a, x), Val::Event(b, y)) => a == b && x == y,
             (Val::By(a), Val::By(b)) => a.1 == b.1,
             (Val::Series(a), Val::Series(b)) => a == b,

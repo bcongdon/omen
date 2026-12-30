@@ -8,6 +8,7 @@ use crate::engine::{
 };
 use crate::report::*;
 use crate::session::Session;
+use crate::trajectory::{self, Axis, Shape};
 use omen_diag::{Code, Diagnostic, Phase};
 use omen_mir::{CodeId, Layout, Root, SourceId, TypeId};
 use omen_types::show_date;
@@ -25,6 +26,7 @@ const REPLICATES: usize = 200;
 #[derive(Default)]
 pub struct Findings {
     pub outcomes: Vec<Outcome>,
+    pub trajectories: Vec<Trajectory>,
     pub rankings: Vec<Ranking>,
     pub deltas: Vec<Delta>,
     pub variance: Vec<Variance>,
@@ -114,10 +116,39 @@ impl Reporter<'_> {
             return Ok(());
         }
         let setup = Setup { scales: None, beliefs: true };
-        let body = |machine: &mut omen_vm::Machine<'_>, index: usize| {
+        let visit = |machine: &mut omen_vm::Machine<'_>, index: usize| {
             machine.set_focus(&cells[index]);
             let value = machine.call(code, &[])?;
-            let value = pick(value, &cells[index]).ok_or_else(lost)?;
+            pick(value, &cells[index]).ok_or_else(lost)
+        };
+        if let Some(shape) = trajectory::shape(module, ty) {
+            // A path is long, so each world keeps only its numbers.
+            let axes: Vec<Axis> = cells.iter().map(|_| Axis::default()).collect();
+            let count = self.engine.worlds.saturating_mul(cells.len() as u64);
+            let body = |machine: &mut omen_vm::Machine<'_>, index: usize| {
+                let value = visit(machine, index)?;
+                let weight = machine.weight().to_f64();
+                let walk = if weight > 0.0 { axes[index].read(&value, count)? } else { None };
+                Ok(((weight, walk), machine.beliefs().to_vec()))
+            };
+            let found = self.engine.population(&cells, &setup, body);
+            let found = found.map_err(|fault| (fault, Vec::new()))?;
+            for ((cell, axis), worlds) in cells.iter().zip(&axes).zip(found) {
+                let stratum = self.engine.stratum(cell);
+                let (walks, beliefs): (Vec<_>, Vec<_>) = worlds.items.into_iter().unzip();
+                let weights: Vec<f64> = walks.iter().map(|(weight, _)| *weight).collect();
+                self.engine.assess(&worlds.evidence, &weights, stratum.clone());
+                if weights.iter().sum::<f64>() <= 0.0 {
+                    return Err((self.engine.calc().no_support(), stratum));
+                }
+                let drawn = trajectory::summarize(module, shape, axis, &walks, true);
+                self.trajectory(ty, drawn, stratum.clone());
+                analysis::unresolved(self, &stratum, &beliefs);
+            }
+            return Ok(());
+        }
+        let body = |machine: &mut omen_vm::Machine<'_>, index: usize| {
+            let value = visit(machine, index)?;
             Ok((machine.weight().to_f64(), value, machine.beliefs().to_vec()))
         };
         let found = self.engine.population(&cells, &setup, body);
@@ -134,6 +165,38 @@ impl Reporter<'_> {
             self.sampled(ty, &sample, &beliefs, stratum.clone(), cells.len() == 1)
                 .map_err(|fault| (fault, stratum))?;
         }
+        Ok(())
+    }
+
+    /// Keeps a trajectory, or says why there is none.
+    fn trajectory(
+        &mut self,
+        ty: TypeId,
+        drawn: Result<Trajectory, &'static str>,
+        stratum: Vec<String>,
+    ) {
+        match drawn {
+            Ok(drawn) => {
+                let root = self.root.id.clone();
+                self.found.trajectories.push(Trajectory { root, stratum, ..drawn });
+            }
+            Err(why) => {
+                self.found.outcomes.push(self.blank(ty, stratum.clone(), None));
+                let schema = &self.session.program.module.types[ty.index()].schema;
+                let fault =
+                    Fault::new(Code::WInconclusive, Phase::Infer, why).context("type", schema);
+                self.engine.warn(*fault, stratum);
+            }
+        }
+    }
+
+    /// A path that is the same in every world, and so has nothing to sample.
+    fn fixed(&mut self, ty: TypeId, shape: Shape, value: &Val, stratum: &[String]) -> Run<()> {
+        let axis = Axis::default();
+        let only = [(1.0, axis.read(value, 1)?)];
+        let module = &self.session.program.module;
+        let drawn = trajectory::summarize(module, shape, &axis, &only, false);
+        self.trajectory(ty, drawn, stratum.to_vec());
         Ok(())
     }
 
@@ -295,6 +358,11 @@ impl Reporter<'_> {
         }
         if let Val::Law(law) = &value {
             self.law(ty, law, stratum.clone())?;
+            analysis::unresolved(self, &stratum, &[]);
+            return Ok(());
+        }
+        if let Some(shape) = trajectory::shape(&self.session.program.module, ty) {
+            self.fixed(ty, shape, &value, &stratum)?;
             analysis::unresolved(self, &stratum, &[]);
             return Ok(());
         }
@@ -499,7 +567,7 @@ pub fn counts(seed: u64, name: &str, index: usize, worlds: u64) -> Arc<[u32]> {
     counts.into()
 }
 
-fn bare(module: &omen_mir::Module, ty: TypeId) -> &Layout {
+pub fn bare(module: &omen_mir::Module, ty: TypeId) -> &Layout {
     match &module.types[ty.index()].layout {
         Layout::Refined { base, .. } => bare(module, *base),
         layout => layout,
@@ -546,7 +614,7 @@ fn shown(module: &omen_mir::Module, ty: TypeId, place: f64) -> Value {
 }
 
 /// Left inverse of the distribution function over sorted `(value, weight)`.
-fn quantile(sorted: &[(f64, f64)], target: f64) -> Option<f64> {
+pub fn quantile(sorted: &[(f64, f64)], target: f64) -> Option<f64> {
     let mut reached = 0.0;
     // Sums of equal weights may fall a rounding error short.
     let target = target * (1.0 - 1e-12);
@@ -606,6 +674,7 @@ pub fn header(session: &Session) -> RunReport {
         worlds: session.settings.worlds,
         sources: Vec::new(),
         outcomes: Vec::new(),
+        trajectories: Vec::new(),
         rankings: Vec::new(),
         deltas: Vec::new(),
         variance: Vec::new(),

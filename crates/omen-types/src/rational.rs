@@ -230,6 +230,13 @@ impl Default for Rational {
 
 impl Ord for Rational {
     fn cmp(&self, other: &Self) -> Ordering {
+        if self.den == other.den {
+            return self.num.cmp(&other.num);
+        }
+        let across = self.num.checked_mul(other.den).zip(other.num.checked_mul(self.den));
+        if let Some((a, b)) = across {
+            return a.cmp(&b);
+        }
         // Compare whole parts first, then the reciprocals of the remainders, so
         // that nothing can overflow.
         let (mut a, mut b) = ((self.num, self.den), (other.num, other.den));

@@ -32,3 +32,27 @@ The law holds the list itself. Its descriptor therefore covers the items, their 
 Rows stay whole, so every field keeps the grade it had and gains those of the start, the count and the length. A Guess inside a history stays one, with its own source and its own sweep.
 
 Alternatives: a moving-block bootstrap over a whole horizon in one call would hide the keys that let two policies share a path. Returning only the start would work, but every caller would repeat the slice.
+
+## Scan and map
+
+`scan(xs, z, step)` is `fold` that keeps every state after `z`. `map(xs, f)` has no state. Both reuse the rules of `fold` for sources, dates and control, so a result carries every source of the step it came from. Neither takes resources or returns them, because a list of states would hold one resource many times. Both keep the known length, so `scan(xs, …)[2]` is proved wherever `xs[2]` is. `scan` leaves `z` out: there is then one state per item, and a dated schedule gives dated states.
+
+`map` was not needed for the states themselves. It is needed to report them, since a tuple type cannot be written in a signature and the state is usually a record.
+
+Their two operations come last in the bytecode enum. The position of an operation is part of every model digest and replay token, so new ones are always appended.
+
+## Trajectories
+
+A report of `List<(Date, T)>` or `List<(Int, T)>`, where `T` is a number or `By<H,T>`, becomes an entry of `trajectories` instead of an outcome. No new form or annotation is needed: before this, such a report had an outcome with nothing in it.
+
+- Each step summarizes all worlds by weight, as outcomes do. A quantile that falls among pending worlds is null, and so is the mean while any world is pending.
+- `paths` holds worlds 0 to 24 whole, leaving out those with weight zero. World `n` is the same world in every scenario, policy and report of a run, because draws are addressed by world and key. It does not change with the number of worlds.
+- Every world must have the same increasing times. Otherwise the report has a blank outcome and W-INCONCLUSIVE says why. Filling gaps or sorting would invent values.
+- A path without draws has the same number at every quantile and no sample worlds.
+- A report keeps at most 50 million numbers. More is E-BUDGET.
+
+`policy` is null for now. A report sees the policy as written, so a chart of each action is one report per action, as in `map(path(Balanced), …)`. Those share worlds, so the lines are comparable. A handler that tabulates one outcome per candidate action would fill `policy`; it is left for its own decision.
+
+## A constructor needs its enum's payload
+
+The dependency graph had no edge from an enum to its constructors. A function written above the enum was checked while they were still unknown, so `Refuse(p)` passed for a constructor without fields and a linear payload could be copied. An enum now depends on its constructors. Programs that relied on this were wrong and now fail with E-TYPE or E-LINEAR.

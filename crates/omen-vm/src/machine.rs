@@ -291,6 +291,9 @@ pub struct Machine<'p> {
     engine: &'p dyn Engine,
     /// Per machine, so that threads never contend on their counts.
     constants: Vec<Val>,
+    /// Values of fixed codes without parameters, under the current scales. A
+    /// table is built once, and every use of it is the same list.
+    fixed: Vec<Option<Val>>,
     data: Vec<Option<Val>>,
     stack: Vec<Val>,
     memo: Memo,
@@ -368,6 +371,7 @@ impl<'p> Machine<'p> {
             inputs,
             engine,
             constants: module.constants.iter().map(Val::constant).collect(),
+            fixed: vec![None; module.codes.len()],
             data: inputs.data.clone(),
             stack: Vec::with_capacity(64),
             memo: Memo::default(),
@@ -467,6 +471,9 @@ impl<'p> Machine<'p> {
     }
 
     pub fn set_scales(&mut self, scales: Scales) {
+        if self.scales != scales {
+            self.fixed.fill(None);
+        }
         self.scales = scales;
     }
 
@@ -692,7 +699,18 @@ impl<'p> Machine<'p> {
         let params = self.program.module.codes[code.index()].params as usize;
         let base = self.stack.len() - params;
         let slots = self.program.module.codes[code.index()].slots.len();
-        if !self.program.facts[code.index()].repeatable() {
+        let facts = &self.program.facts[code.index()];
+        // Nothing in it is ever watched, so a watched run misses nothing.
+        if params == 0 && facts.fixed() {
+            if let Some(known) = &self.fixed[code.index()] {
+                return Ok(known.clone());
+            }
+            self.stack.resize(base + slots, Val::Unit);
+            let value = self.execute(code, base)?;
+            self.fixed[code.index()] = Some(value.clone());
+            return Ok(value);
+        }
+        if !facts.repeatable() {
             self.stack.resize(base + slots, Val::Unit);
             return self.execute(code, base);
         }
@@ -907,16 +925,34 @@ impl<'p> Machine<'p> {
             }
             Op::Fold(step) => {
                 let mut state = self.pop()?;
-                let items = match self.pop()? {
-                    Val::List(items) => items,
-                    _ => return Err(broken("a fold over something else")),
-                };
+                let items = self.rows()?;
                 for item in items.iter() {
                     self.stack.push(state);
                     self.stack.push(item.clone());
                     state = self.enter_block(*step, base)?;
                 }
                 state
+            }
+            Op::Scan(step) => {
+                let mut state = self.pop()?;
+                let items = self.rows()?;
+                let mut states = Vec::with_capacity(items.len());
+                for item in items.iter() {
+                    self.stack.push(state);
+                    self.stack.push(item.clone());
+                    state = self.enter_block(*step, base)?;
+                    states.push(state.clone());
+                }
+                Val::List(states.into())
+            }
+            Op::Map(step) => {
+                let items = self.rows()?;
+                let mut results = Vec::with_capacity(items.len());
+                for item in items.iter() {
+                    self.stack.push(item.clone());
+                    results.push(self.enter_block(*step, base)?);
+                }
+                Val::List(results.into())
             }
             Op::Data(hook) => self.data[hook.index()].clone().ok_or_else(|| {
                 Fault::new(Code::EData, Phase::Data, "A model read data that was not supplied.")
@@ -1225,8 +1261,7 @@ impl<'p> Machine<'p> {
         let address = self.stream.seal().0;
         let (cell, scope) = (self.cell, self.scope);
         let alike = |law: &Arc<Dist>, known: &Draw| {
-            (Arc::ptr_eq(&known.law, law) || laws::alike(&known.law, law))
-                && known.release == release
+            (Arc::ptr_eq(&known.law, law) || known.law == *law) && known.release == release
         };
         if let Some(entry) = self.memo.get_mut(&address) {
             let found = if let Some(known) = entry.iter_mut().find(|d| d.cells.has(cell)) {
@@ -1504,6 +1539,13 @@ impl<'p> Machine<'p> {
         match day.filter(|d| d.abs() <= FARTHEST) {
             Some(day) => Ok(Val::Date(day)),
             None => Err(Fault::numeric("A date left the supported calendar.")),
+        }
+    }
+
+    fn rows(&mut self) -> Run<Arc<[Val]>> {
+        match self.pop()? {
+            Val::List(items) => Ok(items),
+            _ => Err(broken("a loop over something else")),
         }
     }
 

@@ -27,7 +27,7 @@ pub fn omn_blocks(markdown: &str) -> Vec<String> {
     blocks
 }
 
-/// Every conformance program: eight games, three corpus models, and the skill example.
+/// Every conformance program: eight games, four corpus models, and the skill example.
 pub fn programs() -> Vec<(String, String)> {
     let mut programs = Vec::new();
     for dir in ["tests/decision-theory", "tests/corpus"] {
@@ -40,7 +40,7 @@ pub fn programs() -> Vec<(String, String)> {
         }
     }
     programs.sort();
-    assert_eq!(programs.len(), 11, "eight games and three corpus models");
+    assert_eq!(programs.len(), 12, "eight games and four corpus models");
     let skill = std::fs::read_to_string(root().join("skills/omen/SKILL.md")).unwrap();
     let blocks = omn_blocks(&skill);
     assert_eq!(blocks.len(), 1);

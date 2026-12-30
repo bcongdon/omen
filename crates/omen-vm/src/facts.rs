@@ -30,6 +30,12 @@ impl Facts {
         self.heavy && !self.guided && !self.special && self.axes.is_empty()
     }
 
+    /// Whether it is a plain constant such as a table: every world, policy and
+    /// scenario gives one value, which only a scaled source can change.
+    pub fn fixed(&self) -> bool {
+        !self.random && !self.heavy && !self.guided && !self.special && self.axes.is_empty()
+    }
+
     /// Adds what running `inner` in the same world does.
     fn include(&mut self, inner: &Facts) {
         self.random |= inner.random;
@@ -76,7 +82,7 @@ pub fn facts(module: &Module) -> Vec<Facts> {
                     own.marks.insert(source.0);
                 }
                 Op::Call(id) | Op::Oracle(id, _) => own.include(of(*id)),
-                Op::Fold(id) => {
+                Op::Fold(id) | Op::Scan(id) | Op::Map(id) => {
                     own.include(of(*id));
                     own.heavy = true;
                 }

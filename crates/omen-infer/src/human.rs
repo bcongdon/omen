@@ -3,7 +3,9 @@
 
 use crate::report::{
     CheckRow, Flip, Inference, Leverage, Outcome, Quantile, Ranking, RunReport, SourceRow, Sweep,
+    Trajectory,
 };
+use crate::trajectory::when;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,6 +13,8 @@ const WIDTH: usize = 100;
 /// Widest source ID or candidate inside a table. Flips and the ledger spell
 /// IDs out.
 const LABEL: usize = 40;
+/// Most steps of a trajectory shown. The JSON response has them all.
+const STEPS: usize = 13;
 /// Most fits shown for one site and stratum.
 const FITS: usize = 8;
 
@@ -20,6 +24,7 @@ pub fn run(report: &RunReport) -> String {
     let names = Names::of(report);
     headlines(&mut out, report, &names);
     outcomes(&mut out, &report.outcomes);
+    report.trajectories.iter().for_each(|t| over_time(&mut out, t));
     rankings(&mut out, report);
     deltas(&mut out, report);
     // Without a ranking there is nothing to flip or to learn for.
@@ -191,6 +196,22 @@ fn headlines(out: &mut String, report: &RunReport, names: &Names) {
             out.push('\n');
             wrap(out, "", &format!("{}{strata}: {line}", name(&outcome.root)));
         }
+    }
+    for t in &report.trajectories {
+        let [first, .., last] = t.steps.as_slice() else { continue };
+        let median = |p: Option<f64>| match p {
+            Some(value) => format!("{}{}", number(value), unit(&t.unit)),
+            None => "still pending".into(),
+        };
+        let mut line = format!("median {} at {}", median(first.p50), when(&first.at));
+        line += &format!(", {} at {}", median(last.p50), when(&last.at));
+        if let (Some(low), Some(high)) = (last.p05, last.p95)
+            && low != high
+        {
+            line += &format!(" (90% between {} and {})", number(low), number(high));
+        }
+        out.push('\n');
+        wrap(out, "", &format!("{}{}: {line}", name(&t.root), stratum(&t.stratum)));
     }
 }
 
@@ -428,6 +449,43 @@ fn outcomes(out: &mut String, all: &[Outcome]) {
     for group in groups {
         outcome_block(out, &group);
     }
+}
+
+/// A quantity over time, thinned to steps that fit a screen.
+fn over_time(out: &mut String, t: &Trajectory) {
+    out.push_str(&format!("\n{}{}\n", name(&t.root), stratum(&t.stratum)));
+    if let Some(policy) = &t.policy {
+        out.push_str(&format!("  policy {}\n", said(policy)));
+    }
+    if !matches!(t.unit.as_str(), "" | "1") {
+        out.push_str(&format!("  unit {}\n", t.unit));
+    }
+    let last = t.steps.len().saturating_sub(1);
+    let gaps = last.clamp(1, STEPS - 1);
+    let mut shown: Vec<usize> = (0..=gaps).map(|i| i * last / gaps).collect();
+    shown.dedup();
+    if shown.len() < t.steps.len() {
+        out.push_str(&format!("  {} of {} steps\n", shown.len(), t.steps.len()));
+    }
+    let bounded = t.steps.iter().any(|s| s.pending > 0.0);
+    let mut head = vec![Cell::left("at"), Cell::right("mean")];
+    head.extend(["p05", "p25", "p50", "p75", "p95"].map(Cell::right));
+    if bounded {
+        head.push(Cell::right("Pending"));
+    }
+    let mut rows = vec![head];
+    for step in shown.into_iter().map(|i| &t.steps[i]) {
+        let mut row = vec![Cell::left(&when(&step.at)), Cell::number(step.mean)];
+        row.extend([step.p05, step.p25, step.p50, step.p75, step.p95].map(|p| match p {
+            None => Cell::right("Pending"),
+            some => Cell::number(some),
+        }));
+        if bounded {
+            row.push(Cell::share(Some(step.pending)));
+        }
+        rows.push(row);
+    }
+    table(out, &rows);
 }
 
 fn outcome_block(out: &mut String, group: &[&Outcome]) {
@@ -892,6 +950,7 @@ mod tests {
             worlds: 10_000,
             sources: vec![],
             outcomes: vec![],
+            trajectories: Vec::new(),
             rankings: vec![],
             deltas: vec![],
             variance: vec![],

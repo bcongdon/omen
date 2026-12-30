@@ -358,7 +358,9 @@ fn evpi(
 /// Leverage rows for a report that ranks nothing.
 pub fn unresolved(reporter: &mut Reporter<'_>, stratum: &[String], beliefs: &[Beliefs]) {
     let factors = factors(reporter, beliefs);
-    let unit = reporter.found.outcomes.last().map(|o| o.unit.clone()).unwrap_or_default();
+    let found = &reporter.found;
+    let over_time = found.trajectories.last().map(|t| &t.unit);
+    let unit = over_time.or(found.outcomes.last().map(|o| &o.unit)).cloned().unwrap_or_default();
     let mut rows = Vec::new();
     for factor in &factors {
         let mut row = blank(reporter, stratum, factor_name(reporter, factor), &unit);

@@ -80,6 +80,8 @@ by(h, option: Option<T>) -> By<H,T>      Reached(x) iff Some(x) and x <= h
 reached(r: By<H,T>) -> Bool
 never(r)                           probability of Pending at r's bound
 fold(xs: List<X>, z: A, |acc, x| body) -> A      strict left fold
+scan(xs: List<X>, z: A, |acc, x| body) -> List<A>      every state after z, one per item
+map(xs: List<X>, |x| body) -> List<B>
 max(a: T, b: T) -> T   min(a: T, b: T) -> T     like units, or two dates
 abs(x: T) -> T
 floor(x) ceil(x) round(x)          Int for a plain number, else the same unit; round: ties away from 0
@@ -127,6 +129,22 @@ report spring = expected(returns(date("2030-04-01")).stocks);
 
 A window longer than its list, or of no items, is E-REFINEMENT where that is known and
 E-NUMERIC otherwise. Using a key again with another list, order, count or date is E-KEY.
+
+`scan` keeps the state after each step. A report of `(Date, number)` or `(Int, number)` pairs
+with increasing times is a trajectory: the spread at each step and up to 25 whole worlds.
+Name a record for the state and project it with `map`:
+
+```omn
+struct Pot { month: Date, cash: USD }
+let opening = guess(100.USD, "opening balance");
+let spend = guess(uniform(5.USD, 15.USD), "monthly spending");
+fn path() -> List<Pot> {
+    scan(months(now, date("2030-12-01")), Pot { month: now, cash: opening }, |p, m| {
+        Pot { ..p, month: m, cash: max(0.USD, p.cash - spend) }
+    })
+}
+report cash = map(path(), |p| (p.month, p.cash));
+```
 
 ## Learning
 ```text

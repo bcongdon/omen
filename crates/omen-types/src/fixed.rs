@@ -192,7 +192,13 @@ impl<'c, 'a> Fixed<'c, 'a> {
                 let drawn = walk.draws(*id);
                 given.into_iter().fold(Taint { drawn, ..Taint::default() }, Taint::with)
             }
-            ExprKind::Builtin(b) if args.len() == 3 && b.name() == "fold" => {
+            ExprKind::Builtin(b) if args.len() == 2 && b.name() == "map" => {
+                let list = self.taint(&args[0], walk);
+                let ExprKind::Lambda { params, body } = &args[1].kind else { return list };
+                params.iter().for_each(|p| drop(walk.locals.insert(*p, list.clone())));
+                self.taint(body, walk).with(list)
+            }
+            ExprKind::Builtin(b) if args.len() == 3 && matches!(b.name(), "fold" | "scan") => {
                 let list = self.taint(&args[0], walk);
                 let mut state = self.taint(&args[1], walk);
                 let ExprKind::Lambda { params, body } = &args[2].kind else { return state };
