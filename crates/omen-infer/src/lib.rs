@@ -39,6 +39,8 @@ pub struct Options {
     pub replay: Option<String>,
     /// `xray` only.
     pub root: Option<String>,
+    /// Ignores snapshot entries that no selected root reads.
+    pub allow_unused_data: bool,
 }
 
 type Files = BTreeMap<String, String>;
@@ -136,7 +138,11 @@ fn test(
             for (field, recorded, flag) in flags {
                 differs(field, recorded, flag.as_ref().unwrap_or(recorded)).map_err(one)?;
             }
-            token.settings().map_err(one)?
+            // Tokens do not record it: it changes no frozen input.
+            Settings {
+                allow_unused_data: asked.allow_unused_data,
+                ..token.settings().map_err(one)?
+            }
         }
     };
     let checks = |compiled: &Compiled| {

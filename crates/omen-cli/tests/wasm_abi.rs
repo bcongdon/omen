@@ -187,6 +187,14 @@ fn simulations_match_the_command_line() {
     std::fs::write(&data, json!([entry]).to_string()).unwrap();
     let with_data = [&flags[..], &["--data", data.to_str().unwrap()]].concat();
     let mut cases = vec![case("run", options.clone(), json!([entry]), &with_data)];
+    let mut spare = entry.clone();
+    spare["hook"] = json!("elsewhere.Log");
+    let both = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasm-abi-spare.json");
+    std::fs::write(&both, json!([entry, spare]).to_string()).unwrap();
+    let extra = ["--data", both.to_str().unwrap(), "--allow-unused-data"];
+    let mut allowing = options.clone();
+    allowing["allowUnusedData"] = json!(true);
+    cases.push(case("run", allowing, json!([entry, spare]), &[&flags[..], &extra].concat()));
     for name in programs("tests/corpus") {
         for op in ["run", "test", "xray"] {
             // The forecasting model has two reports, so a graph must name one.

@@ -93,6 +93,7 @@ impl Token {
             as_of: parse_date(&self.as_of).ok_or_else(|| invalid("asOf"))?,
             seed: self.seed.parse().map_err(|_| invalid("seed"))?,
             worlds: self.worlds,
+            allow_unused_data: false,
         })
     }
 

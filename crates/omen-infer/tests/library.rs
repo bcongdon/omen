@@ -4,6 +4,7 @@
 use omen_diag::Response;
 use omen_infer::report::RunReport;
 use omen_infer::{Options, respond_run, respond_test};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 fn files(source: &str) -> BTreeMap<String, String> {
@@ -208,4 +209,29 @@ fn round(x: Int) -> Int { x }
 check exact shadowed { assert_eq((f(1, 2), round(2)), (4, 2)) }
 "#,
     );
+}
+
+#[test]
+fn unused_entries_are_ignored_only_when_allowed() {
+    let source = "data Log: List<Bool>;\nprovide Log = [true];\nreport n = len(Log);";
+    let entry = |hook: &str, value: Value| {
+        json!({"hook": hook, "schema": "List<Bool>", "standing": "Fact",
+            "source_uri": "urn:fixture:x", "synced_at": "2029-12-31T00:00:00Z",
+            "max_age_days": null, "n": null, "value": value})
+    };
+    let used = entry("m.Log", json!([true, false]));
+    let spare = entry("other.Log", json!("never read"));
+    let run = |data: &[Value], allow_unused_data: bool| {
+        let options = Options { allow_unused_data, ..options() };
+        respond_run("m.omn", &files(source), &options, data)
+    };
+    let refused = run(&[used.clone(), spare.clone()], false);
+    assert_eq!(refused.diagnostics[0].code.as_str(), "E-DATA");
+    let alone = report(&run(std::slice::from_ref(&used), false));
+    let allowed = run(&[spare.clone(), used.clone()], true);
+    assert_eq!(allowed.exit as u8, 0, "{:#?}", allowed.diagnostics);
+    assert_eq!(report(&allowed).data_digest, alone.data_digest);
+    for bad in [vec![spare.clone(), spare], vec![json!({"hook": "other.Log"})]] {
+        assert_eq!(run(&bad, true).diagnostics[0].code.as_str(), "E-DATA");
+    }
 }

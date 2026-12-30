@@ -44,6 +44,7 @@ struct Options {
     seed: Option<String>,
     worlds: Option<u64>,
     replay: Option<String>,
+    allow_unused_data: Option<bool>,
 }
 
 /// Answers one request. Always returns a complete response object.
@@ -92,9 +93,11 @@ fn respond(bytes: &[u8]) -> Response {
         worlds: options.worlds,
         replay: options.replay,
         root: options.root,
+        allow_unused_data: options.allow_unused_data.unwrap_or(false),
     };
     let foreign = options.check.is_some() && op != Op::Fmt
         || options.topic.is_some() && op != Op::Guide
+        || options.allow_unused_data.is_some() && !simulates
         || !simulates && (flags != omen_infer::Options::default() || !data.is_empty());
     if foreign {
         let message = format!("`{}` does not take one of the supplied options.", op.as_str());

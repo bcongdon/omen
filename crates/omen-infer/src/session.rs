@@ -14,6 +14,7 @@ pub struct Settings {
     pub as_of: i64,
     pub seed: u64,
     pub worlds: u64,
+    pub allow_unused_data: bool,
 }
 
 impl Settings {
@@ -27,6 +28,7 @@ impl Settings {
             as_of: parse_date(day).ok_or_else(|| bad("asOf"))?,
             seed: seed.parse().map_err(|_| bad("seed"))?,
             worlds: options.worlds.unwrap_or(DEFAULT_WORLDS),
+            allow_unused_data: options.allow_unused_data,
         })
     }
 }
@@ -105,7 +107,8 @@ impl Session {
                 let result = engine.machine().call(predicate, &[value]);
                 result.map(|v| v == Val::Bool(true)).map_err(|fault| fault.message)
             };
-            snapshot::bind(module, &hooks, settings.as_of, data, &refine)
+            let unused = settings.allow_unused_data;
+            snapshot::bind(module, &hooks, settings.as_of, data, unused, &refine)
         };
         let bound = match bound {
             Ok(bound) if problems.is_empty() => bound,

@@ -60,7 +60,8 @@ fn data_error(message: impl Into<String>, path: &str) -> Diagnostic {
 }
 
 /// Chooses a provider for every reachable hook: the host's entry, or else the
-/// fixture. `as_of` counts days since 1970-01-01.
+/// fixture. `as_of` counts days since 1970-01-01. `ignore_unused` skips entries
+/// for hooks that are not reachable, which then reach neither values nor digest.
 ///
 /// # Errors
 /// Returns every independent problem, at most one per entry.
@@ -69,15 +70,27 @@ pub fn bind(
     reachable: &[HookId],
     as_of: i64,
     data: &[Value],
+    ignore_unused: bool,
     refine: Refine,
 ) -> Result<Bound, Vec<Diagnostic>> {
     let reachable: BTreeSet<HookId> = reachable.iter().copied().collect();
     let mut entries: Vec<Option<Entry>> = vec![None; module.hooks.len()];
     let mut offered = BTreeSet::new();
+    let mut ignored = BTreeSet::new();
     let mut problems = Vec::new();
     let decoder = Decoder { module, refine };
     for (index, item) in data.iter().enumerate() {
         let path = format!("/{index}");
+        if ignore_unused {
+            match decoder.unused(&reachable, &mut ignored, item, &path) {
+                Ok(false) => {}
+                Ok(true) => continue,
+                Err(problem) => {
+                    problems.push(*problem);
+                    continue;
+                }
+            }
+        }
         match decoder.entry(&reachable, &mut offered, as_of, item, &path) {
             Ok((id, entry)) => entries[id.index()] = Some(entry),
             Err(problem) => problems.push(*problem),
@@ -120,6 +133,33 @@ struct Decoder<'a> {
 }
 
 impl Decoder<'_> {
+    /// Whether a well-formed entry names a hook that nothing here reads. Its
+    /// value has no type to check against, but it may not be named twice.
+    fn unused<'v>(
+        &self,
+        reachable: &BTreeSet<HookId>,
+        ignored: &mut BTreeSet<&'v str>,
+        item: &'v Value,
+        path: &str,
+    ) -> Decoded<bool> {
+        let fields = exact(item, &FIELDS, path)?;
+        let name = string(&fields["hook"], &format!("{path}/hook"))?;
+        if self
+            .module
+            .hooks
+            .iter()
+            .enumerate()
+            .any(|(i, h)| h.id == name && reachable.contains(&HookId(i as u32)))
+        {
+            return Ok(false);
+        }
+        if !ignored.insert(name) {
+            let d = data_error(format!("`{name}` is supplied twice."), &format!("{path}/hook"));
+            return Err(Box::new(d.context("hook", name)));
+        }
+        Ok(true)
+    }
+
     fn entry(
         &self,
         reachable: &BTreeSet<HookId>,
@@ -823,7 +863,7 @@ mod tests {
     }
 
     fn try_bind(module: &Module, data: &[Value]) -> Result<Bound, Vec<Diagnostic>> {
-        bind(module, &all(module), NOW, data, &yes)
+        bind(module, &all(module), NOW, data, false, &yes)
     }
 
     /// A good entry for the first hook.
@@ -948,7 +988,7 @@ mod tests {
         let module = module(source);
         let item = entry(&module, json!(12));
         let small = |_, value: Val| Ok(value.number().unwrap().order(Num::int(10)).is_lt());
-        let problems = bind(&module, &all(&module), NOW, &[item], &small).unwrap_err();
+        let problems = bind(&module, &all(&module), NOW, &[item], false, &small).unwrap_err();
         assert_eq!(problems[0].code, Code::EData);
         assert_eq!(problems[0].context["path"], "/0/value");
     }
@@ -1046,9 +1086,9 @@ mod tests {
         let without = module(&hook("Int"));
         assert_eq!(try_bind(&without, &[]).unwrap_err()[0].code, Code::EData);
         // Unreachable hooks need nothing and accept nothing.
-        let idle = bind(&without, &[], NOW, &[], &yes).unwrap();
+        let idle = bind(&without, &[], NOW, &[], false, &yes).unwrap();
         assert_eq!((idle.digest, idle.values), (None, vec![None]));
-        assert!(bind(&without, &[], NOW, &[entry(&without, json!(1))], &yes).is_err());
+        assert!(bind(&without, &[], NOW, &[entry(&without, json!(1))], false, &yes).is_err());
     }
 
     #[test]

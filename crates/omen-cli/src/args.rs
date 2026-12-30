@@ -116,9 +116,9 @@ struct Flags {
 fn flags(op: Op) -> &'static [&'static str] {
     match op {
         Op::Fmt => &["--check"],
-        Op::Run => &["--as-of", "--data", "--seed", "--worlds"],
-        Op::Test => &["--as-of", "--data", "--seed", "--worlds", "--replay"],
-        Op::Xray => &["--root", "--as-of", "--data", "--seed", "--worlds"],
+        Op::Run => &["--allow-unused-data", "--as-of", "--data", "--seed", "--worlds"],
+        Op::Test => &["--allow-unused-data", "--as-of", "--data", "--seed", "--worlds", "--replay"],
+        Op::Xray => &["--allow-unused-data", "--root", "--as-of", "--data", "--seed", "--worlds"],
         Op::Check | Op::Guide => &[],
     }
 }
@@ -145,11 +145,16 @@ fn options(raw: &[String], op: Op) -> Parse<Flags> {
             return Err(Box::new(d));
         }
         seen.push(name);
-        if name == "--check" {
+        if matches!(name, "--check" | "--allow-unused-data") {
             if inline.is_some() {
-                return Err(Box::new(request("`--check` takes no value.").context("flag", name)));
+                let d = request(format!("`{name}` takes no value.")).context("flag", name);
+                return Err(Box::new(d));
             }
-            found.check = true;
+            if name == "--check" {
+                found.check = true;
+            } else {
+                found.simulation.allow_unused_data = true;
+            }
             continue;
         }
         // A following flag is not a value.
@@ -276,6 +281,8 @@ mod tests {
             "fmt a.omn --check --check",
             "fmt a.omn --check=yes",
             "check a.omn --format json --format json",
+            "check a.omn --allow-unused-data",
+            "run a.omn --as-of 2030-01-01 --allow-unused-data=yes",
         ] {
             assert_eq!(parse(&line(text)).unwrap_err().code, Code::ERequest, "{text}");
         }

@@ -10,6 +10,8 @@ The project root is the nearest ancestor of the entry file's directory, that dir
 
 A declaration `data H: T;` generates a fully qualified hook and a schema fingerprint. A read adds Data<H> to the inferred needs row and sees the data as of now. Hooks are private unless declared `pub data`, but the host sees the exact ID and schema of every reachable hook. A root `provide H = literal;` is a deterministic in-source fixture. Host bindings replace fixtures by exact qualified ID when supplied. Tests always use fixtures unless given an explicit snapshot. Report each selected provider. Reject duplicates at the same priority, unused host IDs, absent required bindings and schema mismatches. No fetching from source_uri.
 
+`--allow-unused-data` (wire option `allowUnusedData`, a Boolean, on run, test and xray) ignores entries for hooks that no selected root reads, including hooks the program does not declare, so that one snapshot file can serve several entry files. An ignored entry must still be an object with exactly the entry fields and a string `hook`, and no hook may be named twice; its other fields are not read and it raises no staleness warning. Everything else about the remaining entries is validated as before. `dataDigest` covers the providers actually used, so it is the same with or without ignored entries, and a replay token does not record the option.
+
 For a request with asOf 2030-01-01 the following is a snapshot entry. The source URI identifies a synthetic log.
 
 ~~~json
@@ -29,9 +31,10 @@ For a request with asOf 2030-01-01 the following is a snapshot entry. The source
 
 ~~~text
 omen check ENTRY [--format human|json]
-omen run ENTRY --as-of DATE [--data PATH] [--seed U64] [--worlds N]
+omen run ENTRY --as-of DATE [--data PATH] [--seed U64] [--worlds N] [--allow-unused-data]
 omen test ENTRY [--as-of DATE] [--data PATH] [--seed U64] [--worlds N] [--replay TOKEN]
-omen xray ENTRY [--root NAME] [--as-of DATE --worlds N]
+          [--allow-unused-data]
+omen xray ENTRY [--root NAME] [--as-of DATE --worlds N] [--allow-unused-data]
 omen guide [TOPIC|CODE] [--format human|json]
 omen fmt ENTRY [--check]
 ~~~

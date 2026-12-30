@@ -31,6 +31,8 @@ module path with `/` as `.`, then the name (`offshore_commissioning.Outages`).
   exact-field objects for records; null or `{"some":x}` for Option; `tag` and `args`
   for enums; `amount` and `unit` for quantities. No coercion, no unknown fields.
 - Errors: unused host ID, duplicate, missing binding, schema mismatch (E-DATA).
+- `--allow-unused-data` (`allowUnusedData`) on run, test and xray ignores entries for hooks
+  nothing here reads. The data digest covers only the entries used.
 
 ## ABI omen/0
 
