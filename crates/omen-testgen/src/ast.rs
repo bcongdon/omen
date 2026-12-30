@@ -2,6 +2,7 @@
 //! type, which is all the shrinker needs to know.
 
 use crate::rat::Rat;
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,6 +21,8 @@ pub enum Ty {
     Tup(Vec<Ty>),
     /// `struct Rec { flag: Bool, cash: USD }`.
     Rec,
+    /// A list whose length the checker knows. A signature shows only the item.
+    List(Box<Ty>, usize),
 }
 
 pub const COLORS: [&str; 3] = ["Red", "Green", "Blue"];
@@ -44,6 +47,7 @@ impl Ty {
                 format!("({})", items.join(", "))
             }
             Ty::Rec => "Rec".into(),
+            Ty::List(a, _) => format!("List<{}>", a.print()),
         }
     }
 
@@ -58,6 +62,7 @@ impl Ty {
             Ty::Opt(_) => Kind::None,
             Ty::Tup(items) => Kind::Tup(items.iter().map(Ty::least).collect()),
             Ty::Rec => Kind::Rec(Box::new(Ty::Bool.least()), Box::new(Ty::Usd.least())),
+            Ty::List(item, n) => Kind::ListLit(vec![item.least(); *n]),
         };
         Expr::new(self.clone(), kind)
     }
@@ -165,8 +170,38 @@ pub enum Kind {
     Rec(Box<Expr>, Box<Expr>),
     /// Field 0 is `flag`, 1 is `cash`.
     Field(Expr, usize),
-    /// `fold(items, init, |acc, item| body)`.
-    Fold(Vec<Expr>, Expr, String, String, Expr),
+    /// `T { ..base, field: value }`, with fields numbered as for `Field`.
+    Update(Expr, Vec<(usize, Expr)>),
+    /// `fold(list, init, |acc, item| body)`.
+    Fold(Expr, Expr, String, String, Expr),
+    /// `scan(list, init, |acc, item| body)`.
+    Scan(Expr, Expr, String, String, Expr),
+    /// `map(list, |item| body)`.
+    Map(Expr, String, Expr),
+    ListLit(Vec<Expr>),
+    /// A module list by name. When hidden it is read through a function, whose
+    /// result has no known length.
+    Shelf(usize, bool),
+    /// An integer written in place as a list position.
+    Pos(i64),
+    /// `list[index]`.
+    At(Expr, Expr),
+    /// `get(list, index)`.
+    Get(Expr, Expr),
+    /// `window(list, start, count)`.
+    Window(Expr, Expr, usize),
+    /// `bootstrap_window` at a site whose law is `Law::Window`.
+    Bootstrap(usize),
+    /// The item of `list` at a position drawn over the same name.
+    Pick {
+        site: usize,
+        list: Expr,
+        name: String,
+        /// The name of the position, when it has one.
+        index: Option<String>,
+    },
+    /// `sum` or `len` of a list expression.
+    Total(bool, Expr),
     Call(usize, Vec<Expr>),
     Draw(usize),
     Observe(Expr),
@@ -199,7 +234,17 @@ impl Expr {
             Kind::Let(lets, tail) => lets.iter().map(|x| &x.1).chain([tail]).collect(),
             Kind::Tup(items) | Kind::Call(_, items) => items.iter().collect(),
             Kind::List { items, .. } => items.iter().collect(),
-            Kind::Fold(items, init, _, _, body) => items.iter().chain([init, body]).collect(),
+            Kind::Fold(list, init, _, _, body) | Kind::Scan(list, init, _, _, body) => {
+                vec![list, init, body]
+            }
+            Kind::Map(a, _, b) | Kind::At(a, b) | Kind::Get(a, b) | Kind::Window(a, b, _) => {
+                vec![a, b]
+            }
+            Kind::Pick { list, .. } | Kind::Total(_, list) => vec![list],
+            Kind::Update(base, fields) => {
+                std::iter::once(base).chain(fields.iter().map(|f| &f.1)).collect()
+            }
+            Kind::ListLit(items) => items.iter().collect(),
             _ => Vec::new(),
         }
     }
@@ -219,7 +264,17 @@ impl Expr {
             Kind::Let(lets, tail) => lets.iter_mut().map(|x| &mut x.1).chain([tail]).collect(),
             Kind::Tup(items) | Kind::Call(_, items) => items.iter_mut().collect(),
             Kind::List { items, .. } => items.iter_mut().collect(),
-            Kind::Fold(items, init, _, _, body) => items.iter_mut().chain([init, body]).collect(),
+            Kind::Fold(list, init, _, _, body) | Kind::Scan(list, init, _, _, body) => {
+                vec![list, init, body]
+            }
+            Kind::Map(a, _, b) | Kind::At(a, b) | Kind::Get(a, b) | Kind::Window(a, b, _) => {
+                vec![a, b]
+            }
+            Kind::Pick { list, .. } | Kind::Total(_, list) => vec![list],
+            Kind::Update(base, fields) => {
+                std::iter::once(base).chain(fields.iter_mut().map(|f| &mut f.1)).collect()
+            }
+            Kind::ListLit(items) => items.iter_mut().collect(),
             _ => Vec::new(),
         }
     }
@@ -248,6 +303,10 @@ pub enum Law {
     /// Simplex index and constant indexes of rational outcomes.
     Values(usize, Vec<usize>),
     UniformInt(i64, i64),
+    /// A position among `n` items: uniform, or weighted by a simplex.
+    Position(usize, Option<usize>),
+    /// The start of `count` consecutive items of a module list.
+    Window(usize, usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -348,6 +407,8 @@ pub struct Program {
     pub consts: Vec<Const>,
     pub simplexes: Vec<Vec<Rat>>,
     pub sites: Vec<Site>,
+    /// Module lists, each a `Kind::ListLit` of constants.
+    pub lists: Vec<Expr>,
     pub sensors: Vec<Sensor>,
     pub fns: Vec<Func>,
     pub policy: Option<Policy>,
@@ -369,6 +430,54 @@ pub enum Roots<'a> {
 }
 
 impl Program {
+    /// The list forms and record updates that some query can reach.
+    pub fn forms(&self) -> BTreeSet<&'static str> {
+        let mut todo: Vec<&Expr> = Vec::new();
+        for q in &self.queries {
+            let models = match q {
+                Query::Expected(m)
+                | Query::Probability(m)
+                | Query::Natural(m)
+                | Query::Holds(m)
+                | Query::Possible(m) => vec![*m],
+                Query::Value(s) | Query::Best(s) => vec![s.model],
+                Query::Waiting(a, b) => vec![a.model, b.model],
+                Query::When(g, m) => vec![*g, *m],
+            };
+            todo.extend(models.into_iter().map(|m| &self.models[m].body));
+        }
+        let mut out = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        while let Some(e) = todo.pop() {
+            let form = match &*e.kind {
+                Kind::Update(..) => "record update",
+                Kind::At(..) => "xs[i]",
+                Kind::Get(..) => "get",
+                Kind::Scan(..) => "scan",
+                Kind::Map(..) => "map",
+                Kind::Window(..) => "window",
+                Kind::Bootstrap(_) => "bootstrap_window",
+                Kind::Pick { site, .. } => match self.sites[*site].law {
+                    Law::Position(_, Some(_)) => "WeightedIndex",
+                    _ => "UniformIndex",
+                },
+                _ => "",
+            };
+            if !form.is_empty() {
+                out.insert(form);
+            }
+            match &*e.kind {
+                Kind::Call(f, _) if seen.insert(Some(*f)) => todo.push(&self.fns[*f].body),
+                Kind::Decide { .. } | Kind::Shadow(_) if seen.insert(None) => {
+                    todo.extend(self.policy.as_ref().map(|p| &p.body));
+                }
+                _ => {}
+            }
+            todo.extend(e.children());
+        }
+        out
+    }
+
     pub fn has_axes(&self) -> bool {
         self.axes.iter().any(|n| *n > 0)
     }
@@ -434,6 +543,10 @@ impl Program {
                 "sensor n{i}(x: Bool) -> Bool because \"generated\" {{ Bernoulli(if x {{ k{} }} else {{ k{} }}) }}",
                 x.yes, x.no
             );
+        }
+        for (i, list) in self.lists.iter().enumerate() {
+            let _ = writeln!(s, "let l{i} = {};", p.expr(list));
+            let _ = writeln!(s, "fn r{i}() -> {} {{ l{i} }}", list.ty.print());
         }
         if let Some(policy) = &self.policy {
             let _ = writeln!(
@@ -620,14 +733,53 @@ impl Printer<'_> {
                 format!("Rec {{ flag: {}, cash: {} }}", self.expr(a), self.expr(b))
             }
             Kind::Field(a, i) => format!("({}).{}", self.expr(a), ["flag", "cash"][*i]),
-            Kind::Fold(items, init, acc, item, body) => format!(
-                "fold([{}], {}, |{acc}, {item}| {{ {} }})",
-                self.list(items),
+            Kind::Fold(list, init, acc, item, body) => format!(
+                "fold({}, {}, |{acc}, {item}| {{ {} }})",
+                self.expr(list),
                 self.expr(init),
                 self.expr(body)
             ),
+            Kind::Scan(list, init, acc, item, body) => format!(
+                "scan({}, {}, |{acc}, {item}| {{ {} }})",
+                self.expr(list),
+                self.expr(init),
+                self.expr(body)
+            ),
+            Kind::Map(list, item, body) => {
+                format!("map({}, |{item}| {{ {} }})", self.expr(list), self.expr(body))
+            }
+            Kind::Update(base, fields) => {
+                let fields: Vec<_> = fields
+                    .iter()
+                    .map(|(i, v)| format!("{}: {}", ["flag", "cash"][*i], self.expr(v)))
+                    .collect();
+                format!("Rec {{ ..{}, {} }}", self.expr(base), fields.join(", "))
+            }
+            Kind::ListLit(items) => format!("[{}]", self.list(items)),
+            Kind::Shelf(i, false) => format!("l{i}"),
+            Kind::Shelf(i, true) => format!("r{i}()"),
+            Kind::Pos(n) if *n < 0 => format!("({n})"),
+            Kind::Pos(n) => n.to_string(),
+            Kind::At(list, i) => format!("({})[{}]", self.expr(list), self.expr(i)),
+            Kind::Get(list, i) => format!("get({}, {})", self.expr(list), self.expr(i)),
+            Kind::Window(list, start, count) => {
+                format!("window({}, {}, {count})", self.expr(list), self.expr(start))
+            }
+            Kind::Bootstrap(i) => self.draw(*i, ""),
+            Kind::Pick { site, list, name, index } => {
+                let (list, draw) = (self.expr(list), self.draw(*site, name));
+                match index {
+                    Some(j) => {
+                        format!("{{ let {name} = {list}; let {j} = {draw}; {name}[{j}] }}")
+                    }
+                    None => format!("{{ let {name} = {list}; {name}[{draw}] }}"),
+                }
+            }
+            Kind::Total(len, list) => {
+                format!("{}({})", if *len { "len" } else { "sum" }, self.expr(list))
+            }
             Kind::Call(f, args) => format!("h{f}({})", self.list(args)),
-            Kind::Draw(i) => self.draw(*i),
+            Kind::Draw(i) => self.draw(*i, ""),
             Kind::Observe(a) => format!("observe({})", self.expr(a)),
             Kind::Decide { later, view } => {
                 let day = if *later { "(date(\"2030-02-01\"))" } else { "now" };
@@ -652,7 +804,8 @@ impl Printer<'_> {
         format!("if {} {{ {} }} else {other}", self.expr(c), self.expr(a))
     }
 
-    fn draw(&self, i: usize) -> String {
+    /// The draw at a site. `over` names the list of a position.
+    fn draw(&self, i: usize, over: &str) -> String {
         let site = &self.0.sites[i];
         let law = match &site.law {
             Law::Bernoulli(p) => format!("Bernoulli(k{p})"),
@@ -665,6 +818,16 @@ impl Printer<'_> {
                 format!("Categorical([{}], w{w})", values.join(", "))
             }
             Law::UniformInt(a, b) => format!("UniformInt({a}, {b})"),
+            Law::Position(_, None) => format!("UniformIndex({over})"),
+            Law::Position(_, Some(w)) => format!("WeightedIndex({over}, w{w})"),
+            Law::Window(list, count) => {
+                let day = match site.when {
+                    When::Later => "date(\"2030-02-01\")",
+                    When::Latent => "latent",
+                    _ => "now",
+                };
+                return format!("bootstrap_window({}, l{list}, {count}, {day})", site.key);
+            }
         };
         match site.when {
             When::Now => format!("sample({}, {law}, now)", site.key),

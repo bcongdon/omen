@@ -61,20 +61,43 @@ fn smaller(e: &Expr) -> Vec<Expr> {
                 }
             }
         }
-        Kind::Fold(items, init, acc, item, body) if !items.is_empty() => {
-            for i in 0..items.len() {
-                let mut rest = items.clone();
+        // A walk that keeps one result does not care how long its list is.
+        Kind::Fold(list, init, acc, item, body) => {
+            out.extend(shorter(list).into_iter().map(|list| {
+                let kind = Kind::Fold(list, init.clone(), acc.clone(), item.clone(), body.clone());
+                Expr::new(e.ty.clone(), kind)
+            }));
+        }
+        Kind::Total(len, list) => {
+            out.extend(
+                shorter(list)
+                    .into_iter()
+                    .map(|list| Expr::new(e.ty.clone(), Kind::Total(*len, list))),
+            );
+        }
+        Kind::Update(base, fields) if fields.len() > 1 => {
+            for i in 0..fields.len() {
+                let mut rest = fields.clone();
                 rest.remove(i);
-                if !rest.is_empty() {
-                    let kind =
-                        Kind::Fold(rest, init.clone(), acc.clone(), item.clone(), body.clone());
-                    out.push(Expr::new(e.ty.clone(), kind));
-                }
+                out.push(Expr::new(e.ty.clone(), Kind::Update(base.clone(), rest)));
             }
         }
         _ => {}
     }
     out
+}
+
+/// A written list without one of its items.
+fn shorter(list: &Expr) -> Vec<Expr> {
+    let (Kind::ListLit(items), Ty::List(item, n)) = (&*list.kind, &list.ty) else {
+        return Vec::new();
+    };
+    let without = |i| {
+        let mut rest = items.clone();
+        rest.remove(i);
+        Expr::new(Ty::List(item.clone(), n - 1), Kind::ListLit(rest))
+    };
+    (0..items.len()).filter(|_| items.len() > 1).map(without).collect()
 }
 
 /// Reduces a failing program while `fails` holds.
@@ -127,7 +150,7 @@ pub fn minimal_source(program: &Program, roots: Roots<'_>) -> String {
     loop {
         let name_of = |line: &str| {
             let text = line.trim_start().trim_start_matches("stochastic ");
-            let rest = ["let k", "let w", "fn h", "fn m", "sensor n"]
+            let rest = ["let k", "let w", "let l", "fn r", "fn h", "fn m", "sensor n"]
                 .iter()
                 .find_map(|p| Some((p.split(' ').nth(1)?, text.strip_prefix(p)?)))?;
             let digits: String = rest.1.chars().take_while(char::is_ascii_digit).collect();

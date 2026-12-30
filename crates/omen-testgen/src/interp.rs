@@ -20,6 +20,7 @@ pub enum V {
     None,
     Tup(Vec<V>),
     Rec(bool, Rat),
+    List(Vec<V>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +42,19 @@ impl V {
             V::Bool(b) => Rat::int(i64::from(*b)),
             other => panic!("not a number: {other:?}"),
         }
+    }
+
+    fn items(self) -> Vec<V> {
+        match self {
+            V::List(items) => items,
+            other => panic!("not a list: {other:?}"),
+        }
+    }
+
+    /// A list position, counted from 0. `None` outside the list.
+    fn position(&self, len: usize) -> Option<usize> {
+        let n = self.num();
+        (0..len).find(|i| Rat::int(*i as i64) == n)
     }
 
     fn truth(&self) -> bool {
@@ -231,16 +245,86 @@ impl Run<'_> {
                 V::Rec(_, cash) => V::Num(cash),
                 other => panic!("not a record: {other:?}"),
             },
-            Kind::Fold(items, init, acc, item, body) => {
-                let items: Vec<V> = items.iter().map(|x| self.eval(x, env)).collect();
-                let mut total = self.eval(init, env);
-                for value in items {
-                    env.push((acc.clone(), total));
-                    env.push((item.clone(), value));
-                    total = self.eval(body, env);
-                    env.truncate(env.len() - 2);
+            // `base` once, then the written fields. The rest are copied.
+            Kind::Update(base, fields) => {
+                let V::Rec(mut flag, mut cash) = self.eval(base, env) else {
+                    panic!("not a record")
+                };
+                for (field, value) in fields {
+                    let value = self.eval(value, env);
+                    match field {
+                        0 => flag = value.truth(),
+                        _ => cash = value.num(),
+                    }
                 }
-                total
+                V::Rec(flag, cash)
+            }
+            // Strict and left to right.
+            Kind::Fold(list, init, acc, item, body) => {
+                let items = self.eval(list, env).items();
+                let init = self.eval(init, env);
+                self.walk(items, init, acc, item, body, env).0
+            }
+            // The same walk, keeping every state after the first.
+            Kind::Scan(list, init, acc, item, body) => {
+                let items = self.eval(list, env).items();
+                let init = self.eval(init, env);
+                V::List(self.walk(items, init, acc, item, body, env).1)
+            }
+            Kind::Map(list, item, body) => {
+                let items = self.eval(list, env).items();
+                let each = items.into_iter().map(|value| {
+                    env.push((item.clone(), value));
+                    let out = self.eval(body, env);
+                    env.pop();
+                    out
+                });
+                V::List(each.collect())
+            }
+            Kind::ListLit(items) => V::List(items.iter().map(|x| self.eval(x, env)).collect()),
+            Kind::Shelf(list, _) => {
+                let program = self.program;
+                self.eval(&program.lists[*list], &mut Vec::new())
+            }
+            Kind::Pos(n) => V::Num(Rat::int(*n)),
+            Kind::At(list, i) => {
+                let mut items = self.eval(list, env).items();
+                let i = self.eval(i, env).position(items.len()).expect("a proven position");
+                items.swap_remove(i)
+            }
+            Kind::Get(list, i) => {
+                let mut items = self.eval(list, env).items();
+                match self.eval(i, env).position(items.len()) {
+                    Some(i) => V::Some(Box::new(items.swap_remove(i))),
+                    None => V::None,
+                }
+            }
+            Kind::Window(list, start, count) => {
+                let items = self.eval(list, env).items();
+                let start = self.eval(start, env);
+                window(&items, &start, *count)
+            }
+            // One draw of a start, then whole consecutive items.
+            Kind::Bootstrap(site) => {
+                let program = self.program;
+                let crate::ast::Law::Window(list, count) = program.sites[*site].law else {
+                    panic!("not a window site")
+                };
+                let items = self.eval(&program.lists[list], &mut Vec::new()).items();
+                window(&items, self.world.get(Address::Site(*site)), count)
+            }
+            Kind::Pick { site, list, .. } => {
+                let mut items = self.eval(list, env).items();
+                let at = self.world.get(Address::Site(*site));
+                items.swap_remove(at.position(items.len()).expect("a drawn position"))
+            }
+            Kind::Total(len, list) => {
+                let items = self.eval(list, env).items();
+                V::Num(if *len {
+                    Rat::int(items.len() as i64)
+                } else {
+                    items.iter().fold(Rat::zero(), |s, v| s + v.num())
+                })
             }
             Kind::Call(f, args) => {
                 let program = self.program;
@@ -300,6 +384,28 @@ impl Run<'_> {
         }
     }
 
+    /// The last state of a walk over `items`, and every state after `init`.
+    fn walk(
+        &mut self,
+        items: Vec<V>,
+        init: V,
+        acc: &str,
+        item: &str,
+        body: &Expr,
+        env: &mut Vec<(String, V)>,
+    ) -> (V, Vec<V>) {
+        let mut state = init;
+        let mut states = Vec::new();
+        for value in items {
+            env.push((acc.to_string(), state));
+            env.push((item.to_string(), value));
+            state = self.eval(body, env);
+            env.truncate(env.len() - 2);
+            states.push(state.clone());
+        }
+        (state, states)
+    }
+
     /// The procedure as written, at a view.
     fn natural(&mut self, view: V) -> usize {
         let program = self.program;
@@ -308,6 +414,13 @@ impl Run<'_> {
         let action = self.eval(&policy.body, &mut env);
         (0..3).find(|a| action == V::Name(ACTS[*a])).expect("an action")
     }
+}
+
+/// `count` consecutive items from `start`.
+fn window(items: &[V], start: &V, count: usize) -> V {
+    let places = (items.len() + 1).checked_sub(count).expect("a window that fits");
+    let start = start.position(places).expect("a window inside the list");
+    V::List(items[start..start + count].to_vec())
 }
 
 fn bind(pat: &Pat, value: &V, env: &mut Vec<(String, V)>) -> bool {
@@ -334,7 +447,7 @@ fn bind(pat: &Pat, value: &V, env: &mut Vec<(String, V)>) -> bool {
 /// Draws and sensors reachable from an expression.
 fn reach(program: &Program, e: &Expr, out: &mut BTreeSet<Address>) {
     match &*e.kind {
-        Kind::Draw(i) => {
+        Kind::Draw(i) | Kind::Bootstrap(i) | Kind::Pick { site: i, .. } => {
             out.insert(Address::Site(*i));
         }
         Kind::Measure(n, _) => {
@@ -349,6 +462,11 @@ fn reach(program: &Program, e: &Expr, out: &mut BTreeSet<Address>) {
     for child in e.children() {
         reach(program, child, out);
     }
+}
+
+/// The integers `low..=high`, each as likely.
+fn uniform(low: i64, high: i64) -> Vec<(V, Rat)> {
+    (low..=high).map(|x| (V::Num(Rat::int(x)), Rat::new(1, high - low + 1))).collect()
 }
 
 pub struct Interp<'a> {
@@ -489,8 +607,19 @@ impl<'a> Interp<'a> {
                             .map(|(p, k)| (V::Num(constant(*k)), p.clone()))
                             .collect()
                     }
-                    crate::ast::Law::UniformInt(a, b) => {
-                        (*a..=*b).map(|x| (V::Num(Rat::int(x)), Rat::new(1, b - a + 1))).collect()
+                    crate::ast::Law::UniformInt(a, b) => uniform(*a, *b),
+                    // Positions `0..n`, whatever the items are.
+                    crate::ast::Law::Position(n, None) => uniform(0, *n as i64 - 1),
+                    crate::ast::Law::Position(_, Some(w)) => {
+                        let w = program.simplexes[*w].iter().enumerate();
+                        w.map(|(i, p)| (V::Num(Rat::int(i as i64)), p.clone())).collect()
+                    }
+                    // The `len - count + 1` places where a window may begin.
+                    crate::ast::Law::Window(list, count) => {
+                        let Ty::List(_, len) = program.lists[*list].ty else {
+                            panic!("not a list")
+                        };
+                        uniform(0, (len - count) as i64)
                     }
                 },
                 Address::Noise(n) => {

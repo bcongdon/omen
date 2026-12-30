@@ -77,7 +77,8 @@ impl Gen {
     fn simplex(&mut self, n: usize) -> usize {
         let weights: &[&[i64]] = match n {
             2 => &[&[1, 1], &[1, 3], &[2, 1], &[4, 1]],
-            _ => &[&[1, 1, 1], &[2, 1, 1], &[1, 2, 5], &[1, 0, 1]],
+            3 => &[&[1, 1, 1], &[2, 1, 1], &[1, 2, 5], &[1, 0, 1]],
+            _ => &[&[1, 1, 1, 1], &[1, 2, 3, 2], &[3, 0, 0, 1]],
         };
         let row = *self.rng.pick(weights);
         let total: i64 = row.iter().sum();
@@ -106,11 +107,6 @@ impl Gen {
         if !matches!(ty, Ty::Bool | Ty::Color | Ty::Rat | Ty::Int) {
             return None;
         }
-        let visible = |when: When| match when {
-            When::Now => true,
-            When::Later => !scope.past && (!scope.public || scope.later),
-            When::Latent | When::Believe => !scope.public,
-        };
         let fits = |law: &Law| {
             matches!(
                 (law, ty),
@@ -120,12 +116,7 @@ impl Gen {
                     | (Law::UniformInt(..), Ty::Int)
             )
         };
-        let known: Vec<usize> = (0..self.program.sites.len())
-            .filter(|i| {
-                let s = &self.program.sites[*i];
-                s.namespace == scope.namespace && fits(&s.law) && visible(s.when)
-            })
-            .collect();
+        let known = self.known_sites(scope, fits);
         let full = self.program.sites.len() >= SITES;
         if !known.is_empty() && (full || self.rng.chance(45)) {
             let i = *self.rng.pick(&known);
@@ -134,12 +125,7 @@ impl Gen {
         if full {
             return None;
         }
-        let when = if scope.public {
-            if scope.later && self.rng.chance(40) { When::Later } else { When::Now }
-        } else {
-            let dated = if scope.past { When::Now } else { When::Later };
-            *self.rng.pick(&[When::Now, When::Latent, When::Latent, When::Believe, dated])
-        };
+        let when = self.when(scope);
         let law = match ty {
             Ty::Bool => Law::Bernoulli(self.prob()),
             Ty::Color => {
@@ -164,6 +150,34 @@ impl Gen {
                 Law::Values(w, values)
             }
         };
+        Some(bx(ty.clone(), Kind::Draw(self.new_site(law, when, scope))))
+    }
+
+    /// The sites with a fitting law that an expression here may read again.
+    fn known_sites(&self, scope: &Scope, fits: impl Fn(&Law) -> bool) -> Vec<usize> {
+        let visible = |when: When| match when {
+            When::Now => true,
+            When::Later => !scope.past && (!scope.public || scope.later),
+            When::Latent | When::Believe => !scope.public,
+        };
+        (0..self.program.sites.len())
+            .filter(|i| {
+                let s = &self.program.sites[*i];
+                s.namespace == scope.namespace && fits(&s.law) && visible(s.when)
+            })
+            .collect()
+    }
+
+    fn when(&mut self, scope: &Scope) -> When {
+        if scope.public {
+            if scope.later && self.rng.chance(40) { When::Later } else { When::Now }
+        } else {
+            let dated = if scope.past { When::Now } else { When::Later };
+            *self.rng.pick(&[When::Now, When::Latent, When::Latent, When::Believe, dated])
+        }
+    }
+
+    fn new_site(&mut self, law: Law, when: When, scope: &Scope) -> usize {
         let i = self.program.sites.len();
         // A key may repeat across namespaces and stages, which are other addresses.
         let stage = |w: When| w == When::Believe;
@@ -181,7 +195,25 @@ impl Gen {
             }
         }
         self.program.sites.push(Site { key, namespace: scope.namespace, law, when });
-        Some(bx(ty.clone(), Kind::Draw(i)))
+        i
+    }
+
+    /// A site with exactly this law, often one already there.
+    fn site(&mut self, law: Law, scope: &Scope) -> Option<usize> {
+        let known = self.known_sites(scope, |l| *l == law);
+        let full = self.program.sites.len() >= SITES;
+        if !known.is_empty() && (full || self.rng.chance(45)) {
+            return Some(*self.rng.pick(&known));
+        }
+        if full {
+            return None;
+        }
+        let mut when = self.when(scope);
+        // A history is resampled with a date, never from a belief.
+        if matches!(law, Law::Window(..)) && when == When::Believe {
+            when = When::Latent;
+        }
+        Some(self.new_site(law, when, scope))
     }
 
     fn var(&mut self, ty: &Ty, scope: &Scope) -> Option<Expr> {
@@ -285,6 +317,10 @@ impl Gen {
                 let cash = self.leaf(&Ty::Usd, scope);
                 bx(Ty::Rec, Kind::Rec(Box::new(flag), Box::new(cash)))
             }
+            Ty::List(item, n) => {
+                let items = (0..*n).map(|_| self.leaf(item, scope)).collect();
+                bx(ty.clone(), Kind::ListLit(items))
+            }
         }
     }
 
@@ -323,6 +359,15 @@ impl Gen {
     fn block(&mut self, ty: &Ty, depth: usize, scope: &Scope) -> Expr {
         let mut inner = scope.clone();
         let mut lets = Vec::new();
+        // A named list, which later reads share.
+        if self.rng.chance(15) {
+            let item = self.item_ty();
+            let n = 2 + self.rng.below(3);
+            let value = self.list(&item, n, depth, &inner);
+            let name = self.fresh();
+            inner.vars.push((name.clone(), Ty::List(Box::new(item), n), inner.public));
+            lets.push((Pat::Var(name), value));
+        }
         for _ in 0..1 + self.rng.below(2) {
             let bound = self.data_ty();
             let value = self.expr(&bound, depth, &inner);
@@ -370,14 +415,217 @@ impl Gen {
 
     fn fold(&mut self, ty: &Ty, depth: usize, scope: &Scope) -> Expr {
         let element = self.rng.pick(&[ty.clone(), Ty::Bool, Ty::Int]).clone();
-        let items = (0..1 + self.rng.below(3)).map(|_| self.expr(&element, depth, scope)).collect();
+        let list = if self.rng.chance(60) {
+            let n = 1 + self.rng.below(3);
+            let items = (0..n).map(|_| self.expr(&element, depth, scope)).collect();
+            bx(Ty::List(Box::new(element.clone()), n), Kind::ListLit(items))
+        } else {
+            let n = 1 + self.rng.below(4);
+            self.list(&element, n, depth, scope)
+        };
         let init = self.expr(ty, depth, scope);
         let (acc, item) = (self.fresh(), self.fresh());
         let mut inner = scope.clone();
         inner.vars.push((acc.clone(), ty.clone(), scope.public));
         inner.vars.push((item.clone(), element, scope.public));
         let body = self.expr(ty, depth, &inner);
-        bx(ty.clone(), Kind::Fold(items, init, acc, item, body))
+        bx(ty.clone(), Kind::Fold(list, init, acc, item, body))
+    }
+
+    fn item_ty(&mut self) -> Ty {
+        self.rng.pick(&[Ty::Bool, Ty::Int, Ty::Rat, Ty::Usd, Ty::Rec]).clone()
+    }
+
+    /// A module list of this type, written with constants.
+    fn shelf(&mut self, item: &Ty, n: usize) -> usize {
+        let ty = Ty::List(Box::new(item.clone()), n);
+        let known: Vec<usize> =
+            (0..self.program.lists.len()).filter(|i| self.program.lists[*i].ty == ty).collect();
+        if !known.is_empty() && self.rng.chance(60) {
+            return *self.rng.pick(&known);
+        }
+        let mut items = Vec::new();
+        for _ in 0..n {
+            items.push(match item {
+                Ty::Bool => bx(Ty::Bool, Kind::Bool(self.rng.chance(50))),
+                Ty::Color => bx(Ty::Color, Kind::Variant(self.rng.pick(&COLORS))),
+                Ty::Rec => {
+                    let flag = bx(Ty::Bool, Kind::Bool(self.rng.chance(50)));
+                    let cash = self.number(&Ty::Usd);
+                    bx(Ty::Rec, Kind::Rec(Box::new(flag), Box::new(cash)))
+                }
+                _ => self.number(item),
+            });
+        }
+        self.program.lists.push(bx(ty, Kind::ListLit(items)));
+        self.program.lists.len() - 1
+    }
+
+    /// A list of `n` items whose length the checker can tell.
+    fn list(&mut self, item: &Ty, n: usize, depth: usize, scope: &Scope) -> Expr {
+        let ty = Ty::List(Box::new(item.clone()), n);
+        if self.rng.chance(30)
+            && let Some(e) = self.var(&ty, scope)
+        {
+            return e;
+        }
+        if depth == 0 || self.budget == 0 || self.rng.chance(20) {
+            if self.rng.chance(50) {
+                let list = self.shelf(item, n);
+                return bx(ty, Kind::Shelf(list, false));
+            }
+            return self.leaf(&ty, scope);
+        }
+        self.budget -= 1;
+        let d = depth - 1;
+        match self.rng.below(9) {
+            0 => {
+                let items = (0..n).map(|_| self.expr(item, d, scope)).collect();
+                bx(ty, Kind::ListLit(items))
+            }
+            1 | 2 => {
+                let from = self.item_ty();
+                let list = self.list(&from, n, d, scope);
+                let name = self.fresh();
+                let mut inner = scope.clone();
+                inner.vars.push((name.clone(), from, scope.public));
+                let body = self.expr(item, d, &inner);
+                bx(ty, Kind::Map(list, name, body))
+            }
+            3 | 4 => {
+                let from = self.item_ty();
+                let list = self.list(&from, n, d, scope);
+                let init = self.expr(item, d, scope);
+                let (acc, name) = (self.fresh(), self.fresh());
+                let mut inner = scope.clone();
+                inner.vars.push((acc.clone(), item.clone(), scope.public));
+                inner.vars.push((name.clone(), from, scope.public));
+                let body = self.expr(item, d, &inner);
+                bx(ty, Kind::Scan(list, init, acc, name, body))
+            }
+            // A longer list, from a place where `n` items fit.
+            5..=7 if n <= 2 => {
+                let from = n + 1 + self.rng.below(2);
+                if self.rng.chance(70) {
+                    let list = self.shelf(item, from);
+                    if let Some(site) = self.site(Law::Window(list, n), scope) {
+                        return bx(ty, Kind::Bootstrap(site));
+                    }
+                }
+                let list = self.list(item, from, d, scope);
+                let start = self.position((from - n).min(2) + 1, scope);
+                bx(ty, Kind::Window(list, start, n))
+            }
+            _ => {
+                let list = self.shelf(item, n);
+                bx(ty, Kind::Shelf(list, false))
+            }
+        }
+    }
+
+    /// A position below `n` that the checker can prove: written in place, or
+    /// drawn from a law whose range fits.
+    fn position(&mut self, n: usize, scope: &Scope) -> Expr {
+        if n > 1
+            && self.rng.chance(35)
+            && let Some(site) = self.site(Law::UniformInt(0, (n as i64 - 1).min(2)), scope)
+        {
+            return bx(Ty::Int, Kind::Draw(site));
+        }
+        bx(Ty::Int, Kind::Pos(self.rng.below(n) as i64))
+    }
+
+    /// Any position at all, for `get`.
+    fn loose_position(&mut self, n: usize, depth: usize, scope: &Scope) -> Expr {
+        match self.rng.below(4) {
+            0 => self.expr(&Ty::Int, depth, scope),
+            1 => {
+                let i = self.expr(&Ty::Int, depth, scope);
+                bx(Ty::Int, Kind::Neg(i))
+            }
+            _ => bx(Ty::Int, Kind::Pos(self.rng.below(n + 2) as i64 - 1)),
+        }
+    }
+
+    fn get(&mut self, item: &Ty, depth: usize, scope: &Scope) -> Expr {
+        let n = 2 + self.rng.below(3);
+        let list = self.list(item, n, depth, scope);
+        let i = self.loose_position(n, depth, scope);
+        bx(Ty::Opt(Box::new(item.clone())), Kind::Get(list, i))
+    }
+
+    fn at(&mut self, item: &Ty, depth: usize, scope: &Scope) -> Expr {
+        let n = 1 + self.rng.below(4);
+        let list = self.list(item, n, depth, scope);
+        let i = self.position(n, scope);
+        bx(item.clone(), Kind::At(list, i))
+    }
+
+    /// A row drawn by position, uniformly or by weight.
+    fn pick(&mut self, item: &Ty, depth: usize, scope: &Scope) -> Option<Expr> {
+        let n = 2 + self.rng.below(3);
+        let weights = self.rng.chance(40).then(|| self.simplex(n));
+        let site = self.site(Law::Position(n, weights), scope)?;
+        // Through a function the length is unknown, and only the name proves it.
+        let list = if self.rng.chance(20) {
+            let list = self.shelf(item, n);
+            bx(Ty::List(Box::new(item.clone()), n), Kind::Shelf(list, true))
+        } else {
+            self.list(item, n, depth, scope)
+        };
+        let name = self.fresh();
+        let index = self.rng.chance(30).then(|| self.fresh());
+        Some(bx(item.clone(), Kind::Pick { site, list, name, index }))
+    }
+
+    /// A value read out of a list.
+    fn listed(&mut self, ty: &Ty, depth: usize, scope: &Scope) -> Expr {
+        match self.rng.below(9) {
+            0 | 1 => self.at(ty, depth, scope),
+            2 => {
+                let item = self.item_ty();
+                let option = self.get(&item, depth, scope);
+                let name = self.fresh();
+                let mut with = scope.clone();
+                with.vars.push((name.clone(), item, scope.public));
+                let arms = vec![
+                    (Pat::Some(Box::new(Pat::Var(name))), self.expr(ty, depth, &with)),
+                    (Pat::None, self.expr(ty, depth, scope)),
+                ];
+                bx(ty.clone(), Kind::Match(option, arms))
+            }
+            3..=5 => self.pick(ty, depth, scope).unwrap_or_else(|| self.at(ty, depth, scope)),
+            6 if matches!(ty, Ty::Int | Ty::Rat | Ty::Usd) => {
+                let len = *ty == Ty::Int && self.rng.chance(30);
+                let item = if len { self.item_ty() } else { ty.clone() };
+                let n = 1 + self.rng.below(4);
+                let list = self.list(&item, n, depth, scope);
+                bx(ty.clone(), Kind::Total(len, list))
+            }
+            7 if matches!(ty, Ty::Bool | Ty::Usd) => {
+                let row = match self.pick(&Ty::Rec, depth, scope) {
+                    Some(row) if self.rng.chance(50) => row,
+                    _ => self.at(&Ty::Rec, depth, scope),
+                };
+                bx(ty.clone(), Kind::Field(row, usize::from(*ty == Ty::Usd)))
+            }
+            _ => self.fold(ty, depth, scope),
+        }
+    }
+
+    /// A record with some fields of another replaced.
+    fn update(&mut self, depth: usize, scope: &Scope) -> Expr {
+        let base = self.expr(&Ty::Rec, depth, scope);
+        let mut order = if self.rng.chance(50) { vec![0, 1] } else { vec![1, 0] };
+        order.truncate(1 + self.rng.below(2));
+        let fields = order
+            .into_iter()
+            .map(|i| {
+                let ty = if i == 0 { Ty::Bool } else { Ty::Usd };
+                (i, self.expr(&ty, depth, scope))
+            })
+            .collect();
+        bx(Ty::Rec, Kind::Update(base, fields))
     }
 
     /// The exact prelude functions.
@@ -447,6 +695,9 @@ impl Gen {
                 return self.fold(ty, d, scope);
             }
             6 if matches!(ty, Ty::Int | Ty::Rat | Ty::Usd) => return self.math(ty, d, scope),
+            7 | 8 if matches!(ty, Ty::Bool | Ty::Int | Ty::Rat | Ty::Usd) => {
+                return self.listed(ty, d, scope);
+            }
             _ => {}
         }
         match ty {
@@ -528,6 +779,7 @@ impl Gen {
                 let b = self.expr(ty, d, scope);
                 bx(Ty::Share, Kind::Bin(Bin::Add, a, b))
             }
+            Ty::Opt(inner) if self.rng.chance(30) => self.get(inner, d, scope),
             Ty::Opt(inner) if self.rng.chance(70) => {
                 let inner = self.expr(inner, d, scope);
                 bx(ty.clone(), Kind::Some(inner))
@@ -536,6 +788,8 @@ impl Gen {
                 let items = items.iter().map(|t| self.expr(t, d, scope)).collect();
                 bx(ty.clone(), Kind::Tup(items))
             }
+            Ty::Rec if self.rng.chance(35) => self.update(d, scope),
+            Ty::Rec if self.rng.chance(30) => self.at(ty, d, scope),
             Ty::Rec => {
                 let flag = self.expr(&Ty::Bool, d, scope);
                 let cash = self.expr(&Ty::Usd, d, scope);
