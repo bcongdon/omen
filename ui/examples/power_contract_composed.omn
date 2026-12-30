@@ -1,0 +1,58 @@
+// Fictional project and fictional tariffs. Run at 2030-01-01.
+import "offshore_commissioning.omn" as build;
+enum Market { Down, Flat, Up }
+enum Phase { Building, Online }
+enum Action { Lock, Float }
+linear struct Lot { shares: Share, basis: USD }
+let auction = date("2030-03-01");
+let exit_day = date("2030-09-01");
+let price = fact(12.USD, "quote A") / 1.Share;
+let size = fact(100.Share, "fixture allocation");
+let cost = fact(600.USD, "fixture basis");
+let grid_fee = guess(75.USD, "grid interconnection fee");
+fn phase(t: Date) -> Phase {
+    if reached(build.complete(t)) { Online } else { Building }
+}
+facts "tariff schedule A/B, revision 1" {
+    let building_rate: Prob = 0.05;
+    let online_rate: Prob = 0.20;
+}
+// Only the schedule is factual. Phase and margin may be uncertain.
+fn tariff_rate(p: Phase) -> Prob introduces {Fact} {
+    if p == Building { building_rate } else { online_rate }
+}
+fn settle(l: Lot, p: USD/Share, at: Phase) -> USD {
+    let Lot { shares, basis } = l;
+    let gross = shares * p;
+    gross - max(0.USD, gross - basis) * tariff_rate(at)
+}
+fn multiplier() -> Rat {
+    match scenario(Market) {
+        Down => guess(0.6, "contraction"),
+        Flat => 1,
+        Up => guess(1.5, "expansion")
+    }
+}
+policy Hedge(view: Phase) -> Action {
+    if view == Building { Lock } else { Float }
+}
+fn terminal() -> USD {
+    let here = phase(auction);
+    let action = decide @ auction Hedge(here);
+    let end = phase(exit_day);
+    let swing = multiplier();
+    let block = Lot { shares: size, basis: cost };
+    let net = if action == Lock {
+        settle(block, price, here)
+    } else {
+        settle(block, price * swing, end)
+    };
+    net - (if end == Online { grid_fee } else { 0.USD })
+}
+report choice = under(CDT, MinimaxRegret, Hedge, terminal());
+xray choice;
+check always monotonic_phase {
+    let a = phase(auction);
+    let b = phase(exit_day);
+    a != Online || b == Online
+}

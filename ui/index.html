@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Omen model explorer</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='%239887ef' stroke-width='2.4'/%3E%3Ccircle cx='8' cy='8' r='2' fill='%239887ef'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script>try { const t = localStorage.getItem('omen-theme'); if (t) document.documentElement.dataset.theme = t; } catch {}</script>
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<header>
+  <h1>Omen</h1>
+  <label class="field model"><span>Model</span><select id="model"></select></label>
+  <label class="field"><span>As of</span><input id="asof" type="date" value="2030-01-01" required></label>
+  <fieldset class="field" id="worlds"><legend>Worlds</legend>
+    <label><input type="radio" name="worlds" value="1000"><span>1k</span></label>
+    <label><input type="radio" name="worlds" value="5000" checked><span>5k</span></label>
+    <label><input type="radio" name="worlds" value="10000"><span>10k</span></label>
+  </fieldset>
+  <label class="field seed"><span>Seed</span><input id="seed" inputmode="numeric" pattern="[0-9]+" value="0"></label>
+  <div class="actions">
+    <button id="run" class="primary" title="Simulate the reports (⌘ Enter)">Run</button>
+    <button id="test" title="Run the checks and reject blocks">Test</button>
+    <button id="format" title="Rewrite this file in canonical form">Format</button>
+  </div>
+  <output id="status" aria-live="polite">Loading the engine…</output>
+  <button id="guide" class="quiet">Guide</button>
+  <button id="theme" class="quiet" title="Switch between light and dark" aria-label="Switch between light and dark">◐</button>
+</header>
+<main>
+  <section class="left" aria-label="Source">
+    <div class="tabs" id="files" role="tablist"></div>
+    <div class="editor" id="editor"></div>
+    <div class="problems" id="problems"></div>
+    <div class="whatif" id="whatif"></div>
+  </section>
+  <div class="split v" id="split-v" role="separator" aria-orientation="vertical"></div>
+  <section class="right">
+    <div class="xray" aria-label="X-ray">
+      <div class="xbar"><h2>X-ray</h2><div id="roots" class="roots"></div><span id="xnote" class="dim"></span>
+        <div class="zoom"><button id="zoom-out" aria-label="Zoom out">−</button><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-fit">Fit</button></div></div>
+      <div class="canvas" id="canvas"><div class="veil" id="veil" hidden></div><aside id="inspector" hidden></aside></div>
+      <div class="legend" id="legend"></div>
+    </div>
+    <div class="split h" id="split-h" role="separator" aria-orientation="horizontal"></div>
+    <div class="dash">
+      <div class="tabs" id="panels" role="tablist"></div>
+      <div class="panel" id="panel" role="tabpanel"></div>
+    </div>
+  </section>
+</main>
+<aside id="drawer" class="drawer" aria-label="Guide" hidden></aside>
+</body>
+</html>

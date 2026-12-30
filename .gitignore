@@ -1,3 +1,5 @@
 /target
 **/*.rs.bk
 .DS_Store
+/ui/omen_wasm.wasm
+

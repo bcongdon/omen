@@ -1,0 +1,68 @@
+// Synthetic schedule. Run at 2030-01-01. Host snapshots can replace the fixture.
+require now <= date("2030-01-01");
+data Outages: List<Bool>;
+provide Outages = [false, true, false, false, true, false];
+let start = date("2030-01-01");
+let deadline = date("2030-06-30");
+let target = fact(6, "commissioning spec C1");
+let recheck_gap = guess(14.Days, "idle equipment recertification threshold");
+let rho = guess(0.65, "adjacent day sea state persistence");
+let swell_limit = guess(0.6, "normalized crane transfer threshold");
+// The harbor office shows each crane outage on the day. The true rate stays hidden.
+sensor harbor_bulletin(
+    unavailable: Bool
+) -> Bool because "harbor office posts crane availability the same day" {
+    Bernoulli(if unavailable { 1 } else { 0 })
+}
+struct Progress { turbines: Int, last: Date, signoff: Option<Date> }
+
+fn outage_rate() -> Prob needs { Data<Outages>, Believe } {
+    let prior = Beta(guess(1, "weak prior"), guess(4, "initial harbor experience"));
+    let posterior = update prior from Outages using Bernoulli;
+    believe("crane", posterior)
+}
+stochastic fn sea_state(day: Date) -> Real { ar1("swell", start, day, rho) }
+fn outage(day: Date) -> Bool { sample(("ops", day), Bernoulli(outage_rate()), hidden_at(day)) }
+fn advance(s: Progress, day: Date) -> Progress {
+    // A window lost to swell never reaches the harbor office, so nothing is measured.
+    let blocked = sea_state(day) > swell_limit ||
+        measure(harbor_bulletin, ("bulletin", day), outage(day), day);
+    if blocked {
+        s
+    } else {
+        // After a long idle spell the previous turbine has to be certified again.
+        let stale = day - s.last > recheck_gap;
+        let count = if stale { max(0, s.turbines - 1) + 1 } else { s.turbines + 1 };
+        let signoff = if count >= target {
+            let wait = sample(
+                ("inspector", day),
+                UniformInt(guess(7, "short queue"), guess(28, "long queue")),
+                day
+            );
+            Some(day + wait * 1.Days)
+        } else {
+            None
+        };
+        Progress { turbines: count, last: day, signoff: signoff }
+    }
+}
+pub fn complete(h: Date) -> By<Date, Date> {
+    let windows = weekdays(start, h, [Mon, Thu]);
+    let init = Progress { turbines: 0, last: start, signoff: None };
+    let state = fold(windows, init, |s, day| {
+        match s.signoff {
+            Some(_) => s,
+            None => advance(s, day)
+        }
+    });
+    by(h, state.signoff)
+}
+report handover = complete(deadline);
+check always calendar {
+    match complete(deadline) {
+        Reached(d) => start <= d && d <= deadline,
+        Pending => true
+    }
+}
+check possible completes { reached(complete(deadline)) }
+check possible censored { !reached(complete(deadline)) }

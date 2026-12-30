@@ -1,0 +1,27 @@
+// Exact finite test. The predictor reads the linked policy cell before play.
+enum Box { OneBox, TwoBox }
+policy Pick(view: Unit) -> Box {
+    if sample("disposition", Bernoulli(guess(0.5, "balanced population")), latent) {
+        OneBox
+    } else {
+        TwoBox
+    }
+}
+
+facts "Newcomb rules, revision 1" {
+    let fidelity: Prob = 0.99;
+    let opaque_prize = 1000000.USD;
+    let clear_prize = 1000.USD;
+}
+fn payoff() -> USD {
+    let accurate = sample("accuracy", Bernoulli(fidelity), latent);
+    let full = (shadow(Pick, ()) == OneBox) == accurate;
+    let action = decide @ now Pick(());
+    let opaque = if full { opaque_prize } else { 0.USD };
+    opaque + (if action == TwoBox { clear_prize } else { 0.USD })
+}
+
+// One vs two. CDT 500000 vs 501000. EDT and FDT 990000 vs 11000.
+check exact causal { best(under(CDT, EU, Pick, payoff())) == [TwoBox] }
+check exact evidence { best(under(EDT, EU, Pick, payoff())) == [OneBox] }
+check exact functional { best(under(FDT, EU, Pick, payoff())) == [OneBox] }
