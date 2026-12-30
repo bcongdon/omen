@@ -1,0 +1,20 @@
+[package]
+name = "omen-testgen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+omen-diag.workspace = true
+omen-syntax.workspace = true
+omen-hir.workspace = true
+omen-types.workspace = true
+omen-mir.workspace = true
+omen-vm.workspace = true
+omen-infer.workspace = true
+omen-wasm = { path = "../omen-wasm" }
+serde_json.workspace = true
+num-bigint = "0.4"
+num-integer = "0.1"

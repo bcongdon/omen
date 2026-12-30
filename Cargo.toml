@@ -10,7 +10,10 @@ members = [
     "crates/omen-infer",
     "crates/omen-cli",
     "crates/omen-wasm",
+    "crates/omen-testgen",
 ]
+# cargo-fuzz targets need a nightly compiler and their own workspace.
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -46,3 +49,6 @@ opt-level = 1
 # Third-party code gains nothing from it and compiles faster without.
 [profile.test.package."*"]
 opt-level = 0
+
+[profile.test.package.num-bigint]
+opt-level = 3

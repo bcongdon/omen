@@ -597,6 +597,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "omen-testgen"
+version = "0.1.0"
+dependencies = [
+ "num-bigint",
+ "num-integer",
+ "omen-diag",
+ "omen-hir",
+ "omen-infer",
+ "omen-mir",
+ "omen-syntax",
+ "omen-types",
+ "omen-vm",
+ "omen-wasm",
+ "serde_json",
+]
+
+[[package]]
 name = "omen-types"
 version = "0.1.0"
 dependencies = [
