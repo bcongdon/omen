@@ -6,6 +6,7 @@ mod calc;
 mod campaign;
 mod compare;
 mod engine;
+mod fuzz;
 mod graph;
 pub mod human;
 mod replay;
@@ -17,6 +18,8 @@ pub mod snapshot;
 /// For tests that no result depends on how work is divided.
 #[doc(hidden)]
 pub use engine::{Schedule, with_schedule};
+#[doc(hidden)]
+pub use fuzz::execute;
 
 use omen_diag::{Code, Diagnostic, Op, Phase, Response};
 use omen_mir::{Compiled, RootKind};
