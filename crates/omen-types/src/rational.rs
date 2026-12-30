@@ -257,7 +257,7 @@ impl fmt::Display for Rational {
             return write!(f, "{}", self.num);
         }
         // Finite decimals read better than fractions.
-        let (mut den, mut digits) = (self.den, 0);
+        let (mut den, mut digits) = (self.den, 0u32);
         for factor in [2, 5] {
             let mut count = 0;
             while den % factor == 0 {
@@ -267,7 +267,12 @@ impl fmt::Display for Rational {
             digits = digits.max(count);
         }
         if den == 1 && digits <= 12 {
-            write!(f, "{:.*}", digits, self.to_f64())
+            // The denominator divides the power of ten, so nothing is rounded.
+            let (size, scale) = (self.num.unsigned_abs(), 10u128.pow(digits));
+            let (whole, rest) = (size / self.den as u128, size % self.den as u128);
+            let rest = rest * (scale / self.den as u128);
+            let sign = if self.num < 0 { "-" } else { "" };
+            write!(f, "{sign}{whole}.{rest:0width$}", width = digits as usize)
         } else {
             write!(f, "{}/{}", self.num, self.den)
         }
@@ -290,6 +295,14 @@ mod tests {
         assert_eq!(r(5, 9).div(r(-5, 3)), Some(r(-1, 3)));
         assert_eq!(r(1, 2).div(Rational::ZERO), None);
         assert_eq!(r(i128::MAX, 1).add(Rational::ONE), None);
+    }
+
+    /// Binary64 has too few digits for these.
+    #[test]
+    fn long_decimals_print_exactly() {
+        assert_eq!(r(13_437_249_456_079, 5120).to_string(), "2624462784.3904296875");
+        assert_eq!(r(-(10i128.pow(30) + 1), 1000).to_string(), format!("-1{}.001", "0".repeat(27)));
+        assert_eq!(r(-1, 20).to_string(), "-0.05");
     }
 
     #[test]
