@@ -1,7 +1,7 @@
 //! Simulates reports and summarizes what they return.
 
 use crate::analysis;
-use crate::calc::mean_error;
+use crate::calc::{mean_error, tied};
 use crate::compare::{Study, theory_name};
 use crate::engine::{
     Beliefs, Engine, REPLICATE_GRAIN, Scenario, Setup, Shared, Watched, lock, parallel,
@@ -469,13 +469,13 @@ fn contrast(delta: &mut Delta, a: (&[f64], &[f64]), b: (&[f64], &[f64]), paired:
     delta.se = (n > 1.0).then(|| (square * n / (n - 1.0)).sqrt());
     delta.method = "difference of weighted means, influence values".into();
     if paired {
-        let share = |test: fn(f64) -> bool| {
+        let share = |wanted: fn(f64, f64) -> bool| {
             let rows = a.0.iter().zip(a.1.iter().zip(b.1));
-            let kept = rows.filter(|(_, (x, y))| test(*x - *y)).map(|(w, _)| w).sum::<f64>();
+            let kept = rows.filter(|(_, (x, y))| wanted(**x, **y)).map(|(w, _)| w).sum::<f64>();
             Some((kept / ta).clamp(0.0, 1.0) + 0.0)
         };
-        delta.win = share(|d| d > 0.0);
-        delta.tie = share(|d| d == 0.0);
+        delta.win = share(|x, y| x > y && !tied(x, y));
+        delta.tie = share(tied);
         delta.method = "paired worlds".into();
     }
 }

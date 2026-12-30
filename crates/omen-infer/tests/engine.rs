@@ -795,3 +795,22 @@ report r = fold(weekdays(start, end, [Mon, Thu]), 0, |n, day| {
     // Nine Mondays and Thursdays, one of them a holiday.
     near(report.outcomes[0].mean.unwrap(), 8.0, 0.0);
 }
+
+#[test]
+fn rounding_noise_is_a_tie() {
+    let (report, _) = run(r#"
+fn part(key: String) -> Real { sample(key, Uniform01(), latent) }
+policy Order(view: Unit) -> Bool { false }
+fn total() -> Real {
+    if decide @ now Order(()) {
+        (part("a") + part("b")) + part("c")
+    } else {
+        part("a") + (part("b") + part("c"))
+    }
+}
+report same = compare_actions(EU, Order, total());
+"#);
+    let delta = &report.deltas[0];
+    assert_eq!((delta.win, delta.tie), (Some(0.0), Some(1.0)));
+    assert_eq!(report.rankings[0].best.len(), 2);
+}

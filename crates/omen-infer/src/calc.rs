@@ -5,6 +5,7 @@ use omen_mir::{Binary, Domain};
 use omen_types::Rational;
 use omen_vm::num::{Mode, Num, arithmetic};
 use omen_vm::{Fault, Run};
+use std::cmp::Ordering;
 
 /// One number per row, stored without tags.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +49,24 @@ impl Column {
             Column::Exact(all) => all.iter().map(|v| v.to_f64()).collect(),
             Column::Real(all) => all.clone(),
         }
+    }
+}
+
+/// Binary64 results this close, relative to their size, differ by rounding
+/// alone. About 4,000 units in the last place, which covers long sums.
+const ROUNDING: f64 = 1.0 / (1u64 << 40) as f64;
+
+/// Whether two binary64 outcomes or scores are the same up to rounding.
+pub fn tied(a: f64, b: f64) -> bool {
+    (a - b).abs() <= ROUNDING * a.abs().max(b.abs())
+}
+
+/// [`Num::order`] with rounding noise ignored. Rationals compare exactly.
+pub fn order(a: Num, b: Num) -> Ordering {
+    match (a, b) {
+        (Num::Rat(a), Num::Rat(b)) => a.cmp(&b),
+        _ if tied(a.to_f64(), b.to_f64()) => Ordering::Equal,
+        _ => a.order(b),
     }
 }
 

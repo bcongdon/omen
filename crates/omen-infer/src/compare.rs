@@ -3,12 +3,13 @@
 //! CDT and FDT run the model once per candidate in each world, on shared draws.
 //! EDT runs the natural model once and conditions on what the agent did.
 
-use crate::calc::Column;
+use crate::calc::{Column, order};
 use crate::engine::{Beliefs, Engine, Evidence, Scenario, Setup, Worlds, not_a_study, score};
 use omen_diag::{Code, Phase};
 use omen_mir::{Comparison, ComparisonId, Layout, Module, Rank, Search, Theory, TypeId};
 use omen_types::{Constraint, Rational, feasible};
-use omen_vm::{Closure, Fault, Mode, Num, Plan, Role, Run, Scales, Val};
+use omen_vm::{Belief, Closure, Fault, Group, Machine, Mode, Num, Plan, Role, Run, Scales, Val};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Marks a world that skipped the decision.
@@ -44,6 +45,9 @@ pub struct Table {
     /// EDT: for each view, whether each world acted as each candidate would.
     agrees: Vec<Vec<bool>>,
     pub beliefs: Vec<Beliefs>,
+    /// Inputs that some candidate read differently from another in some world,
+    /// or not at all.
+    pub partial: BTreeSet<Group>,
 }
 
 /// A ranked comparison.
@@ -70,7 +74,38 @@ struct Row {
     runs: Vec<Outcome>,
     /// View and action of the first run that decided.
     decided: Option<(Val, Val)>,
+    /// Every input that some candidate read.
     beliefs: Beliefs,
+    partial: Vec<Group>,
+}
+
+/// The distinct draws among what one run read.
+fn inputs(read: &[Belief]) -> Beliefs {
+    let mut found = read.to_vec();
+    found.sort_by_key(|b| (b.group, b.address));
+    found.dedup_by_key(|b| (b.group, b.address));
+    found
+}
+
+impl Row {
+    /// Merges the inputs of another candidate and notes where they differ from
+    /// those of the first.
+    fn read(&mut self, first: &[Belief], own: Beliefs) {
+        let has = |all: &[Belief], wanted: &Belief| {
+            let key = (wanted.group, wanted.address);
+            all.binary_search_by_key(&key, |b| (b.group, b.address)).is_ok()
+        };
+        for belief in first.iter().filter(|b| !has(&own, b)) {
+            self.partial.push(belief.group);
+        }
+        for belief in own.iter().filter(|b| !has(first, b)) {
+            self.partial.push(belief.group);
+            if !has(&self.beliefs, belief) {
+                self.beliefs.push(*belief);
+                self.beliefs.sort_by_key(|b| (b.group, b.address));
+            }
+        }
+    }
 }
 
 /// Every value of a finite type, in declaration order.
@@ -111,7 +146,19 @@ pub fn finite(module: &Module, ty: TypeId) -> Option<Vec<Val>> {
 }
 
 impl Engine<'_> {
-    fn candidates(&self, comparison: &Comparison, grid: Option<Val>) -> Run<Vec<Candidate>> {
+    /// A machine outside any world that reads constants as this sweep does.
+    fn outside(&self, scales: &Scales) -> Machine<'_> {
+        let mut machine = self.machine();
+        machine.set_scales(scales.clone());
+        machine
+    }
+
+    fn candidates(
+        &self,
+        comparison: &Comparison,
+        grid: Option<Val>,
+        scales: &Scales,
+    ) -> Run<Vec<Candidate>> {
         let module = &self.program.module;
         let policy = &module.policies[comparison.policy.index()];
         let single = matches!(module.types[policy.view.index()].layout, Layout::Unit);
@@ -123,7 +170,7 @@ impl Engine<'_> {
             for value in params.iter() {
                 let plan = Plan::Rule { candidate, param: value.clone() };
                 let action = match single {
-                    true => self.machine().follow(&plan, &Val::Unit)?,
+                    true => self.outside(scales).follow(&plan, &Val::Unit)?,
                     false => Val::Table(Arc::from([value.clone()])),
                 };
                 all.push(Candidate { plan, label: value.show(module, param), value: action });
@@ -177,7 +224,7 @@ impl Engine<'_> {
         scales: &Scales,
     ) -> Run<Laws> {
         let comparison = &self.program.module.comparisons[id.index()];
-        let candidates = self.candidates(comparison, grid)?;
+        let candidates = self.candidates(comparison, grid, scales)?;
         let axes = self.program.facts[model.code.index()].axes.iter().copied();
         let cells = self.cells(axes, scenario);
         // Only a shadow lets a policy change anything before the act.
@@ -188,8 +235,13 @@ impl Engine<'_> {
         let plans: Vec<&Plan> = candidates.iter().map(|c| &c.plan).collect();
         let setup = Setup { scales: Some(scales.clone()), beliefs: true };
         let found = self.population(&cells, &setup, |machine, _| {
-            let mut row =
-                Row { runs: Vec::with_capacity(plans.len()), decided: None, beliefs: Vec::new() };
+            let mut row = Row {
+                runs: Vec::with_capacity(plans.len()),
+                decided: None,
+                beliefs: Vec::new(),
+                partial: Vec::new(),
+            };
+            let mut first: Beliefs = Vec::new();
             // CDT reruns only for actions not tried yet in this world.
             let mut tried: Vec<(Val, usize)> = Vec::new();
             let mut skipped = false;
@@ -225,6 +277,12 @@ impl Engine<'_> {
                 let value = machine.run(model, &[]);
                 machine.set_role(comparison.policy, Role::Natural);
                 let value = score(&value?)?;
+                if index == 0 {
+                    first = inputs(machine.beliefs());
+                    row.beliefs.clone_from(&first);
+                } else if machine.beliefs() != first {
+                    row.read(&first, inputs(machine.beliefs()));
+                }
                 let acted = machine.acted().map(|(v, a)| (v.clone(), a.clone()));
                 row.runs.push(Outcome {
                     weight: machine.weight(),
@@ -239,12 +297,11 @@ impl Engine<'_> {
                     None => skipped = theory == Theory::Cdt,
                 }
             }
-            row.beliefs = machine.beliefs().to_vec();
             Ok(row)
         })?;
         let mut tables = Vec::new();
         for (cell, worlds) in cells.iter().zip(found) {
-            tables.push(self.table(comparison, theory, &candidates, cell, worlds)?);
+            tables.push(self.table(comparison, theory, &candidates, cell, worlds, scales)?);
         }
         Ok(Laws { comparison: id, theory: comparison.theory, candidates, cells, tables })
     }
@@ -257,6 +314,7 @@ impl Engine<'_> {
         candidates: &[Candidate],
         cell: &Scenario,
         worlds: Worlds<Row>,
+        scales: &Scales,
     ) -> Run<Table> {
         let mode = self.inputs.mode;
         let Worlds { mass, items, evidence } = worlds;
@@ -268,6 +326,7 @@ impl Engine<'_> {
         let mut view = Vec::with_capacity(items.len());
         let mut acts: Vec<Option<Val>> = Vec::new();
         let mut beliefs = Vec::with_capacity(items.len());
+        let mut partial = BTreeSet::new();
         for (index, row) in items.into_iter().enumerate() {
             for (run, outcome) in row.runs.iter().enumerate() {
                 let weight = self.weigh(&mass, index, outcome.weight)?;
@@ -292,13 +351,14 @@ impl Engine<'_> {
                 }
             }
             beliefs.push(row.beliefs);
+            partial.extend(row.partial);
         }
         if theory == Theory::Fdt {
             view.clear();
         }
         let mut agrees = Vec::new();
         if theory == Theory::Edt {
-            let mut machine = self.machine();
+            let mut machine = self.outside(scales);
             for candidate in candidates {
                 let wanted = views.iter().map(|v| machine.follow(&candidate.plan, v));
                 let wanted = wanted.collect::<Run<Vec<Val>>>()?;
@@ -315,7 +375,7 @@ impl Engine<'_> {
         if common {
             weights.truncate(1);
         }
-        Ok(Table { weights, values, views, view, agrees, beliefs })
+        Ok(Table { weights, values, views, view, agrees, beliefs, partial })
     }
 
     /// Turns reached weight into a share, and notes decisions that some worlds
@@ -484,7 +544,7 @@ impl Engine<'_> {
             for (k, dominated) in study.dominated.iter_mut().enumerate() {
                 *dominated = (0..count).any(|j| {
                     let orders: Vec<_> =
-                        column(j).zip(column(k)).map(|(a, b)| a.order(b)).collect();
+                        column(j).zip(column(k)).map(|(a, b)| order(a, b)).collect();
                     orders.iter().all(|o| o.is_ge()) && orders.iter().any(|o| o.is_gt())
                 });
             }
@@ -525,8 +585,9 @@ impl Engine<'_> {
             }
         }
         let top = extreme(&mut study.scores.iter().flatten().copied(), !losses)?;
-        study.best =
-            (0..count).filter(|k| study.scores[*k].is_some_and(|s| s.order(top).is_eq())).collect();
+        study.best = (0..count)
+            .filter(|k| study.scores[*k].is_some_and(|s| order(s, top).is_eq()))
+            .collect();
         Ok(study)
     }
 
@@ -564,7 +625,10 @@ impl Engine<'_> {
         let mut exact = bounds.clone();
         let mut gaps: Vec<Vec<f64>> = Vec::new();
         for rival in rivals {
-            let gap = |row: &Vec<Num>| self.calc().sub(row[candidate], row[rival]);
+            let gap = |row: &Vec<Num>| match order(row[candidate], row[rival]).is_eq() {
+                true => Ok(self.calc().zero()),
+                false => self.calc().sub(row[candidate], row[rival]),
+            };
             let gap = table.iter().map(gap).collect::<Run<Vec<Num>>>()?;
             if self.inputs.mode == Mode::Exact {
                 let coefficients = gap.iter().map(|g| g.exact()).collect::<Run<Vec<_>>>()?;
@@ -671,5 +735,43 @@ pub fn theory_name(theory: Theory) -> &'static str {
         Theory::Cdt => "CDT",
         Theory::Edt => "EDT",
         Theory::Fdt => "FDT",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Shared;
+    use crate::session::{Session, Settings};
+    use std::collections::BTreeMap;
+
+    /// A sweep moves the constant that the candidate rule reads.
+    #[test]
+    fn a_grid_rule_sees_the_swept_constant() {
+        let source = r#"
+let bar = guess(1, "where to stop");
+policy Go(view: Unit) -> Bool { sample("habit", Bernoulli(guess(0.5, "even")), latent) }
+fn past(level: Rat, view: Unit) -> Bool { level > bar }
+fn gain() -> Rat { if decide @ now Go(()) { 1 } else { 0 } }
+report choice = under(EDT, EU, Grid(Go, [2], past), gain());
+"#;
+        let files = BTreeMap::from([("m.omn".to_string(), source.to_string())]);
+        let settings = Settings { as_of: 0, seed: 0, worlds: 200, allow_unused_data: false };
+        let all = |_: &omen_mir::Compiled| Ok(vec!["report:m.choice".to_string()]);
+        let session = Session::open("m.omn", &files, settings, &[], all).ok().unwrap();
+        let sources = &session.program.module.sources;
+        let bar = sources.iter().position(|s| s.id.starts_with("m.bar")).unwrap();
+        let bar = omen_mir::SourceId(bar as u32);
+        let code = session.program.module.roots[0].code;
+        let found = |factor: i64| {
+            let shared = Shared::default();
+            let engine = Engine::new(&session.program, &session.inputs, 200, &shared);
+            let scales: Scales = Arc::from([(bar, Rational::int(factor))]);
+            let (value, _) = engine.once(code, &Vec::new(), &scales).unwrap();
+            let study = Study::read(&value).unwrap();
+            (study.laws.candidates[0].value.clone(), study.utility[0][0].unwrap().to_f64())
+        };
+        assert_eq!(found(1), (Val::Bool(true), 1.0));
+        assert_eq!(found(4), (Val::Bool(false), 0.0));
     }
 }

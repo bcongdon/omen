@@ -68,6 +68,8 @@ Conjugate updates are exact. Other priors use 8192 weighted particles. They are 
 ### Ranking and its evidence
 
 - Candidates share worlds. Scenario cells are simulated and reported one at a time and never pooled. Dominance is reported only when several cells are open.
+- Two binary64 outcomes or scores are equal when |a − b| ≤ 2⁻⁴⁰ max(|a|, |b|), about 4,000 units in the last place. Adding the same terms in another order then never counts as a win, a best action or dominance. Rationals compare exactly. A result that is zero up to cancellation in one candidate and exactly zero in another is still a difference, because the terms behind it are not kept.
+- EDT reads a `Grid` candidate with the constants of the current sweep, like every other theory.
 - EVPI is cross-fitted with five folds and 200 bootstrap replicates that refit. It covers expected utility under CDT or FDT, in one stratum, with at most 256 candidates. EDT conditions on the act, so its worlds are not paired and the row is omitted. An input whose upper bound is below one percent of the outcome’s standard deviation is marked Ignore.
 - Variance shares are first order, one input at a time. They are not the Shapley shares of the stochastic semantics and do not sum to one.
 - Leverage sweeps multiply each of at most 32 uncertain constants by 4/5, 1/2, 5/4 and 2 in 1000 worlds, then bisect a change of best action four times.
