@@ -1395,6 +1395,8 @@ impl<'c, 'a> Flow<'c, 'a> {
             day.map(|day| self.clock.symbol(symbol(format!("the {name} before"), None, Some(day))));
         let mut entering = start.total().with(&length.as_control());
         entering.join(&item.total());
+        // The guard may rest on sources of an outer fold.
+        entering.join(&pc.as_control());
         let inputs = Self::inputs(&[
             (&start.total(), "start", EdgeKind::Value),
             (&length, "items", EdgeKind::Value),
