@@ -60,7 +60,7 @@ fn total(items: List<Int>) -> Int {
 1000000.USD   14.Days   1.Share            // contiguous unit suffix
 (a)   (a, b)   [a, b]   Point { x: 1, y: 2 }
 Point { ..p, y: 3 }                       // copy p, replace y; not for linear structs
-a.field   f(a, b)   -a   !a   { let x = 1; x }
+a.field   f(a, b)   xs[i]   -a   !a   { let x = 1; x }
 |x| x + 1        |acc, _| { acc + 1 }
 if c { a } else { b }
 if c { a } else if d { b } else { e }     // same as else { if d { .. } }
@@ -74,7 +74,11 @@ belief(x | @t)
 A lambda body that starts with `{` ends at its `}`: write `|x| { a + 1 }`, not
 `|x| { a } + 1`. `_` in a parameter list binds nothing.
 
-Precedence, tightest first: postfix `()` `.f`; prefix `!` `-`; `*` `/`; `+` `-`;
+`xs[i]` counts from 0 and needs a proof that `i` is inside: a literal or bounded `Int` against
+a list of known length, or a draw from `UniformIndex(xs)` or `WeightedIndex(xs, w)` for that
+same `xs`. Otherwise it is E-REFINEMENT. `get(xs, i)` returns an `Option` instead.
+
+Precedence, tightest first: postfix `()` `[]` `.f`; prefix `!` `-`; `*` `/`; `+` `-`;
 comparisons `< <= > >= == !=`; `&&`; `||`. Arithmetic associates left. `&&` `||` are lazy.
 Matches must be exhaustive and disjoint. All branches return a value.
 

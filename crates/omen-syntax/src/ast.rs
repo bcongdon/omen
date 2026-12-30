@@ -410,6 +410,11 @@ pub enum ExprKind {
         callee: Box<Expr>,
         args: Vec<Expr>,
     },
+    /// `base[index]`.
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+    },
     Field {
         base: Box<Expr>,
         name: Ident,
@@ -528,6 +533,7 @@ impl ExprKind {
                 arms.iter().map(|a| a.body.depth).max().unwrap_or(0).max(scrutinee.depth)
             }
             Decide { epoch: a, view: b, .. }
+            | Index { base: a, index: b }
             | Belief { value: a, epoch: b }
             | Binary { lhs: a, rhs: b, .. } => a.depth.max(b.depth),
             Call { callee, args } => callee.depth.max(list(args)),

@@ -22,6 +22,21 @@ fn nonnegative() -> Interval {
     Interval { lo: Some(Bound { value: Rational::ZERO, closed: true }), hi: None }
 }
 
+/// The one integer an interval holds.
+fn exactly(bounds: Interval) -> Option<i64> {
+    bounds.lo.filter(|_| bounds.lo == bounds.hi)?.value.to_i64()
+}
+
+/// Number of first days of months from `from` to `to` inclusive.
+fn firsts(from: i64, to: i64) -> i64 {
+    // Months that began before a day, counted from year zero.
+    let begun = |day: i64| {
+        let (year, month, _) = civil_from_days(day);
+        year * 12 + month
+    };
+    (begun(to) - begun(from - 1)).max(0)
+}
+
 fn halved(dim: &Dim) -> Option<Dim> {
     dim.exponents().try_fold(Dim::default(), |half, (unit, power)| {
         (power % 2 == 0).then(|| half.times(&Dim::of(unit), power / 2))
@@ -47,7 +62,16 @@ impl Body<'_, '_> {
                 if self.items(&args[0], None).is_none() {
                     return Some(self.env.info(Ty::Error));
                 }
-                Info { iv: nonnegative(), ..self.env.info(Ty::Int) }
+                Info { iv: self.length(&args[0]), ..self.env.info(Ty::Int) }
+            }
+            "get" => {
+                let want = match hint {
+                    Some(Ty::Option(item)) => Some(Ty::list((**item).clone())),
+                    _ => None,
+                };
+                let item = self.items(&args[0], want.as_ref());
+                self.check(&args[1], &Ty::Int);
+                self.env.info(item.map_or(Ty::Error, Ty::option))
             }
             "concat" => self.concat(args, hint),
             "year" | "month" | "day" => self.calendar(name, &args[0]),
@@ -56,9 +80,15 @@ impl Body<'_, '_> {
                 self.env.info(Ty::Weekday)
             }
             "months" => {
-                self.check(&args[0], &Ty::Date);
-                self.check(&args[1], &Ty::Date);
-                self.env.info(Ty::list(Ty::Date))
+                let from = self.check(&args[0], &Ty::Date);
+                let to = self.check(&args[1], &Ty::Date);
+                let len = match (from.konst, to.konst) {
+                    (Some(Const::Date(from)), Some(Const::Date(to))) => {
+                        Interval::exactly(Rational::int(firsts(from, to)))
+                    }
+                    _ => nonnegative(),
+                };
+                Info { len, ..self.env.info(Ty::list(Ty::Date)) }
             }
             "variance" | "stddev" => self.spread(name, &args[0]),
             _ => return None,
@@ -231,6 +261,104 @@ impl Body<'_, '_> {
         false
     }
 
+    /// Bounds on the number of items of a list already inferred.
+    fn length(&self, list: &Expr) -> Interval {
+        let info = self.infos[list.site.0 as usize].as_ref();
+        nonnegative().meet(info.map_or(Interval::default(), |i| i.len))
+    }
+
+    /// Positions of a list with these many items.
+    fn within_length(length: Interval) -> Interval {
+        let last = length.add(Interval::exactly(Rational::int(-1)));
+        Interval { hi: last.hi, ..nonnegative() }
+    }
+
+    /// `list[index]`, which needs a proof that the index is inside.
+    pub(super) fn index(&mut self, args: &[Expr]) -> Info {
+        let item = self.items(&args[0], None);
+        let index = self.check(&args[1], &Ty::Int);
+        let Some(item) = item.filter(|_| !index.ty.is_error()) else {
+            return self.env.info(Ty::Error);
+        };
+        let list = self.infos[args[0].site.0 as usize].clone().expect("just inferred");
+        let length = self.length(&args[0]);
+        let zero = Interval::exactly(Rational::ZERO);
+        let named = list.list.is_some() && list.list == index.within;
+        let inside = match (zero.below(index.iv, true), index.iv.below(length, false)) {
+            _ if named => Some(true),
+            (Some(true), Some(true)) => Some(true),
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            _ => None,
+        };
+        if inside == Some(true) {
+            let mut info = self.env.info(item);
+            if let Some(Const::List(items)) = &list.konst {
+                let at = index.konst.as_ref().and_then(Const::number).and_then(Rational::to_i64);
+                info.konst = at.and_then(|at| items.get(at as usize)).cloned();
+                // Bounds of the rows the index can reach.
+                let reached = items.iter().enumerate().filter(|(i, _)| {
+                    let at = Interval::exactly(Rational::int(*i as i64));
+                    at.below(index.iv, false) != Some(true)
+                        && index.iv.below(at, false) != Some(true)
+                });
+                let bounds = reached.map(|(_, v)| v.number().map(Interval::exactly));
+                let bounds: Option<Vec<Interval>> = bounds.collect();
+                if let Some(bounds) = bounds.and_then(|b| b.into_iter().reduce(Interval::hull)) {
+                    info.iv = info.iv.meet(bounds);
+                }
+            }
+            return info;
+        }
+        let known = index.iv.show();
+        let size = match exactly(length) {
+            Some(1) => "1 item".to_string(),
+            Some(n) => format!("{n} items"),
+            None => "a length known only when it runs".to_string(),
+        };
+        let start = match inside {
+            Some(false) => "This index is outside the list.",
+            _ => "Cannot prove that this index is inside the list.",
+        };
+        let message = format!("{start} It lies in {known}, and the list has {size}.");
+        self.report(Code::ERefinement, args[1].span, message, "not proved in bounds", |d| {
+            d.context("interval", known.clone())
+                .context("length", size.clone())
+                .context("predicate", "0 <= self && self < len(list)")
+                .help("Use `get(xs, i)`, which gives `None` outside the list.")
+                .help("A draw from `UniformIndex(xs)` or `WeightedIndex(xs, w)` is always inside `xs`.")
+        })
+    }
+
+    /// `UniformIndex(xs)` and `WeightedIndex(xs, w)`: laws over positions.
+    pub(super) fn positions(&mut self, args: &[Expr]) -> Info {
+        let item = self.items(&args[0], None);
+        let length = self.length(&args[0]);
+        let exact = exactly(length);
+        let mut fine = item.is_some();
+        if let Some(weights) = args.get(1) {
+            let found = match exact {
+                Some(n) if n > 0 => self.check(weights, &Ty::Simplex(n as u32)),
+                _ => self.infer(weights, None),
+            };
+            if !matches!(found.ty, Ty::Simplex(_) | Ty::Error) {
+                self.mismatch(&Ty::Simplex(1), &found.ty, weights.span);
+            }
+            fine &= matches!(found.ty, Ty::Simplex(_));
+        }
+        if fine && exact == Some(0) {
+            let message = "An empty list has no position to draw.";
+            return self.report(Code::ERefinement, args[0].span, message, "empty", |d| {
+                d.context("predicate", "len(self) > 0")
+            });
+        }
+        if !fine {
+            return self.env.info(Ty::Error);
+        }
+        let within = self.infos[args[0].site.0 as usize].as_ref().and_then(|i| i.list.clone());
+        let iv = Self::within_length(length);
+        Info { iv, within, ..self.env.info(Ty::dist(Ty::Int)) }
+    }
+
     fn sum(&mut self, arg: &Expr, hint: Option<&Ty>) -> Info {
         let want = hint.filter(|t| t.number().is_some()).map(|t| Ty::list(t.base()));
         let Some(item) = self.items(arg, want.as_ref()) else { return self.env.info(Ty::Error) };
@@ -247,8 +375,11 @@ impl Body<'_, '_> {
         let a = self.infer(&args[0], hint);
         let b = self.infer(&args[1], hint);
         let ty = self.join_exprs((&a.ty, &args[0]), (&b.ty, &args[1]));
+        let len = self.length(&args[0]).add(self.length(&args[1]));
         match &ty {
-            Ty::List(item) if self.unrestricted(item, args[0].span) => self.env.info(ty),
+            Ty::List(item) if self.unrestricted(item, args[0].span) => {
+                Info { len, ..self.env.info(ty) }
+            }
             Ty::List(_) | Ty::Error => self.env.info(Ty::Error),
             other => self.mismatch(&Ty::list(Ty::Hole), other, args[0].span),
         }

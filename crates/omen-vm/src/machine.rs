@@ -1625,7 +1625,11 @@ impl<'p> Machine<'p> {
             | Pure::Day
             | Pure::Weekday
             | Pure::Months
-            | Pure::Concat => {
+            | Pure::Concat
+            | Pure::Get
+            | Pure::At
+            | Pure::UniformIndex
+            | Pure::WeightedIndex => {
                 let at = self
                     .stack
                     .len()

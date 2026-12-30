@@ -120,3 +120,7 @@ fn graded(n: Int) -> Int {
         zero
     }
 }
+
+fn indexed(xs: List<List<Int>>) -> Int {
+    xs[1][len(xs[0]) - 1] + (xs)[0][0] - [1, 2][1] * f(xs)[0].x
+}

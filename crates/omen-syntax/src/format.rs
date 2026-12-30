@@ -631,6 +631,9 @@ impl Formatter<'_> {
             ],
             ExprKind::Call { callee, args } => docs![self.expr(callee), self.arguments(args)],
             ExprKind::Field { base, .. } => docs![self.expr(base), self.token(), self.token()],
+            ExprKind::Index { base, index } => {
+                docs![self.expr(base), self.token(), self.expr(index), self.token()]
+            }
             ExprKind::Unary { operand, .. } => docs![self.token(), self.expr(operand)],
             ExprKind::Binary { op, .. } => self.binary(expr, op.precedence()),
             ExprKind::Error => unreachable!("files with syntax errors are not formatted"),

@@ -18,6 +18,18 @@ pub(crate) struct Info {
     /// Constructor of a law that conjugate updating can recognize.
     pub family: Option<Builtin>,
     pub integral: bool,
+    /// Number of items of a list.
+    pub len: Interval,
+    /// The name a list goes by. Equal names hold equal lists.
+    pub list: Option<ListId>,
+    /// The list this integer, or every value of this law, is a position of.
+    pub within: Option<ListId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ListId {
+    Place(hir::LocalId, Vec<String>),
+    Symbol(SymbolId),
 }
 
 #[derive(Clone, Debug)]
@@ -26,7 +38,7 @@ pub(crate) enum Sig {
     Unknown,
     Data(Ty),
     Const {
-        info: Info,
+        info: Box<Info>,
         /// Names a hidden draw from this law, as in `guess(uniform(..), "..")`.
         uncertain: bool,
     },
@@ -179,6 +191,9 @@ impl<'a> Env<'a> {
             integral: ty.base() == Ty::Int,
             konst: None,
             family: None,
+            len: Interval::default(),
+            list: None,
+            within: None,
             ty,
         }
     }
@@ -530,6 +545,9 @@ fn implied(expr: &hir::Expr, this: hir::LocalId, bounds: &mut Interval) {
                 iv: Interval::default(),
                 family: None,
                 integral: false,
+                len: Interval::default(),
+                list: None,
+                within: None,
             };
             let (flipped, other) = match args.as_slice() {
                 [a, b] if is_self(a) => (false, b),

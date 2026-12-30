@@ -598,6 +598,10 @@ impl<'c, 'a> Lower<'c, 'a> {
             ast::ExprKind::Field { base, name } => {
                 ExprKind::Field { base: boxed(self.expr("base", base)), name: name.name.clone() }
             }
+            ast::ExprKind::Index { base, index } => {
+                let args = vec![self.expr("base", base), self.expr("index", index)];
+                ExprKind::Prim { op: Prim::Index, args }
+            }
             ast::ExprKind::Unary { op, operand } => {
                 let op = match op {
                     ast::UnaryOp::Not => Prim::Not,

@@ -402,6 +402,14 @@ pub enum Pure {
     /// First days of the months in a date range.
     Months,
     Concat,
+    /// `list, index`. An option.
+    Get,
+    /// `list, index`. Fails outside the list.
+    At,
+    /// `list`. A law over its positions.
+    UniformIndex,
+    /// `list, weights`. A law over its positions.
+    WeightedIndex,
 }
 
 impl Pure {
@@ -412,7 +420,7 @@ impl Pure {
             Pure::Mean | Pure::Best | Pure::ScoreOf => 1,
             Pure::Exp | Pure::Ln | Pure::Sqrt | Pure::NormalCdf | Pure::NormalIcdf => 1,
             Pure::Abs | Pure::Floor | Pure::Ceil | Pure::Round | Pure::ToInt => 1,
-            Pure::Sum | Pure::Len => 1,
+            Pure::Sum | Pure::Len | Pure::UniformIndex => 1,
             Pure::Year | Pure::Month | Pure::Day | Pure::Weekday => 1,
             _ => 2,
         }

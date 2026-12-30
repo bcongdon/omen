@@ -853,6 +853,10 @@ impl<'c, 'a> Flow<'c, 'a> {
                 Val::leaf(grade.through(node))
             }
             ExprKind::Belief { value, epoch } => self.belief(value, epoch, expr, pc),
+            ExprKind::Prim { op: Prim::Index, args } => {
+                let values = self.eval_all(args, pc);
+                Self::picked(&values[0], &values[1].total())
+            }
             ExprKind::Prim { op, args } => {
                 let values = self.eval_all(args, pc);
                 let mut grade = Grade::default();
@@ -1353,6 +1357,26 @@ impl<'c, 'a> Flow<'c, 'a> {
                 Val::leaf(grade)
             }
             "fold" => self.fold(args, expr, pc),
+            "get" => {
+                let values = self.eval_all(args, pc);
+                let index = values[1].total();
+                let (length, _) = Self::rows(&values[0]);
+                Val::Sum {
+                    tag: length.with(&index),
+                    arms: BTreeMap::from([
+                        ("None".into(), Vec::new()),
+                        ("Some".into(), vec![Self::picked(&values[0], &index)]),
+                    ]),
+                    bound: None,
+                }
+            }
+            // Which position is drawn depends on how many there are, not on
+            // what they hold.
+            "UniformIndex" | "WeightedIndex" => {
+                let values = self.eval_all(args, pc);
+                let (length, _) = Self::rows(&values[0]);
+                Val::leaf(values[1..].iter().fold(length, |g, v| g.with(&v.total())))
+            }
             "peek" => self.eval(&args[0], pc),
             "simplex" => match &args[0].kind {
                 ExprKind::List(items) => Val::Product(self.eval_all(items, pc)),
@@ -1395,6 +1419,22 @@ impl<'c, 'a> Flow<'c, 'a> {
                 Val::leaf(grade)
             }
         }
+    }
+
+    /// The length of a list and a value that stands for each of its items.
+    fn rows(list: &Val) -> (Grade, Val) {
+        match list {
+            Val::List { length, item, .. } => (length.clone(), (**item).clone()),
+            other => (other.total(), Val::leaf(other.total())),
+        }
+    }
+
+    /// One item, chosen by `index`. Each part keeps its own sources and gains
+    /// those of the choice.
+    fn picked(list: &Val, index: &Grade) -> Val {
+        let (length, mut item) = Self::rows(list);
+        strip_terms(&mut item, &|_| true);
+        item.joined(&index.clone().with(&length).as_control())
     }
 
     // ---- folds --------------------------------------------------------

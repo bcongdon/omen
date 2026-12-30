@@ -67,3 +67,5 @@ check estimate four { within(mean(x), fact(0.5, "t"), fact(0.1, "tol")) }
 reject "E-UNIT" { 1.USD + 1.Share }
 
 fn graded(n: Int) -> Int { if n > 2 { 2 } else if n > 1 { 1 } else { let zero = 0; zero } }
+
+fn indexed(xs: List<List<Int>>) -> Int { xs [ 1 ][len(xs[0])   - 1] + (xs)[0][ 0 ] - [1,2][1] * f(xs)[0].x }

@@ -27,6 +27,15 @@ fn chance(x: Rat) -> Prob {
 There are no unchecked casts and no implicit clamping. Also provable from branch
 conditions: test the bound in an `if` and use the value inside that branch.
 
+A strict index `xs[i]` is this error unless `i` is proved to be inside the list. Use
+`get(xs, i)` and say what a missing row means, or draw the position from the list itself:
+
+```omn
+let sizes = fact([1, 2, 2], "made-up survey");
+fn size() -> Int { sizes[sample("size", UniformIndex(sizes), latent)] }
+fn after(i: Int) -> Int { match get(sizes, i + 1) { Some(x) => x, None => 0 } }
+```
+
 A `credal` set whose bounds admit no weighting is also this error: loosen or remove the
 bound that conflicts with the others.
 

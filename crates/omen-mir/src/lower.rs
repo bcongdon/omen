@@ -862,6 +862,9 @@ impl<'t> Lower<'t> {
     // ---- operations ---------------------------------------------------
 
     fn prim(&mut self, op: Prim, args: &[Expr]) {
+        if op == Prim::Index {
+            return self.pure(args, Pure::At);
+        }
         self.all(args);
         let base = |l: &Self, i: usize| l.table.ty(&args[i]).base();
         let first = base(self, 0);
@@ -1006,6 +1009,9 @@ impl<'t> Lower<'t> {
             "weekday" => self.pure(args, Pure::Weekday),
             "months" => self.pure(args, Pure::Months),
             "concat" => self.pure(args, Pure::Concat),
+            "get" => self.pure(args, Pure::Get),
+            "UniformIndex" => self.pure(args, Pure::UniformIndex),
+            "WeightedIndex" => self.pure(args, Pure::WeightedIndex),
             "fold" => {
                 self.all(&args[..2]);
                 let Some((params, body)) = lambda(&args[2]) else {

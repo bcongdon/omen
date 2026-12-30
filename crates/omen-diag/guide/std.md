@@ -37,6 +37,8 @@ Categorical(outcomes: List<T>, w: Simplex<N>) -> Dist<T>   distinct outcomes, N 
 Beta(a, b) -> Dist<Prob>          positive shapes
 Uniform01() -> Dist<Real>         strictly inside (0,1)
 UniformInt(a: Int, b: Int) -> Dist<Int>    inclusive
+UniformIndex(xs: List<T>) -> Dist<Int>     a position of xs, each as likely
+WeightedIndex(xs: List<T>, w: Simplex<N>) -> Dist<Int>     a position of xs, N items
 Normal(m, v)                      v is variance
 Gamma(a, b)                       b is rate
 Poisson(theta)                    counts
@@ -44,6 +46,16 @@ uniform(l: T, h: T)               only inside guess: flat on [l, h]
 lognormal90(l: T, h: T)           only inside guess: 5th and 95th percentiles, 0 < l < h
 simplex(ps: List<Prob>) -> Simplex<N>      literal list summing to one
 ```
+
+Draw a row of a table by position, so equal rows stay apart and its fields stay together:
+
+```omn
+struct Year { stocks: Prob, bonds: Prob }
+let years = fact([Year { stocks: 0.1, bonds: 0.04 }, Year { stocks: 0.4, bonds: 0.02 }], "made up");
+fn year() -> Year { years[sample("year", UniformIndex(years), latent)] }
+check exact average { assert_eq(expected(year().stocks), 0.25) }
+```
+
 ## Source markers
 Provenance kinds: Fact Calibrated Guess Preference Decision. `decide` introduces Decision.
 ```text
@@ -71,6 +83,7 @@ max(a: T, b: T) -> T   min(a: T, b: T) -> T     like units, or two dates
 abs(x: T) -> T
 floor(x) ceil(x) round(x)          Int for a plain number, else the same unit; round: ties away from 0
 sum(xs: List<T>) -> T   len(xs) -> Int   concat(a, b) -> List<T>     empty sum is 0
+xs[i] -> T      get(xs: List<T>, i: Int) -> Option<T>     from 0; None outside
 as_of_cut(s: Series<T>, t: Date) -> List<Record<T>>     versions visible at t
 peek(x)                            read a linear value's plain fields without using it
 ```

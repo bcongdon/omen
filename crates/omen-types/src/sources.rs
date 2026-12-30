@@ -181,6 +181,15 @@ fn fold(expr: &Expr, found: &mut Vec<(Rational, Span)>) -> Option<Rational> {
     if marker(expr).is_some() {
         return None;
     }
+    if let ExprKind::Prim { op: Prim::Index, args } = &expr.kind {
+        // A position written in place names an item, not a magnitude.
+        for arg in args.iter().filter(|a| !written_integer(a)) {
+            if let Some(value) = fold(arg, found) {
+                flag(value, arg, found);
+            }
+        }
+        return None;
+    }
     if let ExprKind::Prim { op, args } = &expr.kind {
         let values: Vec<Option<Rational>> = args.iter().map(|a| fold(a, found)).collect();
         let result = match (op, values.as_slice()) {
@@ -215,6 +224,7 @@ fn fold(expr: &Expr, found: &mut Vec<(Rational, Span)>) -> Option<Rational> {
         // Expected values are checked as closed constants instead.
         let checked = match b.name() {
             "assert_eq" => 1,
+            "get" if args.len() == 2 && written_integer(&args[1]) => 1,
             "within" if args.iter().skip(1).all(|a| closed(a).is_ok()) => 1,
             _ => args.len(),
         };

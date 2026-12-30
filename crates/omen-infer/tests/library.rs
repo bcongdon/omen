@@ -235,3 +235,66 @@ fn unused_entries_are_ignored_only_when_allowed() {
         assert_eq!(run(&bad, true).diagnostics[0].code.as_str(), "E-DATA");
     }
 }
+
+const ROWS: &str = r#"
+facts "a made-up table" { let up = 0.3; let three = 3; }
+struct Year { stocks: Prob, bonds: Prob }
+let years = fact([Year { stocks: 0.1, bonds: 0.04 }, Year { stocks: 0.4, bonds: 0.02 }, Year { stocks: 0.1, bonds: 0.03 }], "made-up years");
+let w = fact(simplex([1 / 2, 1 / 4, 1 / 4]), "made-up weights");
+data Log: List<Prob>; provide Log = [0.5, 0.25];
+fn year() -> Year { years[sample("year", UniformIndex(years), latent)] }
+fn weighted() -> Year { years[sample("weighted", WeightedIndex(years, w), latent)] }
+fn seen(i: Int) -> Int { match get(years, i) { Some(_) => 1, None => 0 } }
+"#;
+
+#[test]
+fn positions_draw_rows_of_a_table() {
+    passes(&format!(
+        r#"{ROWS}
+check exact literal {{ assert_eq(years[1].stocks, 0.4) }}
+check exact mean_row {{ assert_eq(expected(year().stocks), 0.2) }}
+// Fields of one row stay together: 0.1*0.04, 0.4*0.02 and 0.1*0.03.
+check exact joint {{ assert_eq(expected(year().stocks * year().bonds), 0.005) }}
+// Two equal rows are two positions.
+check exact repeated {{ assert_eq(probability(year().stocks < up), 2 / 3) }}
+check exact position {{ assert_eq(probability(sample("year", UniformIndex(years), latent) == 0), 1 / 3) }}
+check exact weights {{ assert_eq(expected(weighted().bonds), 0.0325) }}
+check exact hook {{ assert_eq(expected(Log[sample("log", UniformIndex(Log), latent)]), 0.375) }}
+check exact range {{ assert_eq(expected(Log[sample("log", UniformIndex(Log), latent)]), 0.375) }}
+check exact outside {{ assert_eq([seen(-1), seen(0), seen(2), seen(three)], [0, 1, 1, 0]) }}
+check estimate close {{ within(expected(year().stocks), 0.2, 0.02) }}
+check estimate weighed {{ within(expected(weighted().bonds), 0.0325, 0.001) }}
+"#
+    ));
+}
+
+#[test]
+fn positions_are_checked_again_at_run_time() {
+    let ask = |data: Value, expr: &str| {
+        let source = format!("{ROWS}report r = expected({expr});");
+        let data = [json!({"hook": "m.Log", "schema": "List<Prob>", "standing": "Fact",
+            "source_uri": "urn:fixture:x", "synced_at": "2029-12-31T00:00:00Z",
+            "max_age_days": null, "n": null, "value": data})];
+        let response = respond_run("m.omn", &files(&source), &options(), &data);
+        response.diagnostics.iter().find(|d| d.is_error()).map(|d| d.code.as_str().to_string())
+    };
+    let drawn = "Log[sample(\"log\", UniformIndex(Log), latent)]";
+    assert_eq!(ask(json!([0.5]), drawn), None);
+    assert_eq!(ask(json!([]), drawn).as_deref(), Some("E-NUMERIC"));
+    let weighed = "Log[sample(\"log\", WeightedIndex(Log, w), latent)]";
+    assert_eq!(ask(json!([0.5, 0.5, 0.5]), weighed), None);
+    assert_eq!(ask(json!([0.5]), weighed).as_deref(), Some("E-NUMERIC"));
+}
+
+#[test]
+fn an_exact_draw_of_a_position_respects_the_leaf_cap() {
+    // A thousand positions, drawn twice.
+    let source = r#"
+let many = months(date("1900-01-01"), date("1999-12-01"));
+fn at(k: Int) -> Int { sample(("i", k), UniformIndex(many), latent) }
+check exact wide { probability(at(0) == at(1)) >= 0 }
+"#;
+    let response = respond_test("m.omn", &files(source), &options(), &[]);
+    let codes: Vec<&str> = response.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(codes, ["E-BUDGET"], "{:#?}", response.diagnostics);
+}

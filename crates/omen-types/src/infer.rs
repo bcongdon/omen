@@ -7,7 +7,7 @@ mod functions;
 
 use crate::constant::{Const, Interval};
 use crate::cover::{Cover, Shape, shape};
-use crate::env::{Env, Info, Sig, compared};
+use crate::env::{Env, Info, ListId, Sig, compared};
 use crate::rational::Rational;
 use crate::ty::{Dim, Dom, Ty, Unit};
 use omen_diag::{Code, Diagnostic, Span, closest};
@@ -426,6 +426,15 @@ impl<'e, 'a> Body<'e, 'a> {
             info.iv = Interval::exactly(value);
             info.integral = value.is_integer();
         }
+        if let Some(Const::List(items)) = &info.konst {
+            info.len = Interval::exactly(Rational::int(items.len() as i64));
+        }
+        if info.list.is_none() && matches!(info.ty, Ty::List(_)) {
+            info.list = match &expr.kind {
+                ExprKind::ReadData(id) => Some(ListId::Symbol(*id)),
+                _ => place(expr).map(|(local, path)| ListId::Place(local, path)),
+            };
+        }
         self.infos[expr.site.0 as usize] = Some(info.clone());
         info
     }
@@ -546,7 +555,8 @@ impl<'e, 'a> Body<'e, 'a> {
                     infos.push(info);
                 }
                 let konst = Self::all_const(&infos).map(Const::List);
-                Info { konst, ..self.env.info(Ty::list(joined)) }
+                let len = Interval::exactly(Rational::int(items.len() as i64));
+                Info { konst, len, ..self.env.info(Ty::list(joined)) }
             }
             ExprKind::Record { ty, fields, .. } => self.record(*ty, fields, span),
         }
@@ -612,7 +622,12 @@ impl<'e, 'a> Body<'e, 'a> {
     fn symbol(&mut self, id: SymbolId, span: Span) -> Info {
         let symbol = self.env.hir.symbol(id);
         match self.env.sig(id) {
-            Sig::Const { info, .. } => info.clone(),
+            // Places name locals of the constant's own body.
+            Sig::Const { info, .. } => Info {
+                list: matches!(info.ty, Ty::List(_)).then_some(ListId::Symbol(id)),
+                within: info.within.clone().filter(|w| matches!(w, ListId::Symbol(_))),
+                ..(**info).clone()
+            },
             Sig::Variant { parent, args } if args.is_empty() => {
                 self.constant(Ty::Nominal(*parent), Const::Variant(id, Vec::new()))
             }
@@ -803,6 +818,7 @@ impl<'e, 'a> Body<'e, 'a> {
                 Info { konst, iv: info.iv.neg(), integral: info.integral, ..self.env.info(ty) }
             }
             Prim::Add | Prim::Sub | Prim::Mul | Prim::Div => self.arithmetic(op, args, span),
+            Prim::Index => self.index(args),
             _ => self.compare(op, args, span),
         }
     }
@@ -1025,7 +1041,12 @@ impl<'e, 'a> Body<'e, 'a> {
             _ => None,
         };
         let integral = infos.iter().all(|i| i.integral);
-        Info { iv, konst, integral, ..self.env.info(ty) }
+        let len = infos.iter().map(|i| i.len).reduce(Interval::hull).unwrap_or_default();
+        let within = infos[0].within.clone().filter(|w| {
+            let same = |i: &Info| i.within.as_ref() == Some(w);
+            infos.iter().all(same)
+        });
+        Info { iv, konst, integral, len, within, ..self.env.info(ty) }
     }
 
     /// Records the bounds a condition implies.
@@ -1433,6 +1454,19 @@ impl<'e, 'a> Body<'e, 'a> {
         }
     }
 
+    /// What is known about one draw from a law.
+    fn drawn(&mut self, law: &Expr) -> Info {
+        let ty = self.law(law);
+        let mut info = self.env.info(ty);
+        if let Some(law) = &self.infos[law.site.0 as usize]
+            && !info.ty.is_error()
+        {
+            info.iv = info.iv.meet(law.iv);
+            info.within = law.within.clone();
+        }
+        info
+    }
+
     fn positive(&mut self, info: &Info, expr: &Expr, what: &str) {
         let zero = Interval::exactly(Rational::ZERO);
         if info.ty.is_error() || zero.below(info.iv, false) == Some(true) {
@@ -1682,7 +1716,7 @@ impl<'e, 'a> Body<'e, 'a> {
             | "best" | "value" | "Bernoulli" | "Poisson" | "scenario" | "observe" | "expected"
             | "probability" | "never" | "oracle" | "Some" | "Reached" | "variance" | "stddev"
             | "exp" | "ln" | "sqrt" | "normal_cdf" | "normal_icdf" | "abs" | "floor" | "ceil"
-            | "round" | "sum" | "len" | "year" | "month" | "day" | "weekday" => 1,
+            | "round" | "sum" | "len" | "year" | "month" | "day" | "weekday" | "UniformIndex" => 1,
             "weekdays" | "fold" | "sample" | "calibrated" | "assume_prior" | "within"
             | "compare_actions" => 3,
             "ar1" | "measure" | "under" => 4,
@@ -1920,6 +1954,7 @@ impl<'e, 'a> Body<'e, 'a> {
             "simplex" => self.simplex(&args[0]),
             "Bernoulli" | "Beta" | "Uniform01" | "UniformInt" | "Normal" | "Gamma" | "Poisson"
             | "Categorical" => self.distribution(builtin, args, span, hint),
+            "UniformIndex" | "WeightedIndex" => self.positions(args),
             "fact" | "guess" | "preference" | "calibrated" => {
                 let what =
                     if name == "fact" || name == "calibrated" { "citation" } else { "rationale" };
@@ -1949,14 +1984,13 @@ impl<'e, 'a> Body<'e, 'a> {
             }
             "sample" => {
                 self.key(&args[0]);
-                let ty = self.law(&args[1]);
+                let drawn = self.drawn(&args[1]);
                 self.check(&args[2], &Ty::Event);
-                self.env.info(ty)
+                drawn
             }
             "believe" => {
                 self.key(&args[0]);
-                let ty = self.law(&args[1]);
-                self.env.info(ty)
+                self.drawn(&args[1])
             }
             "ar1" => {
                 self.key(&args[0]);
@@ -2541,11 +2575,14 @@ impl<'e, 'a> Body<'e, 'a> {
                     self.infer(&args[0], None);
                     self.infer(&args[1], None);
                     let message = "`Categorical` takes its outcomes as a list written in place.";
-                    return self.fail(
+                    return self.report(
                         Code::EType,
                         args[0].span,
                         message,
                         "its length must be known",
+                        |d| {
+                            d.help("To draw a row of a table, draw its position: `rows[sample(key, WeightedIndex(rows, w), release)]`.")
+                        },
                     );
                 };
                 let wanted = match hint {

@@ -1352,3 +1352,114 @@ fn an_update_never_copies_a_resource() {
         report r = 1;";
     refuse(text, Code::ELinear, "Lot { ..l, basis: 0.USD }");
 }
+
+// ---- positions -----------------------------------------------------------
+
+const TABLE: &str = "struct Row { stocks: Prob, bonds: Prob }
+let rows = [Row { stocks: guess(0.1, \"a\"), bonds: fact(0.05, \"b\") }, Row { stocks: guess(0.2, \"a\"), bonds: fact(0.04, \"b\") }];
+let xs = fact([0.1, 0.2, 0.3], \"a table\");
+let w = fact(simplex([0.5, 0.25, 0.25]), \"weights\");
+data Log: List<Prob>; provide Log = [0.5];
+fn at(i: Int) -> Int { i }
+";
+
+fn table(expr: &str) -> String {
+    format!("{TABLE}report r = {{ {expr} }};")
+}
+
+#[test]
+fn an_index_in_bounds_is_strict() {
+    for expr in [
+        "xs[2]",
+        "[1, 2][1]",
+        "xs[len(xs) - 1]",
+        "expected(xs[sample(\"i\", UniformInt(0, 2), latent)])",
+        "expected(xs[sample(\"i\", UniformInt(0, 1), latent) + 1])",
+        "expected(xs[sample(\"i\", UniformIndex(xs), latent)])",
+        "expected(xs[sample(\"i\", WeightedIndex(xs, w), latent)])",
+        // The hook's length is known only at run time.
+        "expected(Log[sample(\"i\", UniformIndex(Log), latent)])",
+        "expected({ let same = Log; let i = sample(\"i\", UniformIndex(same), latent); Log[i] })",
+        "let i = at(2); if i >= 0 && i < len(xs) { xs[i] } else { 0 }",
+        "months(date(\"2030-01-01\"), date(\"2030-12-01\"))[month(now) - 1]",
+        "expected(concat(xs, xs)[sample(\"i\", UniformInt(0, 2), latent) + len(xs)])",
+        // A row of literals keeps the bounds of its literals.
+        "let p: Prob = xs[sample(\"i\", UniformIndex(xs), latent)]; expected(p)",
+    ] {
+        accept(&table(expr));
+    }
+}
+
+#[test]
+fn an_index_without_proof_is_refused() {
+    for (expr, at) in [
+        ("xs[3]", "3"),
+        ("xs[-1]", "-1"),
+        ("Log[0]", "0"),
+        ("xs[at(1)]", "at(1)"),
+        (
+            "expected(xs[sample(\"i\", UniformIndex(Log), latent)])",
+            "sample(\"i\", UniformIndex(Log), latent)",
+        ),
+        (
+            "expected(Log[sample(\"i\", UniformIndex(xs), latent)])",
+            "sample(\"i\", UniformIndex(xs), latent)",
+        ),
+        // One past a proved position is no longer proved.
+        (
+            "expected(Log[sample(\"i\", UniformIndex(Log), latent) + 1])",
+            "sample(\"i\", UniformIndex(Log), latent) + 1",
+        ),
+        ("let i = at(1); if i < len(xs) { xs[i] } else { 0 }", "i"),
+    ] {
+        let source = table(expr);
+        let checked = run(&[("m.omn", &source)]);
+        assert!(shown(&checked).contains("Use `get(xs, i)`"), "{expr}: {}", shown(&checked));
+        refuse(&source, Code::ERefinement, at);
+    }
+}
+
+#[test]
+fn a_law_over_positions_needs_a_list_and_its_weights() {
+    refuse(
+        &table("let none: List<Int> = []; expected(sample(\"i\", UniformIndex(none), latent))"),
+        Code::ERefinement,
+        "none",
+    );
+    refuse(&table("expected(sample(\"i\", WeightedIndex(rows, w), latent))"), Code::EType, "w");
+    refuse(&table("expected(sample(\"i\", WeightedIndex(xs, xs), latent))"), Code::EType, "xs");
+    refuse(&table("expected(sample(\"i\", UniformIndex(w), latent))"), Code::EType, "w");
+    // Outcomes stay distinct. Positions of equal rows are distinct already.
+    refuse(
+        &table("expected(sample(\"i\", Categorical([1, 1, 2], w), latent))"),
+        Code::ERefinement,
+        "1",
+    );
+    accept(&table(
+        "let same = [1, 1, 2]; expected(same[sample(\"i\", WeightedIndex(same, w), latent)])",
+    ));
+}
+
+#[test]
+fn a_position_keeps_the_sources_of_its_item() {
+    let bonds = |from: &str, result: &str| {
+        format!("{TABLE}fn f() -> Prob / {{{from}}} {{ {result} }} report r = expected(f());")
+    };
+    let drawn = "rows[sample(\"i\", UniformIndex(rows), latent)]";
+    accept(&bonds("Fact", &format!("{drawn}.bonds")));
+    refuse(&bonds("Fact", &format!("{drawn}.stocks")), Code::EProvenance, "Prob / {Fact}");
+    accept(&bonds("Fact, Guess", &format!("{drawn}.stocks")));
+    // The choice of row is part of what the value rests on.
+    let chosen = "rows[sample(\"i\", UniformInt(0, guess(1, \"last\")), latent)].bonds";
+    refuse(&bonds("Fact", chosen), Code::EProvenance, "Prob / {Fact}");
+    // Whether a row exists says nothing about what it holds.
+    accept(&bonds("Fact", "match get(rows, 1) { Some(row) => row.bonds, None => 0 }"));
+    accept(&bonds("Preference", "match get(rows, 1) { Some(_) => 1, None => 0 }"));
+}
+
+#[test]
+fn a_list_of_resources_has_no_index() {
+    let lots =
+        format!("{LOT}fn f() -> USD {{ let lots = [grant()]; sell(lots[0]) }} report r = f();");
+    refuse(&lots, Code::ELinear, "lots");
+}

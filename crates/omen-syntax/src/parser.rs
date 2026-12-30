@@ -1285,6 +1285,11 @@ impl Parser<'_> {
                 self.bump();
                 let name = self.word("a field name")?;
                 ExprKind::Field { base: Box::new(expr), name }
+            } else if self.at(T::LBracket) {
+                self.bump();
+                let index = Box::new(self.expr()?);
+                self.expect(T::RBracket)?;
+                ExprKind::Index { base: Box::new(expr), index }
             } else {
                 return Ok(expr);
             };

@@ -500,6 +500,8 @@ pub enum Prim {
     Ge,
     Eq,
     Ne,
+    /// `list[index]`, proved to be inside the list.
+    Index,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

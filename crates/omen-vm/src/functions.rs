@@ -4,11 +4,12 @@
 //! Transcendental results come from [`math`], never from the platform's libm.
 
 use crate::fault::{Fault, Run};
+use crate::laws;
 use crate::math;
 use crate::num::{Mode, Num, arithmetic, inexact, outside};
 use crate::value::Val;
 use omen_diag::{Code, Phase};
-use omen_mir::{Binary, Domain, Pure};
+use omen_mir::{Binary, Domain, Law, Pure};
 use omen_types::{civil_from_days, days_from_civil};
 
 /// Longest list a calendar range or a join may make.
@@ -48,6 +49,32 @@ pub(crate) fn apply(op: Pure, args: &[Val], mode: Mode) -> Run<Val> {
             let (a, b) = (list(a)?, list(b)?);
             bounded((a.len() + b.len()) as i64, "A list is too long.")?;
             Val::List(a.iter().chain(b.iter()).cloned().collect())
+        }
+        (Get, [items, index]) => {
+            let index = number(index)?.to_i64().and_then(|i| usize::try_from(i).ok());
+            let items = list(items)?;
+            index.and_then(|i| items.get(i)).map_or(Val::NONE, |v| Val::some(v.clone()))
+        }
+        (At, [items, index]) => {
+            let (items, index) = (list(items)?, number(index)?);
+            let at = index.to_i64().and_then(|i| usize::try_from(i).ok());
+            at.and_then(|i| items.get(i)).cloned().ok_or_else(|| {
+                Fault::numeric("An index is outside its list.")
+                    .context("index", &args[1])
+                    .context("length", items.len())
+            })?
+        }
+        (UniformIndex, [items]) => {
+            let last = list(items)?.len() as i64 - 1;
+            if last < 0 {
+                return Err(Fault::numeric("An empty list has no position to draw."));
+            }
+            let ends = [0, last].map(|i| Val::Num(Num::int(i)));
+            laws::law(Law::UniformInt, ends.into())?
+        }
+        (WeightedIndex, [items, weights]) => {
+            let positions = (0..list(items)?.len() as i64).map(|i| Val::Num(Num::int(i)));
+            laws::law(Law::Categorical, vec![Val::List(positions.collect()), weights.clone()])?
         }
         _ => return Err(broken("a function with other operands")),
     })

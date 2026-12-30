@@ -512,7 +512,7 @@ impl Driver<'_> {
                     if group.is_some() {
                         body.grouped(value);
                     }
-                    Sig::Const { info, uncertain: range_law(value) }
+                    Sig::Const { info: Box::new(info), uncertain: range_law(value) }
                 })
             }
             Definition::Alias { params, ty, predicate } => {
