@@ -3,6 +3,7 @@
 use crate::constant::Const;
 use crate::credal::CredalSet;
 use crate::env::{Env, Info, Sig};
+use crate::fixed::Fixed;
 use crate::flow::{Flow, Tables, guard_bounds};
 use crate::graph::Graph;
 use crate::infer::{Body, Table};
@@ -184,6 +185,7 @@ fn run(program: &Program, sources: &SourceMap) -> Ran {
     let mut introductions = Introductions::new(count);
     let mut rows = Rows::new(&env);
     let mut needs = Needs::new();
+    let mut fixed = Fixed::new(&env);
     for id in &program.order {
         let symbol = program.symbol(*id);
         let body = body_of(&symbol.def);
@@ -201,6 +203,7 @@ fn run(program: &Program, sources: &SourceMap) -> Ran {
             diagnostics.extend(magnitudes(&env, symbol.module, body));
         }
         rows.define(*id);
+        fixed.define(*id, &rows.rows);
         if let Some(body) = body {
             let held = linear_body(&env, &tables[&Owner::Symbol(*id)], *id, body, &mut diagnostics);
             owed(&mut needs, Owner::Symbol(*id), held);
@@ -236,6 +239,9 @@ fn run(program: &Program, sources: &SourceMap) -> Ran {
         }
         inside.append(&mut std::mem::replace(&mut rows.diagnostics, outside));
         root_rows.push(row);
+        let outside = std::mem::take(&mut fixed.diagnostics);
+        fixed.root(root.module, &root.value, &rows.rows);
+        inside.append(&mut std::mem::replace(&mut fixed.diagnostics, outside));
         let mut linear = Linear::new(&env, &tables[&owner], &root.scope, root.module);
         linear.body(&[], &root.value);
         let what = match root.kind {
@@ -247,6 +253,7 @@ fn run(program: &Program, sources: &SourceMap) -> Ran {
         owed(&mut needs, owner, linear.held);
     }
     diagnostics.append(&mut rows.diagnostics);
+    diagnostics.append(&mut fixed.diagnostics);
 
     // Grading needs well-typed definitions.
     let mut graphs: Vec<Option<Graph>> = Vec::new();

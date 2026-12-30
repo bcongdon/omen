@@ -17,6 +17,7 @@ mod cover;
 mod credal;
 mod env;
 mod feasible;
+mod fixed;
 mod flow;
 mod graph;
 mod infer;

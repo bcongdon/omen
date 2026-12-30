@@ -471,6 +471,10 @@ impl<'c, 'a> Rows<'c, 'a> {
             row.retain(|l| !matches!(l, Label::Scenario(_)));
         }
         let mut row = self.reduce(row, call, span, walk);
+        // A tail share is computed outside the model, so its effects stay.
+        if let (ExprKind::Call { args: level, .. }, "CVaR") = (&args[0].kind, rule_name(&args[0])) {
+            row.extend(level.iter().flat_map(|a| self.row(a, walk)));
+        }
         if let ExprKind::Call { args: grid, .. } = &args[1].kind {
             if let Some(ExprKind::Symbol(candidate)) = grid.get(2).map(|a| &a.kind) {
                 let extra = &self.rows[candidate.0 as usize];

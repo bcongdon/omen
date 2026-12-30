@@ -833,14 +833,16 @@ impl<'c, 'a> Flow<'c, 'a> {
                 let prior = self.eval(prior, pc).total();
                 let log = self.eval(log, pc).total();
                 let mut grade = prior.clone().with(&log);
-                if let Some(variance) = variance {
-                    grade.join(&self.eval(variance, pc).total());
-                }
+                let variance = variance.as_ref().map(|v| self.eval(v, pc).total());
                 let mut inputs = Self::inputs(&[
                     (&prior, "prior", EdgeKind::Value),
                     (&log, "log", EdgeKind::Evidence),
                     (&pc.as_control(), "guard", EdgeKind::Control),
                 ]);
+                if let Some(variance) = &variance {
+                    grade.join(variance);
+                    inputs.extend(Self::inputs(&[(variance, "variance", EdgeKind::Value)]));
+                }
                 grade.join(&pc.as_control());
                 if let Some(source) = self.cx.ledger.sites.get(&(self.frame.owner, expr.site)) {
                     let sources = BTreeSet::from([*source]);

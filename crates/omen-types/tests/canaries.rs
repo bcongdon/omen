@@ -1168,3 +1168,116 @@ fn short_circuits_guard_like_if() {
         "decide @ day Go(true)",
     );
 }
+
+// ---- fixed values: tail shares, grids and learning logs -------------------
+
+const SALE: &str = "policy Sell(price: Rat) -> Bool { false }
+let quote = guess(1.5, \"quote\");
+fn rule(t: Rat, price: Rat) -> Bool { price > t }
+fn gain() -> Rat { if decide @ now Sell(quote) { quote } else { 0 } }
+fn coin() -> Bool { sample(\"c\", Bernoulli(guess(0.5, \"coin\")), latent) }
+type TailShare = Rat where 0 < self && self <= 1;
+data Tail: TailShare; provide Tail = 1;
+";
+
+#[test]
+fn a_tail_share_is_part_of_the_row() {
+    let ranked = |needs: &str| {
+        format!(
+            "{SALE}fn ranked() -> Rat {needs} {{
+                value(under(CDT, CVaR(Tail), Grid(Sell, [0, 1], rule), gain())) }}
+            report r = ranked();"
+        )
+    };
+    accept(&ranked("needs { Data<Tail> }"));
+    refuse(&ranked("needs { Sample }"), Code::EEffect, "ranked");
+}
+
+#[test]
+fn grid_parameters_are_distinct_and_fixed() {
+    let under = |params: &str| {
+        format!("{SALE}report r = value(under(CDT, EU, Grid(Sell, {params}, rule), gain()));")
+    };
+    accept(&under("[0, Tail]"));
+    accept(&under("[0, expected(if coin() { 1 } else { 2 })]"));
+    refuse(&under("[Tail, 1, 1]"), Code::EPolicy, "1");
+    let drawn = "[0, if coin() { 1 } else { 2 }]";
+    refuse(&under(drawn), Code::EPolicy, drawn);
+    let through_a_local = format!(
+        "{SALE}report r = {{ let t = if coin() {{ 1 }} else {{ 2 }};
+            value(under(CDT, EU, Grid(Sell, [0, t], rule), gain())) }};"
+    );
+    refuse(&through_a_local, Code::EPolicy, "[0, t]");
+    let through_a_helper = format!(
+        "{SALE}fn ranked(t: Rat) -> Rat {{ value(under(CDT, EU, Grid(Sell, [0, t], rule), gain())) }}
+        report r = ranked(if coin() {{ 1 }} else {{ 2 }});"
+    );
+    refuse(&through_a_helper, Code::EPolicy, "if coin() { 1 } else { 2 }");
+}
+
+#[test]
+fn a_normal_update_keeps_its_units() {
+    let program = |log: &str, variance: &str| {
+        format!(
+            "data Xs: List<{log}>; provide Xs = [];
+            let squared = guess(4.USD * 1.USD, \"noise\");
+            let linear = guess(4.USD, \"noise\");
+            let plain = guess(4, \"noise\");
+            report r = {{ let q = Normal(0.USD, 1.USD * 1.USD); mean(update q from Xs using Normal({variance})) }};"
+        )
+    };
+    accept(&program("USD", "squared"));
+    refuse(&program("Real", "squared"), Code::EType, "Xs");
+    refuse(&program("USD", "plain"), Code::EUnit, "plain");
+    refuse(&program("USD", "linear"), Code::EUnit, "linear");
+}
+
+#[test]
+fn a_categorical_prior_is_exact_only_for_bernoulli_data() {
+    let exact = |log: &str, likelihood: &str| {
+        format!("{LOGS}check exact c {{ mean(update coin from {log} using {likelihood}) >= 0 }}")
+    };
+    accept(&exact("Flips", "Bernoulli"));
+    refuse(&exact("Counts", "Poisson"), Code::EType, "update coin from Counts using Poisson");
+}
+
+#[test]
+fn a_log_is_the_same_in_every_world() {
+    let head = "fn coin() -> Bool { sample(\"c\", Bernoulli(guess(0.5, \"coin\")), latent) }
+        data Flips: List<Bool>; provide Flips = [true];
+        fn learned(log: List<Bool>) -> Prob { let q = Beta(1, 1); mean(update q from log using Bernoulli) }
+        ";
+    let program = |rest: &str| format!("{head}{rest}");
+    accept(&program("report r = learned(Flips);"));
+    accept(&program("report r = learned([probability(coin()) > guess(0.5, \"half\")]);"));
+    let inline = "report r = { let log = [coin()]; let q = Beta(1, 1); mean(update q from log using Bernoulli) };";
+    refuse(&program(inline), Code::EEffect, "log");
+    let helper = "fn draws() -> List<Bool> { [coin()] }
+        report r = { let log = draws(); let q = Beta(1, 1); mean(update q from log using Bernoulli) };";
+    refuse(&program(helper), Code::EEffect, "log");
+    refuse(&program("report r = learned([coin()]);"), Code::EEffect, "[coin()]");
+    let nested = "fn outer(seen: List<Bool>) -> Prob { learned(seen) } report r = outer([coin()]);";
+    refuse(&program(nested), Code::EEffect, "[coin()]");
+    let folded = "report r = learned(fold(Flips, [], |all, x| if coin() { [x] } else { all }));";
+    refuse(
+        &program(folded),
+        Code::EEffect,
+        "fold(Flips, [], |all, x| if coin() { [x] } else { all })",
+    );
+}
+
+#[test]
+fn a_known_variance_reaches_the_fit_in_the_graph() {
+    let checked = accept_files(
+        &[(
+            "m.omn",
+            "data Xs: List<Real>; provide Xs = [2];
+            report r = { let q = Normal(0, 1); mean(update q from Xs using Normal(guess(1, \"noise\"))) };",
+        )],
+        &[],
+    );
+    let typed = checked.typed.unwrap();
+    let graph = typed.graphs.iter().flatten().next().unwrap();
+    let fit = graph.nodes.iter().find(|n| n.symbol == "update").unwrap();
+    assert!(fit.inputs.iter().any(|i| i.port == "variance"));
+}

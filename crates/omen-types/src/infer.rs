@@ -1485,7 +1485,7 @@ impl<'e, 'a> Body<'e, 'a> {
             ExprKind::Builtin(b) => b.name(),
             _ => "",
         };
-        let observed = match (name, variance) {
+        let mut observed = match (name, variance) {
             ("Bernoulli", None) => Ty::Bool,
             ("Poisson", None) => Ty::Int,
             ("Normal", Some(_)) => Ty::plain(Dom::Any),
@@ -1516,11 +1516,18 @@ impl<'e, 'a> Body<'e, 'a> {
         let Some(support) = self.support(&prior_info, name) else {
             return self.unfit(&prior_info.ty, name, prior.span);
         };
+        // A mean in units `U` learns from a log in `U` with a variance in `U*U`.
         if let Some(variance) = variance {
+            let unit = match &prior_info.ty {
+                Ty::Dist(item) => item.number().map_or_else(Dim::default, |(_, dim)| dim),
+                _ => Dim::default(),
+            };
+            observed = Ty::Num(Dom::Any, unit.clone());
             let info = self.numeric(variance);
             self.positive(&info, variance, "A variance");
-            if info.ty.number().is_some_and(|(_, dim)| !dim.is_none()) {
-                self.mismatch(&Ty::plain(Dom::Any), &info.ty, variance.span);
+            let squared = unit.times(&unit, 1);
+            if info.ty.number().is_some_and(|(_, dim)| dim != squared) {
+                self.mismatch(&Ty::Num(Dom::Any, squared), &info.ty, variance.span);
             }
         }
         let item = match &log_info.ty {
@@ -2223,12 +2230,15 @@ impl<'e, 'a> Body<'e, 'a> {
         let grid = self.check(&args[1], &Ty::list(params[0].clone()));
         match &args[1].kind {
             ExprKind::List(items) if !items.is_empty() => {
-                if let Some(Const::List(values)) = &grid.konst {
-                    let repeated = (1..values.len()).find(|i| values[..*i].contains(&values[*i]));
-                    if let Some(i) = repeated {
-                        let message = "This parameter appears twice in the grid.";
-                        self.fail(Code::EPolicy, items[i].span, message, "repeated candidate");
-                    }
+                // Parameters known here are compared here. The engine compares
+                // the rest once it has their values.
+                let known = |e: &Expr| self.infos[e.site.0 as usize].as_ref()?.konst.clone();
+                let values: Vec<Option<Const>> = items.iter().map(known).collect();
+                let repeated = (1..values.len())
+                    .find(|i| values[*i].is_some() && values[..*i].contains(&values[*i]));
+                if let Some(i) = repeated.filter(|_| !grid.ty.is_error()) {
+                    let message = "This parameter appears twice in the grid.";
+                    self.fail(Code::EPolicy, items[i].span, message, "repeated candidate");
                 }
             }
             _ => {
@@ -2740,7 +2750,7 @@ impl Linear {
 fn closed_form(prior: &str, likelihood: &str) -> bool {
     matches!(
         (prior, likelihood),
-        ("Categorical", _) | ("Beta", "Bernoulli") | ("Gamma", "Poisson") | ("Normal", "Normal")
+        ("Categorical" | "Beta", "Bernoulli") | ("Gamma", "Poisson") | ("Normal", "Normal")
     )
 }
 

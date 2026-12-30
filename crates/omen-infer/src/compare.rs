@@ -166,6 +166,11 @@ impl Engine<'_> {
             let Some(Val::List(params)) = grid else {
                 return Err(Fault::internal("a grid is not a list"));
             };
+            // The checker compares only the parameters it can evaluate.
+            if params.iter().enumerate().any(|(i, value)| params[..i].contains(value)) {
+                let message = "A grid lists one parameter twice.";
+                return Err(Fault::new(Code::EPolicy, Phase::Infer, message));
+            }
             let mut all = Vec::new();
             for value in params.iter() {
                 let plan = Plan::Rule { candidate, param: value.clone() };

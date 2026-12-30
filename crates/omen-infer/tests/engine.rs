@@ -814,3 +814,17 @@ report same = compare_actions(EU, Order, total());
     assert_eq!((delta.win, delta.tie), (Some(0.0), Some(1.0)));
     assert_eq!(report.rankings[0].best.len(), 2);
 }
+
+#[test]
+fn a_grid_parameter_that_repeats_at_run_time_is_refused() {
+    let source = r#"
+data Floor: Int;
+provide Floor = 1;
+policy Sell(price: Int) -> Bool { false }
+fn rule(t: Int, price: Int) -> Bool { price > t }
+fn gain() -> Rat { if decide @ now Sell(2) { 1 } else { 0 } }
+report r = value(under(CDT, EU, Grid(Sell, [Floor, 1], rule), gain()));
+"#;
+    let response = run_with(source, &day(), &[]);
+    assert_eq!(codes(&response), ["E-POLICY"], "{:#?}", response.diagnostics);
+}

@@ -98,6 +98,8 @@ measure(sensor, key, hidden_value, release: Date) -> T     publish a sensor's ou
 update prior from log using Bernoulli    prior over probabilities: Beta, Categorical, Uniform01
 update prior from log using Poisson      prior over nonnegative numbers: Gamma, uniform, Categorical
 update prior from log using Normal(v)    prior over the mean, v is the known variance
+                                         for a mean in U: log in U, v in U*U
+The log is the same in every world: it may not depend on a draw.
 ```
 The result is a law over the prior's values. Beta with Bernoulli, Gamma with Poisson, Normal
 with Normal and any Categorical prior stay exact. Other pairs need simulation.
