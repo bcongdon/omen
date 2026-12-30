@@ -47,17 +47,18 @@ export async function start(url) {
   if (!reply.ok) throw new Error(`${url} is missing (${reply.status}). Run ui/build.sh first.`);
   const module = await WebAssembly.compile(await reply.arrayBuffer());
   const lanes = {};
-  const call = (lane, op, entry, files, options = {}) =>
-    (lanes[lane] ??= new Lane(module)).send({ abi: 'omen/0', op, entry, files, options, data: [] });
+  // `data` is the snapshot file's own text, so the engine sees duplicate keys and exact numbers.
+  const call = (lane, op, entry, files, options = {}, data = '[]') =>
+    (lanes[lane] ??= new Lane(module)).send({ abi: 'omen/0', op, entry, files, options, data });
   return {
     check: (entry, files) => call('check', 'check', entry, files),
     fmt: (entry, files) => call('tools', 'fmt', entry, files),
     guide: topic => call('guide', 'guide', null, {}, topic ? { topic } : {}),
     outline: (entry, files, root) => call('outline', 'xray', entry, files, root ? { root } : {}),
-    xray: (entry, files, options) => call('xray', 'xray', entry, files, options),
-    run: (entry, files, options) => call('run', 'run', entry, files, options),
-    draft: (entry, files, options, op = 'run') => call(`draft-${op}`, op, entry, files, options),
-    test: (entry, files, options) => call('test', 'test', entry, files, options),
+    xray: (entry, files, options, data) => call('xray', 'xray', entry, files, options, data),
+    run: (entry, files, options, data) => call('run', 'run', entry, files, options, data),
+    draft: (entry, files, options, data, op = 'run') => call(`draft-${op}`, op, entry, files, options, data),
+    test: (entry, files, options, data) => call('test', 'test', entry, files, options, data),
     /** Stops simulations. `drafts` spares the quick ones, which a drag relies on finishing. */
     stop(drafts = false) { for (const lane of ['run', 'xray', 'test', ...(drafts ? [] : ['draft-run', 'draft-xray'])]) lanes[lane]?.cancel(); },
   };

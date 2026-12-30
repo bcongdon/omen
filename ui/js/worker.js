@@ -1,9 +1,15 @@
 // One omen-wasm instance behind the raw `alloc` / `invoke` / `free` exports.
 const encoder = new TextEncoder(), decoder = new TextDecoder();
+const LIMIT = 16 << 20;
 let wasm = null;
 
-function invoke(request) {
-  const body = encoder.encode(JSON.stringify(request));
+function invoke({ data, ...request }) {
+  // The data file goes first and unparsed, so an error in it names the file's own line.
+  const body = encoder.encode(`{"data":${data},${JSON.stringify(request).slice(1)}`);
+  if (body.length > LIMIT) {
+    const message = `This request is ${(body.length / (1 << 20)).toFixed(1)} MiB with its source and data. The engine takes at most 16 MiB.`;
+    return { op: request.op, report: null, graph: null, text: null, diagnostics: [{ code: 'E-REQUEST', severity: 'error', message, primary: null, related: [], fixes: [], guide: 'E-REQUEST' }] };
+  }
   const at = wasm.alloc(body.length) >>> 0;
   if (!at) throw new Error('The engine could not allocate the request.');
   new Uint8Array(wasm.memory.buffer, at, body.length).set(body);

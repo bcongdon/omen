@@ -1,34 +1,25 @@
 // Dashboard panels, each a pure function from a RunReport to DOM.
-import { h, hover, num, pct, brief, unitOf } from './dom.js';
+import { h, hover, num, pct, brief, clip, unitOf } from './dom.js';
+import { day, group, isDate, place, ticks, where } from './scale.js';
+import { fans, trajectories, trajectoryKey } from './trajectory.js';
 
-const group = (rows, key) => {
-  const out = new Map();
-  for (const r of rows) (out.get(key(r)) ?? out.set(key(r), []).get(key(r))).push(r);
-  return out;
-};
-const where = r => r.stratum.length ? r.stratum.map(x => x.split('.').pop()).join(', ') : '';
-const isDate = v => typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v);
-const place = v => typeof v === 'number' ? v : isDate(v) ? Date.parse(v) : null;
-const day = ms => new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 const empty = text => h('p.empty', null, text);
 export const chip = kind => h(`span.chip.f-${kind.toLowerCase()}`, null, h('i'), kind);
 const times196 = 1.96;
 
-export const outcomeKey = o => [o.root, o.stratum.join(), o.policy].join('|');
+const outcomeKey = o => [o.root, o.stratum.join(), o.policy].join('|');
 /** The number a row is compared on: its mean, or its median completion date. */
-export const centre = o => o.mean ?? place((o.quantiles.find(q => q.p === 0.5 && q.conditional) ?? o.quantiles.find(q => q.p === 0.5))?.value);
-
-function ticks(lo, hi, dates) {
-  const span = hi - lo || 1;
-  if (dates) return Array.from({ length: 5 }, (_, i) => lo + span * i / 4);
-  const raw = span / 7, p = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 5, 10].find(m => m * p >= raw) * p, out = [];
-  for (let t = Math.ceil(lo / step) * step; t <= hi + step * 1e-6; t += step) out.push(Math.abs(t) < step * 1e-6 ? 0 : t);
-  return out;
-}
+const centre = o => o.mean ?? place((o.quantiles.find(q => q.p === 0.5 && q.conditional) ?? o.quantiles.find(q => q.p === 0.5))?.value);
+/** What to remember of a report on the unedited model, to draw behind later ones. */
+export const baseline = report => new Map([
+  ...report.outcomes.map(o => [outcomeKey(o), centre(o)]),
+  ...trajectories(report).map(t => [trajectoryKey(t), t.steps.map(({ x, p50 }) => ({ x, p50 }))]),
+]);
 
 export function outcomes(report, { baseline }) {
-  if (!report.outcomes.length) return [empty('This run reported no outcomes.')];
-  return [...group(report.outcomes, o => o.root)].map(([root, rows]) => {
+  const over = fans(report, { baseline });
+  if (!report.outcomes.length) return over.length ? over : [empty('This run reported no outcomes.')];
+  return [...over, ...[...group(report.outcomes, o => o.root)].map(([root, rows]) => {
     const unit = unitOf(rows[0].unit), rank = report.rankings.find(r => r.root === root);
     const values = rows.flatMap(o => [...o.quantiles.map(q => place(q.value)), o.mean, baseline && baseline.get(outcomeKey(o))]).filter(v => v != null);
     const dates = rows.some(o => o.quantiles.some(q => isDate(q.value)));
@@ -36,7 +27,7 @@ export function outcomes(report, { baseline }) {
     const pad = (hi - lo || Math.abs(hi) || 1) * 0.04;
     lo -= pad; hi += pad;
     const x = v => `${(v - lo) / (hi - lo) * 100}%`, show = v => v == null ? 'n/a' : dates ? day(v) : num(v);
-    const marks = values.length ? ticks(lo, hi, dates) : [];
+    const marks = !values.length ? [] : dates ? Array.from({ length: 5 }, (_, i) => lo + (hi - lo) * i / 4) : ticks(lo, hi);
     const strata = group(rows, where);
     return h('section.block', null,
       h('h3', null, brief(root), unit && !dates && h('span.dim', null, ` ${unit}`)),
@@ -73,7 +64,7 @@ export function outcomes(report, { baseline }) {
         h('span.stat', null, h('b', null, pct(o.completedMass, 1)), o.pending > 0 && h('span.pill.warn', null, `◷ ${pct(o.pending, 1)} pending`))) : []);
     }
     function name(o) { return where(o) ? `${where(o)} · ` : ''; }
-  });
+  })];
 }
 
 function table(rows, dates) {
@@ -148,7 +139,7 @@ export function sources(report, { name, open }) {
   if (!report.sources.length) return [empty('This run used no marked sources.')];
   return [h('div.counts', null, Object.keys(STANDING).filter(k => kinds.has(k)).map(k => h('div', null, h('b', null, String(kinds.get(k).length)), chip(k), h('span.dim', null, STANDING[k])))),
     h('div.scroll', null, h('table', null, h('thead', null, h('tr', null, ['Standing', 'Source', 'Says', 'n', 'Snapshot'].map(t => h('th', null, t)))),
-      h('tbody', null, Object.keys(STANDING).flatMap(k => kinds.get(k) ?? []).map(r => h('tr', null, h('td', null, chip(r.kind)), h('td', { title: r.id }, h('button.link', { onclick: () => open(r.id) }, name(r.id))), h('td', null, r.detail), h('td.n', null, r.n ?? '–'),
+      h('tbody', null, Object.keys(STANDING).flatMap(k => kinds.get(k) ?? []).map(r => h('tr', null, h('td', null, chip(r.kind)), h('td', { title: r.id }, h('button.link', { onclick: () => open(r.id) }, name(r.id))), h('td', null, clip(r.detail)), h('td.n', null, r.n ?? '–'),
         h('td', null, r.sourceUri ? [h('span', null, r.sourceUri), h('span.dim', null, ` ${r.syncedAt?.slice(0, 10) ?? ''}`)] : '–', r.stale && h('span.pill.warn', null, '! stale'))))))),
     report.inference.length ? [h('h3', null, 'Inference'), h('div.scroll', null, h('table', null, h('thead', null, h('tr', null, ['Site', 'Scenario', 'Method', 'Log evidence', 'Effective samples', 'Particles'].map(t => h('th', null, t)))),
       h('tbody', null, report.inference.map(r => h('tr', null, h('td', { title: r.site }, brief(r.site)), h('td', null, where(r) || 'all'), h('td', null, r.method), h('td.n', null, num(r.logEvidence)), h('td.n', null, num(r.ess)), h('td.n', null, r.particles || '–'))))))] : null,

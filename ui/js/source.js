@@ -99,7 +99,10 @@ export function lens(text) {
   return { reports: found, added, text: `${text.replace(/\n?$/, '\n')}\n${added}\n` };
 }
 
-const LITERAL = /^\s*(-?\s*\d+(?:\.\d+)?)(\s*\/\s*\d+(?:\.\d+)?)?((?:\s*\.\s*[A-Za-z]\w*)?)\s*$/;
+// `0.65`, `1/3`, `14.Days` or `200.USD / 1.Share`. Not `1/3.USD`, which divides by three dollars.
+const NUMBER = String.raw`^\s*(-?\s*\d+(?:\.\d+)?)`;
+const PLAIN = new RegExp(String.raw`${NUMBER}(\s*\/\s*\d+(?:\.\d+)?)?\s*$`);
+const MEASURED = new RegExp(String.raw`${NUMBER}\s*\.\s*([A-Za-z]\w*)(?:\s*\/\s*1(?:\.0+)?\s*\.\s*([A-Za-z]\w*))?\s*$`);
 
 /** Numeric `guess(...)` and `preference(...)` literals that a slider can move. */
 export function knobs(file, text) {
@@ -113,13 +116,12 @@ export function knobs(file, text) {
     const name = before?.[1] ?? before?.[2] ?? null;
     const law = masked.slice(...spans[0]).match(/^\s*(uniform|normal|triangular)\s*\(/i);
     const add = (span, part) => {
-      const lit = masked.slice(...span).match(LITERAL);
+      const body = masked.slice(...span), plain = PLAIN.exec(body), lit = plain ?? MEASURED.exec(body);
       if (!lit) return;
-      const value = Number(lit[1].replace(/\s/g, '')) / (lit[2] ? Number(lit[2].replace(/[\s/]/g, '')) : 1);
-      const unit = lit[3].replace(/[\s.]/g, '');
-      const numberStart = span[0] + lit[0].length - lit[0].trimStart().length;
-      const numberEnd = numberStart + (lit[1] + (lit[2] ?? '')).length;
-      out.push({ file, kind: m[1], name, part, whole: !law, note, unit, value, call, span: [numberStart, numberEnd], ...range(value, unit, lit) });
+      const over = plain?.[2] ?? '', unit = plain ? '' : [lit[2], lit[3]].filter(Boolean).join('/');
+      const value = Number(lit[1].replace(/\s/g, '')) / (over ? Number(over.replace(/[\s/]/g, '')) : 1);
+      const from = span[0] + body.length - body.trimStart().length;
+      out.push({ file, kind: m[1], name, part, whole: !law, note, unit, value, call, span: [from, from + (lit[1] + over).length], ...range(value, unit, !over && !lit[1].includes('.')) });
     };
     if (law) {
       args(masked, spans[0][0] + law[0].length - 1).forEach((s, i) => add(s, `${law[1].toLowerCase()} ${i + 1}`));
@@ -143,8 +145,7 @@ function slot(masked, at) {
   return null;
 }
 
-function range(value, unit, lit) {
-  const whole = !lit[2] && !lit[1].includes('.');
+function range(value, unit, whole) {
   if (!unit && value > 0 && value < 1) return { min: 0.01, max: 0.99, step: 0.01 };
   if (value < 0) return { min: nice(value * 3), max: 0, step: nice(-value / 50) };
   if (whole && !unit) return { min: value ? 1 : 0, max: Math.max(10, nice(value * 3)), step: 1 };

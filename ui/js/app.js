@@ -1,7 +1,7 @@
 import { start, Superseded } from './engine.js';
 import { Editor } from './editor.js';
 import { Dag, describe, family, glyph, kindLabel } from './dag.js';
-import { $, h, fill, num, brief, hideTip } from './dom.js';
+import { $, h, fill, num, brief, clip, hideTip } from './dom.js';
 import { markdown, code } from './guide.js';
 import { charAt, knobs, lens, reports, setKnob, site } from './source.js';
 import * as view from './report.js';
@@ -11,10 +11,17 @@ const MODELS = [
   ['Decision theory', [['01_newcomb.omn', 'Newcomb'], ['04_ellsberg_knightian.omn', 'Ellsberg, Knightian urn'], ['05_clairvoyance_and_real_options.omn', 'Clairvoyance and real options'], ['08_imp_and_transparent_newcomb.omn', 'Imp and transparent Newcomb']]],
 ];
 const DRAFT = 250;
+const LIMIT = 16 << 20;
 const PANELS = [['outcomes', 'Outcomes'], ['decisions', 'Decisions'], ['leverage', 'Leverage'], ['sources', 'Sources'], ['tests', 'Tests']];
 
 const pristine = {};
-const S = { entry: null, files: {}, tab: null, root: null, lens: null, valid: true, static: null, dynamic: null, report: null, draft: false, tests: null, problems: { check: [], run: [], test: [], format: [] }, panel: 'outcomes', baselines: new Map(), knobs: [], stale: false, version: 0 };
+let loads = 0;
+/** The data file in use for each model: its name, its text, its hook names, and whether tests use it. */
+const snapshots = new Map();
+const snapshot = () => snapshots.get(S.entry);
+const issue = (code, message) => ({ code, severity: 'error', message, primary: null, related: [], fixes: [], guide: code });
+const quiet = (rest = {}) => ({ check: [], run: [], test: [], format: [], data: [], ...rest });
+const S = { entry: null, files: {}, tab: null, root: null, lens: null, valid: true, static: null, dynamic: null, report: null, draft: false, tests: null, problems: quiet(), panel: 'outcomes', baselines: new Map(), knobs: [], stale: false, version: 0 };
 let engine, editor, dag;
 
 // ---- Requests -------------------------------------------------------------
@@ -24,7 +31,7 @@ const worlds = () => Number(document.querySelector('[name=worlds]:checked').valu
 /** The files to simulate: the author's, plus the lifted reports when there are none. */
 const lifted = () => S.lens ? { ...S.files, [S.entry]: S.lens.text } : S.files;
 const dirty = () => Object.keys(S.files).some(f => S.files[f] !== pristine[f]);
-const settings = n => JSON.stringify([S.entry, options(n)]);
+const settings = n => JSON.stringify([S.entry, options(n), snapshot()?.id]);
 const errors = r => r.diagnostics.some(d => d.severity === 'error');
 
 const busy = new Map();
@@ -51,7 +58,7 @@ async function track(key, text, promise) {
   busy.set(key, job);
   pulse();
   try { return await promise; } catch (e) {
-    if (!(e instanceof Superseded)) { S.problems.run = [{ code: 'E-INTERNAL', severity: 'error', message: e.message, primary: null, related: [], fixes: [], guide: 'E-INTERNAL' }]; drawProblems(); }
+    if (!(e instanceof Superseded)) { S.problems.run = [issue('E-INTERNAL', e.message)]; drawProblems(); }
     return null;
   } finally { if (busy.get(key) === job) busy.delete(key); pulse(); }
 }
@@ -67,7 +74,7 @@ async function check() {
   const checked = await track('check', 'Checking', engine.check(S.entry, S.files));
   if (!checked || version !== S.version) return false;
   S.valid = !errors(checked);
-  S.problems = { check: checked.diagnostics, run: [], test: [], format: [] };
+  S.problems = quiet({ check: checked.diagnostics, data: S.problems.data });
   S.dynamic = null;
   if (S.valid && S.root) {
     const drawn = await track('outline', 'Drawing', engine.outline(S.entry, lifted(), S.root));
@@ -84,20 +91,20 @@ const fresh = list => list.filter(d => !S.problems.check.some(c => same(c, d)));
 /** Simulates the reports and weighs the chosen root's graph. */
 async function run(n = worlds(), draft = false) {
   if (!S.root || !$('asof').value) return drawAll();
-  const version = S.version, root = S.root, files = lifted(), config = options(n), id = settings(n), lane = draft ? 'draft' : 'run';
+  const version = S.version, root = S.root, files = lifted(), config = options(n), id = settings(n), data = snapshot()?.text, lane = draft ? 'draft' : 'run';
   const label = `Simulating ${n.toLocaleString()} worlds`;
-  const reply = await track(lane, label, draft ? engine.draft(S.entry, files, config) : engine.run(S.entry, files, config));
+  const reply = await track(lane, label, draft ? engine.draft(S.entry, files, config, data) : engine.run(S.entry, files, config, data));
   if (!reply || version !== S.version || (draft && !S.stale && S.report && !S.draft)) return;
   if (!draft) S.problems.run = fresh(reply.diagnostics);
   if (reply.report) {
     S.report = reply.report; S.ms = reply.ms; S.draft = draft; S.stale = draft; S.reportId = id;
-    if (!dirty()) S.baselines.set(id, new Map(reply.report.outcomes.map(o => [view.outcomeKey(o), view.centre(o)])));
+    if (!dirty()) S.baselines.set(id, view.baseline(reply.report));
   } else if (!draft) S.report = null;
   drawAll();
   const ready = reply.graph?.roots.some(r => r.endsWith(`.${root}`)) ? reply.graph : null;
   if (ready) S.dynamic = ready;
   else if (reply.report) {
-    const drawn = await track('xray', 'Weighing the X-ray', draft ? engine.draft(S.entry, files, { ...config, root }, 'xray') : engine.xray(S.entry, files, { ...config, root }));
+    const drawn = await track('xray', 'Weighing the X-ray', draft ? engine.draft(S.entry, files, { ...config, root }, data, 'xray') : engine.xray(S.entry, files, { ...config, root }, data));
     if (!drawn || version !== S.version || root !== S.root) return;
     if (drawn.graph) S.dynamic = drawn.graph;
   }
@@ -107,7 +114,7 @@ async function run(n = worlds(), draft = false) {
 
 async function test() {
   if (!$('asof').value) return;
-  const version = S.version, reply = await track('test', 'Testing', engine.test(S.entry, S.files, options(worlds())));
+  const version = S.version, reply = await track('test', 'Testing', engine.test(S.entry, S.files, options(worlds()), snapshot()?.tests ? snapshot().text : undefined));
   if (!reply || version !== S.version) return;
   S.tests = reply;
   S.problems.test = fresh(reply.diagnostics);
@@ -119,6 +126,40 @@ async function simulate() {
   S.stale = true;
   if (worlds() > DRAFT) void run(DRAFT, true);
   await Promise.all([run(), test()]);
+}
+
+// ---- Data file --------------------------------------------------------------
+
+/** Reads a snapshot file. Only its outer shape is checked here: what the entries mean is the engine's to judge. */
+async function attach(file) {
+  const entry = S.entry, refuse = message => { if (entry === S.entry) { S.problems.data = [issue('E-DATA', message)]; drawAll(); } };
+  if (file.size > LIMIT) return refuse(`\`${file.name}\` is ${(file.size / (1 << 20)).toFixed(1)} MiB. The engine takes at most 16 MiB, source included.`);
+  let text, list;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); } catch { return refuse(`\`${file.name}\` is not UTF-8 text.`); }
+  try { list = JSON.parse(text); } catch (e) { return refuse(`\`${file.name}\` is not valid JSON: ${e.message}`); }
+  if (!Array.isArray(list)) return refuse(`\`${file.name}\` does not hold an array of snapshot entries.`);
+  snapshots.set(entry, { id: ++loads, name: file.name, text, hooks: [...new Set(list.map(e => e?.hook).filter(k => typeof k === 'string'))], tests: snapshots.get(entry)?.tests ?? false });
+  if (entry === S.entry) await rebase();
+}
+function detach() { snapshots.delete(S.entry); return rebase(); }
+
+/** The data changed, so every result on screen describes a model that is no longer loaded. */
+async function rebase() {
+  clearTimeout(timer);
+  engine.stop();
+  Object.assign(S, { report: null, dynamic: null, tests: null, draft: false });
+  S.problems.data = [];
+  drawData();
+  if (await check()) await simulate();
+}
+function drawData() {
+  const file = snapshot(), n = file?.hooks.length;
+  $('data-pick').textContent = file ? 'Replace…' : 'Choose…';
+  $('data-row').hidden = !file;
+  if (!file) return;
+  fill($('data-badge'), `${n} hook${n === 1 ? '' : 's'} · ${file.name}`);
+  $('data-badge').title = [file.name, ...file.hooks.slice(0, 20)].join('\n');
+  $('data-tests').firstElementChild.checked = file.tests;
 }
 
 let timer = null;
@@ -162,7 +203,7 @@ function drawEditor(focus = null) {
   const text = S.files[S.tab];
   editor.show(text, all().filter(d => d.primary?.file === S.tab && charAt(text, d.primary.start) < text.length).map(d => ({ ...d.primary, severity: d.severity })), focus);
 }
-const all = () => Object.values(S.problems).flat();
+const all = () => Object.values(S.problems).flat().filter((d, i, list) => list.findIndex(o => same(o, d)) === i);
 
 /** Opens a file at a character span. */
 function go(at) { S.tab = at.file; drawEditor(at); editor.reveal(at.start); }
@@ -175,7 +216,7 @@ function problem(d) {
   const edits = d.fixes.find(f => f.safe && f.edits.length);
   return h(`article.problem.${d.severity}`, { 'data-code': d.code }, h('header', null, h('button.code', { title: `Explain ${d.code}`, onclick: () => openGuide(d.guide) }, d.code),
     inside ? h('button.link', { onclick: () => jump(at) }, `${at.file}:${at.line}:${at.column}`) : at && h('span.dim', null, 'in a lifted report')),
-    h('p', null, tick(d.message)), at?.label && h('p.dim', null, tick(at.label)),
+    h('p', null, tick(d.message)), d.code === 'E-DATA' && d.context?.path && h('p.dim', null, d.context.hook && `${d.context.hook}, `, 'at ', h('code', null, d.context.path)), at?.label && h('p.dim', null, tick(at.label)),
     d.related.filter(r => S.files[r.file] != null).map(r => h('p.dim', null, tick(r.label), ' at ', h('button.link', { onclick: () => jump(r) }, `${r.line}:${r.column}`))),
     d.fixes.length > 0 && h('ul', null, d.fixes.map(f => h('li', null, tick(f.title)))),
     edits && h('button', { onclick: () => { for (const e of [...edits.edits].sort((a, b) => b.start - a.start)) { const t = S.files[e.file]; S.files[e.file] = t.slice(0, charAt(t, e.start)) + e.text + t.slice(charAt(t, e.end)); } drawEditor(); edited(S.files[S.tab]); } }, 'Apply fix'));
@@ -193,11 +234,11 @@ function slider(k) {
   const base = knobs(k.file, pristine[k.file])[k.nth], comparable = base && base.note === k.note && base.unit === k.unit;
   const min = Math.min(k.min, k.value), max = Math.max(k.max, k.value), x = v => `${Math.max(0, Math.min(1, (v - min) / (max - min))) * 100}%`;
   const { flips } = k.whole ? flipsFor(k) : { flips: [] };
-  const name = k.name ?? k.note, box = h('input.value', { type: 'number', step: 'any', value: String(Number(k.value.toPrecision(6))), 'aria-label': `${name} value`, onchange: e => { if (e.target.value !== '' && Number.isFinite(e.target.valueAsNumber)) slide(k, e.target.valueAsNumber, true); } });
+  const name = clip(k.name ?? k.note), note = clip(k.note), box = h('input.value', { type: 'number', step: 'any', value: String(Number(k.value.toPrecision(6))), 'aria-label': `${name} value`, onchange: e => { if (e.target.value !== '' && Number.isFinite(e.target.valueAsNumber)) slide(k, e.target.valueAsNumber, true); } });
   const bar = h('input', { type: 'range', min, max, step: k.step, value: k.value, 'aria-label': name, oninput: e => { box.value = e.target.value; slide(k, e.target.value, false); }, onchange: e => { held = false; slide(k, e.target.value, true); }, onpointerdown: () => { held = true; }, onpointerup: () => { held = false; }, onpointercancel: () => { held = false; } });
-  return h('div.knob', { 'data-knob': `${k.file}#${k.nth}` }, h('div.top', null, h('span.name', { title: k.note }, h(`i.swatch.f-${k.kind}`), name, k.part && h('span.dim', null, ` ${k.part}`)), box, h('span.unit', null, k.unit)),
+  return h('div.knob', { 'data-knob': `${k.file}#${k.nth}` }, h('div.top', null, h('span.name', { title: note }, h(`i.swatch.f-${k.kind}`), name, k.part && h('span.dim', null, ` ${k.part}`)), box, h('span.unit', null, k.unit)),
     h('div.rail', null, flips.map(f => h('i.band', { style: `left:${x(f.lo)};width:max(3px, calc(${x(f.hi)} - ${x(f.lo)}))`, title: `Between ${num(f.lo)} and ${num(f.hi)} the choice moves between ${f.a} and ${f.b}` })), comparable && base.value !== k.value && h('i.was', { style: `left:${x(base.value)}`, title: `Was ${num(base.value)}` }), bar),
-    k.name && k.note && h('div.dim.note', null, k.note), flips.length > 0 && h('div.dim.note', null, `Choice flips near ${flips.map(f => num((f.lo + f.hi) / 2)).join(' and ')}`));
+    k.name && k.note && h('div.dim.note', null, note), flips.length > 0 && h('div.dim.note', null, `Choice flips near ${flips.map(f => num((f.lo + f.hi) / 2)).join(' and ')}`));
 }
 let held = false;
 function drawKnobs() {
@@ -220,7 +261,7 @@ async function pick(name) {
   if (!drawn?.graph || version !== S.version || name !== S.root) return;
   S.static = drawn.graph; S.dynamic = null;
   drawGraph();
-  const weighed = await track('xray', 'Weighing the X-ray', engine.xray(S.entry, lifted(), { ...options(worlds()), root: name }));
+  const weighed = await track('xray', 'Weighing the X-ray', engine.xray(S.entry, lifted(), { ...options(worlds()), root: name }, snapshot()?.text));
   if (!weighed?.graph || version !== S.version || name !== S.root) return;
   S.dynamic = weighed.graph;
   drawGraph(); drawKnobs();
@@ -234,7 +275,7 @@ function drawVeil() {
   else if (!S.valid) veil.textContent = S.static ? 'This source has errors. Showing the last valid X-ray.' : 'This source has errors, so there is no X-ray yet.';
 }
 
-const nodeName = id => { const n = (S.dynamic ?? S.static)?.nodes.find(k => k.id === id); return n ? describe(n, lifted()).title : brief(id); };
+const nodeName = id => { const n = (S.dynamic ?? S.static)?.nodes.find(k => k.id === id); return n ? clip(describe(n, lifted()).title) : brief(id); };
 function openNode(id) { if (dag.select(id)) dag.center(id); }
 
 function drawPanel() {
@@ -260,6 +301,15 @@ function epoch(text) {
   return [phys.replace(/^occurs /, ''), pub === 'hidden' ? 'never on its own' : pub ?? phys];
 }
 
+/** Shows long text cut short, with a button for the rest. */
+function long(text, max, wrap) {
+  const short = clip(text, max);
+  if (short === text) return wrap(text);
+  const box = h('div.long'), draw = open => fill(box, wrap(open ? text : short), h('button.link.more', { 'aria-expanded': String(open), onclick: () => draw(!open) }, open ? 'Show less' : `Show all ${text.length.toLocaleString()} characters`));
+  draw(false);
+  return box;
+}
+
 function inspect(n, trail) {
   const box = $('inspector');
   box.hidden = !n;
@@ -269,8 +319,8 @@ function inspect(n, trail) {
   const knob = mine && n.kind === 'source' && S.knobs.find(k => k.file === mine.file && k.call[0] === mine.start);
   const line = (k, v) => v != null && h('div.pair', null, h('span', null, k), h('span', null, v));
   fill(box, h('header', null, h(`span.chip.f-${family(n)}`, null, h('i'), `${glyph(n)} ${kindLabel(n)}`), h('button.quiet', { 'aria-label': 'Close', onclick: () => dag.select(null) }, '✕')),
-    h('h3', null, d.title), d.note && d.note !== d.title && h('p.dim', null, d.note),
-    at && code(at.text.length > 260 ? at.text.slice(0, 260) + ' …' : at.text), mine && h('button.link', { onclick: () => go(mine) }, `${mine.file}, line ${files[mine.file].slice(0, mine.start).split('\n').length}`),
+    long(d.title, 200, t => h('h3', null, t)), d.note && d.note !== d.title && long(d.note, 200, t => h('p.dim', null, t)),
+    at && long(at.text, 260, t => t.length > 5000 ? h('pre.code', null, t) : code(t)), mine && h('button.link', { onclick: () => go(mine) }, `${mine.file}, line ${files[mine.file].slice(0, mine.start).split('\n').length}`),
     line('Unit', ['source', 'policy'].includes(n.kind) ? null : n.unit.replace(/\w+\.(?=\w)/g, '')), line('Happens (phys)', phys), line('Public (pub)', pub), line('Policy', n.policyId && brief(n.policyId)), line('Effects', n.effects.length ? n.effects.map(e => e.replace(/\w+\.(?=\w)/g, '')).join(', ') : null),
     sum ? h('div.sum', null, h('h4', null, `Across ${sum.count.toLocaleString()} draws`), sum.mean == null && sum.variance == null ? h('p.dim', null, 'Not a number, so it has no mean or variance.') : [line('Mean', num(sum.mean)), line('Variance', num(sum.variance))], sum.pending != null && line('Pending', `${(sum.pending * 100).toFixed(1)}%`)) : h('p.dim', null, graph.worlds ? 'No pooled summary: it would mix scenarios, or it is not a number.' : 'Run the model for a dynamic summary.'),
     h('h4', null, 'Reach'), h('p', null, h('span.up', null, `← ${trail.up.size} upstream`), h('span.down', null, `${trail.down.size} downstream →`)),
@@ -301,8 +351,9 @@ async function load(entry) {
   engine.stop();
   const imports = MODELS.flatMap(g => g[1]).find(m => m[0] === entry)[2] ?? [];
   for (const f of [entry, ...imports]) pristine[f] ??= await fetch(`examples/${f}`).then(r => { if (!r.ok) throw new Error(`examples/${f} is missing. Run ui/build.sh first.`); return r.text(); });
-  Object.assign(S, { entry, files: Object.fromEntries([entry, ...imports].map(f => [f, pristine[f]])), tab: entry, root: null, static: null, dynamic: null, report: null, tests: null, draft: false, stale: false, problems: { check: [], run: [], test: [], format: [] } });
+  Object.assign(S, { entry, files: Object.fromEntries([entry, ...imports].map(f => [f, pristine[f]])), tab: entry, root: null, static: null, dynamic: null, report: null, tests: null, draft: false, stale: false, problems: quiet() });
   $('model').value = entry;
+  drawData();
   history.replaceState(null, '', `#${entry.replace('.omn', '')}`);
   dag.clear();
   $('inspector').hidden = true;
@@ -338,6 +389,10 @@ async function main() {
   });
   for (const id of ['asof', 'seed']) $(id).addEventListener('change', e => { if (e.target.reportValidity() && S.valid) simulate(); });
   $('worlds').addEventListener('change', () => { if (S.valid) simulate(); });
+  $('data-pick').addEventListener('click', () => $('data-file').click());
+  $('data-file').addEventListener('change', e => { const [file] = e.target.files; e.target.value = ''; if (file) void attach(file); });
+  $('data-clear').addEventListener('click', () => { $('data-pick').focus(); void detach(); });
+  $('data-tests').addEventListener('change', e => { snapshot().tests = e.target.checked; S.tests = null; S.problems.test = []; drawAll(); if (S.valid) void test(); });
   $('guide').addEventListener('click', () => $('drawer').hidden ? openGuide() : closeGuide());
   $('zoom-in').addEventListener('click', () => dag.zoom(1.3)); $('zoom-out').addEventListener('click', () => dag.zoom(1 / 1.3)); $('zoom-fit').addEventListener('click', () => { dag.touched = true; dag.fit(); });
   $('theme').addEventListener('click', () => { const dark = getComputedStyle(document.documentElement).colorScheme.includes('dark'), t = dark ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('omen-theme', t); });

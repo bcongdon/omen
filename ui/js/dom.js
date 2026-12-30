@@ -27,6 +27,23 @@ export function s(tag, props, ...kids) {
 export function fill(node, ...kids) { node.replaceChildren(...kids.flat(4).filter(k => k != null && k !== false)); }
 export const $ = id => document.getElementById(id);
 
+const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+/** The first `max` characters as a reader counts them. Only a bounded prefix is looked at, so a huge literal costs no more than a long one. */
+export function head(text, max = 200) {
+  const near = text.slice(0, max * 8), parts = [];
+  for (const { segment } of segmenter.segment(near)) {
+    if (parts.length === max) return { parts, whole: false };
+    parts.push(segment);
+  }
+  if (near.length === text.length) return { parts, whole: true };
+  parts.pop(); // The prefix may have cut this one in half.
+  return { parts, whole: false };
+}
+export function clip(text, max) {
+  const { parts, whole } = head(text, max);
+  return whole ? text : parts.join('').trimEnd() + '…';
+}
+
 /** Compact number: thousands separators above 1,000, else three or so significant digits. */
 export function num(x, digits = 3) {
   if (x == null) return 'n/a';
@@ -51,14 +68,21 @@ export function brief(id) {
 }
 
 const tip = h('div.tip', { role: 'tooltip' });
+function moveTip(x, y) {
+  const r = tip.getBoundingClientRect();
+  tip.style.left = `${Math.min(x + 14, innerWidth - r.width - 8)}px`;
+  tip.style.top = `${y + 18 + r.height > innerHeight ? Math.max(4, y - r.height - 12) : y + 18}px`;
+}
+/** Shows a tooltip beside a point on screen. */
+export function tipAt(content, x, y) {
+  tip.replaceChildren(...content);
+  if (!tip.isConnected) document.body.append(tip);
+  moveTip(x, y);
+}
 /** Shows `make()` beside the pointer while it is over `node`. */
 export function hover(node, make) {
-  node.addEventListener('pointerenter', () => { tip.replaceChildren(...[make()].flat()); document.body.append(tip); });
-  node.addEventListener('pointermove', e => {
-    const r = tip.getBoundingClientRect();
-    tip.style.left = `${Math.min(e.clientX + 14, innerWidth - r.width - 8)}px`;
-    tip.style.top = `${e.clientY + 18 + r.height > innerHeight ? e.clientY - r.height - 12 : e.clientY + 18}px`;
-  });
+  node.addEventListener('pointerenter', e => tipAt([make()].flat(), e.clientX, e.clientY));
+  node.addEventListener('pointermove', e => moveTip(e.clientX, e.clientY));
   node.addEventListener('pointerleave', () => tip.remove());
   return node;
 }

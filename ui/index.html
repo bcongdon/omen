@@ -20,12 +20,21 @@
     <label><input type="radio" name="worlds" value="10000"><span>10k</span></label>
   </fieldset>
   <label class="field seed"><span>Seed</span><input id="seed" inputmode="numeric" pattern="[0-9]+" value="0"></label>
+  <div class="field data" id="data" role="group" aria-label="Data JSON"><span>Data JSON</span>
+    <button id="data-pick" title="Use a snapshot file, as `omen run --data` does">Choose…</button>
+    <input id="data-file" type="file" accept=".json,application/json" aria-label="Data JSON file" hidden>
+  </div>
   <div class="actions">
     <button id="run" class="primary" title="Simulate the reports (⌘ Enter)">Run</button>
     <button id="test" title="Run the checks and reject blocks">Test</button>
     <button id="format" title="Rewrite this file in canonical form">Format</button>
   </div>
   <output id="status" aria-live="polite">Loading the engine…</output>
+  <div id="data-row" role="group" aria-label="Loaded data" hidden>
+    <span class="dim">Using</span><span id="data-badge" class="pill loaded"></span>
+    <button id="data-clear" class="quiet" title="Go back to the fixtures in the source" aria-label="Clear the data file">✕</button>
+    <label id="data-tests" title="Off, tests keep using the fixtures in the source"><input type="checkbox"> Use loaded data in tests</label>
+  </div>
   <button id="guide" class="quiet">Guide</button>
   <button id="theme" class="quiet" title="Switch between light and dark" aria-label="Switch between light and dark">◐</button>
 </header>

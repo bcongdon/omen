@@ -1,5 +1,5 @@
 // The X-ray: a pan/zoom SVG of the graph the engine returns, with ancestry tracing.
-import { h, s, hover, num, brief, unitOf } from './dom.js';
+import { h, s, hover, num, brief, clip, head } from './dom.js';
 import { layout, NODE_W, NODE_H } from './layout.js';
 import { site } from './source.js';
 
@@ -38,13 +38,15 @@ function reach(start, next) {
   return seen;
 }
 const ruler = document.createElement('canvas').getContext('2d');
-/** Shortens `text` to `width` pixels at the given weight and size. */
+/** Shortens `text` to `width` pixels at the given weight and size, in at most nine measurements. */
 function fit(text, width, font) {
   ruler.font = `${font} system-ui, -apple-system, "Segoe UI", sans-serif`;
-  if (ruler.measureText(text).width <= width) return text;
-  let n = text.length;
-  while (n > 1 && ruler.measureText(text.slice(0, n) + '…').width > width) n--;
-  return text.slice(0, n).trimEnd() + '…';
+  const { parts, whole } = head(text), fits = t => ruler.measureText(t).width <= width;
+  if (whole && fits(text)) return text;
+  const cut = n => parts.slice(0, n).join('').trimEnd() + '…';
+  let lo = 1, hi = parts.length;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (fits(cut(mid))) lo = mid; else hi = mid - 1; }
+  return cut(lo);
 }
 
 export class Dag {
@@ -121,7 +123,7 @@ export class Dag {
 
   fit() {
     const w = this.host.clientWidth, ht = this.host.clientHeight, pad = 34;
-    const k = Math.min(1.15, (w - 2 * pad) / this.box.width, (ht - 2 * pad) / this.box.height);
+    const k = Math.max(0.12, Math.min(1.15, (w - 2 * pad) / this.box.width, (ht - 2 * pad) / this.box.height));
     this.view = { k, x: (w - this.box.width * k) / 2, y: (ht - this.box.height * k) / 2 };
     this.apply();
   }
@@ -181,7 +183,7 @@ export class Dag {
       const line = s(`g.edge.e-${e.kind}${weighted ? '.weighted' : ''}`, { 'data-from': e.from, 'data-to': e.to },
         weighted && s('path.glow', { d, style: `stroke-width:${w + 7}` }), s('path.wire', { d, 'marker-end': 'url(#tip)', style: weighted ? `stroke-width:${w}` : null }), s('path.hit', { d }));
       hover(line, () => [
-        h('b', null, `${describe(this.byId.get(e.from), this.files).title} → ${describe(this.byId.get(e.to), this.files).title}`),
+        h('b', null, `${clip(describe(this.byId.get(e.from), this.files).title, 80)} → ${clip(describe(this.byId.get(e.to), this.files).title, 80)}`),
         ...e.all.map(a => h('div', null, `${a.kind} into “${a.port}”${a.causal ? '' : ', not causal'}`)),
         weighted && h('div', null, `explains ${pctOf(share)} of its variance (${num(e.variance)})`), weighted && h('div.dim', null, e.method),
       ].filter(Boolean));
@@ -196,7 +198,7 @@ export class Dag {
       const stat = sum?.mean != null ? `μ ${num(sum.mean)}` : null;
       const badge = n.kind === 'measure' ? 'declassifies' : n.kind === 'oracle' ? 'oracle' : flipping.has(n.id) ? 'flips' : null;
       const el = s(`g.node.f-${family(n)}.k-${n.kind}${roots.has(n.id) ? '.root' : ''}`, {
-        transform: `translate(${p.x},${p.y})`, tabindex: 0, role: 'button', 'data-id': n.id, 'aria-label': `${kindLabel(n)} ${d.title}`,
+        transform: `translate(${p.x},${p.y})`, tabindex: 0, role: 'button', 'data-id': n.id, 'aria-label': `${kindLabel(n)} ${clip(d.title)}`,
         onclick: () => this.select(n.id), onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.select(n.id); } },
       },
         n.kind === 'fold' && s('rect.card.behind', { x: 4, y: 4, width: NODE_W, height: NODE_H, rx: 8 }),
@@ -204,7 +206,7 @@ export class Dag {
         s('text.glyph', { x: 21, y: 28 }, glyph(n)), s('text.title', { x: 43, y: 20 }, fit(d.title, NODE_W - 50, '600 12px')),
         s('text.sub', { x: 43, y: 35 }, fit(`${kindLabel(n)} · ${stat ?? d.sub}`, NODE_W - 50, '400 10px')),
         badge && s('g.badge', { transform: `translate(${NODE_W - 8},-6)` }, s('rect', { x: -badge.length * 5.4 - 10, width: badge.length * 5.4 + 12, height: 14, rx: 7 }), s('text', { x: -badge.length * 2.7 - 4, y: 10.2 }, badge)));
-      hover(el, () => [h('b', null, d.title), h('div', null, `${kindLabel(n)} · ${n.unit}`), h('div.dim', null, n.epoch === 'static' ? 'known from the start' : `epoch ${n.epoch}`)]);
+      hover(el, () => [h('b', null, clip(d.title)), h('div', null, `${kindLabel(n)} · ${clip(n.unit)}`), h('div.dim', null, n.epoch === 'static' ? 'known from the start' : `epoch ${n.epoch}`)]);
       this.boxes.set(n.id, el);
       cards.append(el);
     }

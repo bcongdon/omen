@@ -16,6 +16,8 @@ It must be served over HTTP. Modules, workers and `fetch` do not work from `file
 | `js/source.js` | text scans: highlighting, slider literals, lifted reports, UTF-8 offsets |
 | `js/layout.js`, `js/dag.js` | layered layout, and the pan/zoom graph with ancestry tracing |
 | `js/report.js` | dashboard panels, as functions of a `RunReport` |
+| `js/trajectory.js` | fan charts with sample worlds, for a quantity over time |
+| `js/scale.js` | grouping, axis placement and ticks shared by the two above |
 | `js/editor.js`, `js/guide.js`, `js/app.js` | editor, guide cards, state and wiring |
 
 **Lifted reports.** The litmus files hold checks and no reports, so `run` and `xray` refuse them.
@@ -29,5 +31,29 @@ labels them.
 **Edge weight.** Width grows with the edge's explained variance over its target's variance. Edges the
 engine leaves unweighted keep their plain style.
 
+**Data files.** "Data JSON" takes the same snapshot array as `omen run --data`. The file's own text goes to
+the engine, so it still catches repeated keys and names the line. Runs, drafts and the weighted X-ray use
+the file; checks and the static X-ray never do, and tests only when asked. Each model keeps its own file
+until the page is reloaded. The bundled engine refuses entries for hooks the model does not read.
+
+**Sliders** move a plain number, `14.Days`, or `200.USD / 1.Share`, where only the 200 changes. Other
+expressions get none, including `1/3.USD`, which means one over three dollars.
+
+**Fan charts.** Outcomes draws a fan chart for each item of `report.trajectories`, and for any outcome that
+carries `steps`. The engine does not emit these yet, so this is the shape the page expects:
+
+```json
+{
+  "root": "reservoir.level", "stratum": ["reservoir.Rain=Dry"], "policy": "Hold", "unit": "Number",
+  "steps": [{ "at": "2030-01-01", "p05": 41, "p25": 47, "p50": 50, "p75": 54, "p95": 60, "mean": 50.2, "pending": 0 }],
+  "paths": [{ "world": 0, "values": [51.3] }]
+}
+```
+
+`root`, `stratum`, `policy` and `unit` mean what they do in an outcome. `at` is an ISO date or a number. A
+step may give `quantiles` as an outcome does in place of `p05` to `p95`. `values` has one entry per step.
+Null is a gap, for a quantile hidden by pending worlds or a world with no value yet. `world` must be the
+same simulated world in every item, because pointing at one lights it in every panel.
+
 `PLAYWRIGHT=/path/to/playwright-core node test/verify.mjs [screenshot-dir]` drives every bundled model in
-headless Chrome.
+headless Chrome. `ONLY=pattern` picks sessions by name. `test/fixture.mjs` supplies the trajectories.

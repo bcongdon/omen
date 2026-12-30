@@ -1,16 +1,18 @@
 // End-to-end check of the static app in headless Chrome, using the real engine.
-//   PLAYWRIGHT=/path/to/playwright-core node test/verify.mjs [screenshot-dir]
+//   PLAYWRIGHT=/path/to/playwright-core [ONLY=pattern] node test/verify.mjs [screenshot-dir]
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { extname, join, normalize } from 'node:path';
+import { MODEL, patch, trajectories } from './fixture.mjs';
 
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT ?? 'playwright-core');
 const root = new URL('..', import.meta.url).pathname, shots = process.argv[2];
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm' };
 const server = createServer(async (req, res) => {
   const path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname));
-  try { const body = await readFile(join(root, path === '/' ? 'index.html' : path)); res.writeHead(200, { 'content-type': types[extname(path)] ?? (path === '/' ? 'text/html' : 'text/plain') }).end(body); }
+  const fake = path.startsWith('/fixture/'), file = (fake ? path.slice(8) : path).replace(/\/$/, '/index.html');
+  try { let body = await readFile(join(root, file)); if (fake && file === '/js/worker.js') body = patch(String(body)); if (fake && file === '/examples/prediction_market_kelly.omn') body = MODEL; res.writeHead(200, { 'content-type': types[extname(file)] ?? 'text/plain' }).end(body); }
   catch { res.writeHead(404).end(); }
 });
 await new Promise(ok => server.listen(0, '127.0.0.1', ok));
@@ -18,7 +20,9 @@ const base = `http://127.0.0.1:${server.address().port}/`;
 const browser = await chromium.launch({ channel: 'chrome' });
 let failures = 0;
 
+const only = new RegExp(process.env.ONLY ?? '');
 async function session(name, steps) {
+  if (!only.test(name)) return;
   const page = await browser.newPage({ viewport: { width: 1512, height: 900 } }), noise = [], lines = [];
   page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') noise.push(m.text()); });
   page.on('pageerror', e => noise.push(e.stack));
@@ -31,7 +35,15 @@ async function session(name, steps) {
     panel: id => page.click(`[data-panel=${id}]`),
     text: sel => page.locator(sel).allInnerTexts().then(a => a.join(' ').replace(/\s+/g, ' ')),
     shot: async n => { if (shots) await page.screenshot({ path: join(shots, `${n}.png`) }); },
-    open: async model => { await page.goto(`${base}#${model}`); await t.settled(); },
+    open: async (model, under = '') => { await page.goto(`${base}${under}#${model}`); await t.settled(); },
+    /** Waits out the pauses between an edit, its check and its run. */
+    rerun: async () => { await page.waitForTimeout(900); await t.settled(); },
+    source: () => page.inputValue('.editor textarea'),
+    drag: async (knob, from, to) => {
+      const box = await knob.boundingBox(), y = box.y + box.height / 2;
+      await page.mouse.move(box.x + box.width * from, y); await page.mouse.down();
+      for (let i = 1; i <= 6; i++) { await page.mouse.move(box.x + box.width * (from + (to - from) * i / 6), y); await page.waitForTimeout(40); }
+    },
     edit: async change => { const src = await page.inputValue('.editor textarea'); await page.fill('.editor textarea', change(src)); },
   };
   try { await steps(t); } catch (e) { ok('ran to the end', false, e.message.split('\n')[0]); }
@@ -91,6 +103,7 @@ await Promise.all([
     await stray(t); await t.shot('kelly-whatif');
     await t.page.locator('.node').first().dispatchEvent('click');
     await t.page.click('.roots button >> text=skill_now'); await t.page.waitForTimeout(600); await t.settled();
+    t.ok('no fan chart without trajectories', await t.page.locator('.fan').count() === 0);
     t.ok('switches report root', await t.page.locator('.node').count() === 12, await t.page.locator('.node').count());
     await t.page.click('.revert'); await t.settled();
     t.ok('reverts', (await t.page.inputValue('.editor textarea')).includes('uniform(-0.1, 0.1)'));
@@ -143,6 +156,160 @@ await Promise.all([
     await t.page.setViewportSize({ width: 390, height: 844 }); await t.page.waitForTimeout(200);
     t.ok('fits a phone', await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), await t.page.evaluate(() => document.documentElement.scrollWidth)); await t.shot('phone');
     t.ok('takes a world count', /10,000/.test(await t.text('#status')), await t.text('#status'));
+  }),
+]);
+
+const json = value => ({ name: 'outages.json', mimeType: 'application/json', buffer: Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)) });
+const OUTAGES = { hook: 'offshore_commissioning.Outages', schema: 'List<Bool>', standing: 'Fact', source_uri: 'urn:fixture:harbor-log', synced_at: '2029-12-31T00:00:00Z', max_age_days: 7, n: null, value: Array(8).fill(true) };
+
+await Promise.all([
+  session('long labels', async t => {
+    await t.page.addInitScript(() => {
+      globalThis.seen = { calls: 0, longest: 0, task: 0 };
+      const measure = CanvasRenderingContext2D.prototype.measureText;
+      CanvasRenderingContext2D.prototype.measureText = function (text) { seen.calls++; seen.longest = Math.max(seen.longest, text.length); return measure.call(this, text); };
+      new PerformanceObserver(list => { for (const e of list.getEntries()) seen.task = Math.max(seen.task, e.duration); }).observe({ type: 'longtask' });
+    });
+    await t.open('prediction_market_kelly');
+    const list = Array.from({ length: 10000 }, (_, i) => (1 + (i * 7919 % 997) / 1000).toFixed(3)).join(', '), note = 'e\u0301👩‍🚀🌊'.repeat(8000);
+    for (const [what, source, node, size] of [
+      ['literal', `let table = fact([${list}], "generic table");\nreport r = fold(table, 0.0, |a, x| a + x);\n`, 'prediction_market_kelly.table#value', list.length],
+      ['note', `report r = guess(2, "${note}") * 2;\n`, null, note.length],
+    ]) {
+      await t.page.evaluate(() => Object.assign(seen, { calls: 0, longest: 0, task: 0 }));
+      await t.edit(() => source); await t.rerun();
+      const nodes = await t.page.locator('.node').count(), seen = await t.page.evaluate(() => globalThis.seen);
+      // Nine measurements for each of two lines of text, over at most four redraws.
+      t.ok(`a ${Math.round(size / 1000)} KB ${what} costs few measurements`, nodes > 1 && nodes < 9 && seen.calls >= nodes * 2 && await t.page.locator('.problem.error').count() === 0 && seen.calls <= nodes * 2 * 9 * 4 && seen.longest < 1700, `${seen.calls} calls over ${nodes} nodes, longest ${seen.longest}`);
+      t.ok(`a ${what} that long never holds the page up`, seen.task < 1000, `longest task ${Math.round(seen.task)} ms`);
+      t.ok('labels are cut between characters', await t.page.evaluate(() => [...document.querySelectorAll('.node text, .node')].every(n => (n.getAttribute('aria-label') ?? n.textContent).isWellFormed())) && (await t.page.locator('.node .title, .node .sub').allTextContents()).some(s => s.endsWith('…')));
+      await (node ? t.page.locator(`.node[data-id="${node}"]`) : t.page.locator('.node.k-source')).first().dispatchEvent('click');
+      const more = t.page.locator('#inspector .more').last(), short = (await t.page.locator('#inspector').textContent()).length;
+      await more.click();
+      const whole = (await t.page.locator('#inspector').textContent()).length;
+      t.ok('the inspector holds the whole text behind a button', short < 2500 && whole > size, `${short} then ${whole} characters`);
+      if (node) await t.shot('long-label');
+      await more.click(); t.ok('and folds it away again', (await t.page.locator('#inspector').textContent()).length === short);
+    }
+  }),
+  session('compound units', async t => {
+    await t.open('prediction_market_kelly');
+    await t.edit(() => `let price = guess(200.USD / 1.Share, "test");
+let toll = preference(2.5.USD / 1.Share, "decimal");
+let share = guess(1/4, "plain rational");
+let third = guess(1/3.USD, "one over three dollars");
+let pair = guess(200.USD / 2.Share, "not one share");
+let sum = guess(200.USD / 1.Share + 1.USD / 1.Share, "an expression");
+report r = (price + toll + pair + sum) * share * third;
+`); await t.rerun();
+    const knobs = await t.page.locator('.knob').evaluateAll(all => all.map(k => [k.querySelector('.name').textContent, k.querySelector('.value').value, k.querySelector('.unit').textContent].join(' ').trim()));
+    t.ok('one slider per plain or compound literal, none for expressions', knobs.join('|') === 'price 200 USD/Share|toll 2.5 USD/Share|share 0.25', knobs.join(', '));
+    t.ok('the model is valid', await t.page.locator('.problem.error').count() === 0, await t.text('.problems'));
+    const before = await t.text('.stat');
+    await t.drag(t.page.getByRole('slider', { name: 'price', exact: true }), 0.4, 0.7);
+    await t.page.waitForTimeout(300); t.ok('updates while dragging', await t.text('.stat') !== before);
+    await t.page.mouse.up(); await t.rerun();
+    const line = (await t.source()).split('\n')[0], moved = Number(/guess\(([\d.]+)\.USD \/ 1\.Share, "test"\)/.exec(line)?.[1]);
+    t.ok('moves only the coefficient', moved > 250, line);
+    await t.page.getByRole('spinbutton', { name: 'toll value' }).fill('3.75'); await t.page.keyboard.press('Enter'); await t.rerun();
+    t.ok('takes a typed decimal', (await t.source()).includes('preference(3.75.USD / 1.Share, "decimal")') && await t.page.locator('.problem.error').count() === 0);
+    await t.shot('compound-units');
+  }),
+  session('data file', async t => {
+    await t.page.addInitScript(() => {
+      globalThis.sent = [];
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (m) { if (m.request) sent.push({ op: m.request.op, weighted: 'asOf' in m.request.options, worlds: m.request.options.worlds, data: m.request.data }); return post.call(this, m); };
+    });
+    const load = async (file, wait = true) => { await t.page.evaluate(() => { sent.length = 0; }); await t.page.setInputFiles('#data-file', file); if (wait) await t.rerun(); else await t.page.waitForTimeout(400); };
+    const state = async () => { await t.panel('sources'); const ledger = await t.text('#panel'); await t.panel('tests'); const checks = await t.text('.checks'); await t.panel('outcomes'); return { ledger, checks, outcome: await t.text('.orow .stat') }; };
+    await t.open('offshore_commissioning');
+    const first = await state();
+    t.ok('starts on the fixture', first.ledger.includes('urn:fixture:offshore_commissioning.Outages') && await t.page.locator('#data-badge').isHidden(), first.outcome);
+    const text = JSON.stringify([OUTAGES], null, 2);
+    await load(json(text));
+    const second = await state(), sent = await t.page.evaluate(() => globalThis.sent);
+    t.ok('names the file and counts its hooks', (await t.text('#data-badge')) === '1 hook · outages.json', await t.text('#data-badge'));
+    t.ok('the ledger cites the snapshot', second.ledger.includes('urn:fixture:harbor-log') && !second.ledger.includes('urn:fixture:offshore'));
+    t.ok('the simulation reads it', second.outcome !== first.outcome, second.outcome);
+    t.ok('the file reaches runs, drafts and the weighted X-ray, not checks, tests or the outline', ['run', 'xray'].every(op => sent.some(m => m.op === op && m.weighted)) && sent.some(m => m.worlds === 250)
+      && sent.every(m => m.data === (m.weighted && m.op !== 'test' ? text : '[]')), sent.map(m => `${m.op}${m.weighted ? '*' : ''}:${m.data.length}`).join(' '));
+    t.ok('tests keep the fixture by default', second.checks === first.checks);
+    await t.shot('data-loaded');
+    await t.page.check('#data-tests input'); await t.rerun();
+    t.ok('tests use it when asked', (await state()).checks !== first.checks, (await state()).checks.slice(0, 160));
+    await t.page.uncheck('#data-tests input'); await t.rerun(); t.ok('and stop when asked', (await state()).checks === first.checks);
+    // Dragging compares against the unedited model on the same data.
+    await t.drag(t.page.getByRole('slider', { name: 'swell_limit', exact: true }), 0.6, 0.9); await t.page.waitForTimeout(500);
+    const drafts = await t.page.evaluate(() => sent.filter(m => m.worlds === 250 && m.op === 'run'));
+    t.ok('what-if drafts use the file', drafts.length > 1 && drafts.every(m => m.data === text));
+    await t.page.mouse.up(); await t.rerun(); t.ok('with a baseline from the same data', await t.page.locator('.plot .ghost').count() > 0);
+    await t.page.click('.revert'); await t.rerun(); t.ok('reverting keeps the file', (await state()).outcome === second.outcome);
+    await t.page.selectOption('#model', '01_newcomb.omn'); await t.rerun(); t.ok('another model starts without it', await t.page.locator('#data-badge').isHidden() && await t.page.locator('.problem.error').count() === 0);
+    await t.page.selectOption('#model', 'offshore_commissioning.omn'); await t.rerun(); t.ok('coming back restores it', (await state()).outcome === second.outcome);
+    await t.page.click('#data-clear'); await t.rerun();
+    const last = await state(); t.ok('clearing returns to the fixture', last.outcome === first.outcome && last.ledger === first.ledger && await t.page.locator('#data-clear').isHidden());
+    await stray(t);
+  }),
+  session('data file, refusals', async t => {
+    const load = async (file, wait = true) => { await t.page.setInputFiles('#data-file', file); if (wait) await t.rerun(); else await t.page.waitForTimeout(400); };
+    await t.open('offshore_commissioning'); await load(json([OUTAGES]));
+    const kept = await t.text('.orow .stat');
+    await load(json('[{"hook": 1,}]'), false);
+    t.ok('broken JSON is refused in place', /E-DATA.*outages\.json is not valid JSON: /.test(await t.text('.problem.error')) && await t.text('.orow .stat') === kept && await t.text('#data-badge') === '1 hook · outages.json', await t.text('.problem.error'));
+    await load(json({ not: 'a list' }), false); t.ok('so is anything but an array', /does not hold an array/.test(await t.text('.problem.error')));
+    await load(json([{ ...OUTAGES, value: [true, 3] }]));
+    t.ok('a bad value names its place in the file', /E-DATA Expected a Boolean\. offshore_commissioning\.Outages, at \/0\/value\/1/.test(await t.text('.problem.error')), await t.text('.problem.error'));
+    t.ok('and no old result stays on screen', await t.page.locator('.orow').count() === 0);
+    await load(json('[\n {"hook": "a",\n  "hook": "b"}\n]')); t.ok('a repeated key reaches the engine, with its line', /E-REQUEST.*the key hook appears twice at line 3/.test(await t.text('.problem.error')), await t.text('.problem.error'));
+    await load(json(`[${' '.repeat((16 << 20) - 100)}]`)); t.ok('source and data together stay under 16 MiB', /E-REQUEST.*at most 16 MiB/.test(await t.text('.problem.error')), await t.text('.problem.error'));
+    await load(json(`[${' '.repeat(16 << 20)}]`), false); t.ok('a larger file is not read', /E-DATA.*outages\.json is 16\.0 MiB/.test(await t.text('.problem.error')), await t.text('.problem.error'));
+    await t.page.click('#data-clear'); await t.rerun(); t.ok('clearing recovers', await t.page.locator('.problem.error').count() === 0 && await t.page.locator('.orow').count() > 2);
+  }),
+  session('fan chart', async t => {
+    const rows = trajectories('r', 4), short = v => v.toLocaleString('en-US', { maximumFractionDigits: v >= 100 ? 1 : 2 });
+    await t.page.addInitScript(() => localStorage.setItem('omen-top', '18'));
+    await t.open('prediction_market_kelly', 'fixture/');
+    const count = sel => t.page.locator(sel).count(), figure = (rain, policy) => t.page.locator(`figure[data-stratum="Rain=${rain}"][data-policy=${policy}]`);
+    t.ok('a panel for each scenario and policy', await count('.fan figure') === 4 && await count('.fan .stratum') === 2, await t.text('.fan h4'));
+    const shapes = await t.page.locator('.fan figure').evaluateAll(all => all.map(f => ['.outer', '.inner', '.mid'].map(c => (f.querySelector(c).getAttribute('d').match(/,/g) ?? []).length)));
+    t.ok('bands and median cover every known step', JSON.stringify(shapes) === JSON.stringify([[72, 72, 36], [72, 72, 36], [58, 72, 36], [58, 72, 36]]), JSON.stringify(shapes));
+    t.ok('24 sample worlds in each panel, and nothing to compare with yet', await count('.fan .paths path') === 96 && await count('.fan .was') === 0);
+    t.ok('pending share has its own strip', await count('.fan .waiting') === 4);
+    await t.page.locator('.fan').scrollIntoViewIfNeeded(); await t.shot('fan');
+    // The crosshair reads exact values.
+    const plot = figure('Dry', 'Hold').locator('.fanplot'), box = await plot.boundingBox(), i = 18, step = rows[0].steps[i], x = box.x + box.width * (Date.parse(step.at) - Date.parse(rows[0].steps[0].at)) / (Date.parse(rows[0].steps[35].at) - Date.parse(rows[0].steps[0].at));
+    await t.page.mouse.move(x, box.y + 2); await t.page.mouse.move(x, box.y + 3);
+    const tip = await t.text('.tip'), want = ['Jul 1, 2031', `p95 ${short(step.p95)}`, `p75 ${short(step.p75)}`, `median ${short(step.p50)}`, `p25 ${short(step.p25)}`, `p05 ${short(step.p05)}`, `mean ${short(step.mean)}`];
+    t.ok('the tooltip gives the date and every quantile', want.every(w => tip.includes(w)), tip);
+    t.ok('one crosshair across all panels', await count('.fan .cross:not([hidden])') === 4);
+    // One world is the same world everywhere.
+    const y = await plot.evaluate((p, i) => { const d = p.querySelector('[data-world="7"]').getAttribute('d').slice(1).split('L')[i].split(','); return Number(d[1]) / 100 * p.clientHeight; }, i);
+    await t.page.mouse.move(x, box.y + y);
+    const lit = () => t.page.locator('.fan figure').evaluateAll(all => all.map(f => { const d = f.querySelector('.lit').getAttribute('d'); return d && [...f.querySelectorAll('.paths path')].find(p => p.getAttribute('d') === d)?.dataset.world; }));
+    const hovered = await lit(); t.ok('hovering a path lights that world in every panel', hovered.every(w => w === '7'), hovered.join());
+    t.ok('and reads its value', (await t.text('.tip')).includes(`world 7 ${short(rows[0].paths[7].values[i])}`));
+    await t.page.mouse.click(x, box.y + y); await t.page.mouse.move(5, 5);
+    t.ok('a click keeps it lit', (await lit()).every(w => w === '7') && /World 7/.test(await t.text('.pin')) && await count('.tip') === 0); await t.shot('fan-world');
+    // Dragging a slider draws the old median behind the new one.
+    await t.drag(t.page.getByRole('slider', { name: 'inflow', exact: true }), 0.33, 0.6); await t.page.waitForTimeout(500);
+    t.ok('dragging leaves the old median as a dotted line', await count('.fan .was') === 4 && /draft/.test(await t.text('#panels')) && await count('.fan .shift') === 4, await t.text('.fan .shift'));
+    t.ok('the kept world survives the redraw', (await lit()).every(w => w === '7'));
+    await t.page.mouse.up(); await t.rerun();
+    const now = await figure('Dry', 'Hold').locator('.fanplot').boundingBox(); await t.page.mouse.move(x, now.y + 3);
+    t.ok('the tooltip gives the median before', (await t.text('.tip')).includes(`median before ${short(step.p50)}`), await t.text('.tip')); await t.shot('fan-ghost');
+    await t.page.click('.pin .link'); t.ok('clears the kept world', (await lit()).every(w => !w));
+    await t.page.uncheck('.fan .toggle input'); t.ok('hides the sample worlds', !(await t.page.locator('.fan .paths').first().isVisible())); await t.page.check('.fan .toggle input');
+    // The same reading without a pointer.
+    await t.page.mouse.move(5, 5); await figure('Wet', 'Release').locator('.fanplot').focus();
+    for (const k of ['End', 'ArrowLeft', 'ArrowUp']) await t.page.keyboard.press(k);
+    const spoken = await figure('Wet', 'Release').locator('.fanplot').getAttribute('aria-valuetext');
+    t.ok('arrow keys read it too', /^Nov 1, 2032, median .*, world 0 /.test(spoken) && /p95 n\/a/.test(await t.text('.tip')) && /pending 11\.0%/.test(await t.text('.tip')), spoken);
+    await t.page.click('.fan summary'); t.ok('a table holds every step', await count('.fan tbody tr') === 144); await t.page.click('.fan summary');
+    await t.page.click('.revert'); await t.rerun(); t.ok('reverting removes the old median', await count('.fan .was') === 0);
+    await stray(t);
+    await t.page.emulateMedia({ colorScheme: 'dark' }); await t.drag(t.page.getByRole('slider', { name: 'inflow', exact: true }), 0.33, 0.2); await t.page.mouse.up(); await t.rerun(); await t.shot('fan-dark');
+    await t.page.setViewportSize({ width: 390, height: 844 }); await t.page.waitForTimeout(200); t.ok('fits a phone', await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)); await t.page.locator('.fan').evaluate(e => e.scrollIntoView()); await t.shot('fan-phone');
   }),
 ]);
 await browser.close();
