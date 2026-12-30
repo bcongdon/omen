@@ -9,7 +9,7 @@
 ## Core Pillars (Edition 0)
 
 - **2D Graded Type System (Ontological Mode × Epistemic Standing):**
-  - Algebraic effects for `Sample` (strictly keyed, no anonymous `rand()`), `Believe`, `Scenario<S>` (unweighted Knightian uncertainty — compile error if silently averaged), `Model<M>`, `Decide<D>`, `Observe`, and `Data<H>` (`needs`/`provide`).
+  - Algebraic effects for `Sample` (strictly keyed, no anonymous `rand()`), `Believe`, `Scenario<S>` (unweighted Knightian uncertainty — compile error if silently averaged), `Decide<D>`, `Observe`, and `Data<H>` (`needs`/`provide`).
   - Mandatory epistemic provenance (`Fact`, `Calibrated`, `Guess`, `Preference`, `Decision`) tracked as static dependency sets and dynamic variance attribution.
   - Units of measure (`USD`, `Share`, `USD/Share`, `Days`, `1/Year`), refinement types (`Prob`, `Simplex<N>`), and linear/affine resources (`linear struct Lot`).
   - Temporal filtrations (`@ epoch`) forbidding clairvoyance (`E-CLAIRVOYANCE`) and unifying Real Options + EVPI (`oracle`).

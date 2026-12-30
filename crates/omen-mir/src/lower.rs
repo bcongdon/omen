@@ -1083,7 +1083,7 @@ impl<'t> Lower<'t> {
                 self.all(args);
                 self.emit(Op::Observe(site));
             }
-            ("scenario" | "model", Some(axis)) => {
+            ("scenario", Some(axis)) => {
                 let axis = self.axis(axis);
                 self.emit(Op::Scenario(axis, site));
             }
@@ -1117,7 +1117,7 @@ impl<'t> Lower<'t> {
             return self.emit(Op::Reduce(reducer, model, site));
         }
         match (handler.name(), first) {
-            ("by_scenario" | "by_model", Some(axis)) => {
+            ("by_scenario", Some(axis)) => {
                 let axis = self.axis(axis);
                 let model = self.block(&[], &args[1]);
                 self.emit(Op::Stratify(axis, model, site));

@@ -10,7 +10,6 @@ through imports. An optional `needs { ... }` clause is an upper bound on that ro
 | Observe | observe | expected, probability, or a root |
 | Data<h> | reading a data hook h | the root: provide fixture or host binding |
 | Scenario<S> | scenario(S) | by_scenario, assume_prior, or a robust rule in under |
-| Model<M> | model(M) (older spelling of Scenario) | by_model |
 | Link<P> | shadow(P, v) | under(..., P, ...) or natural(P, x) |
 | DataOf<f> | written in `needs` only: the Data labels of f | same as Data |
 | Decide<P> | decide @ t P(v) | under(..., P, ...) |

@@ -207,7 +207,7 @@ Validate unique IDs, reachable roots, endpoint integrity and acyclicity with a t
  "$defs":{
   "node":{"type":"object","additionalProperties":false,"required":["id","kind","symbol","site","unit","epoch","provenance","effects","policyId","summary"],
    "properties":{"id":{"type":"string"},
-    "kind":{"enum":["data","source","fit","sample","believe","scenario","model","measure","operation","policy","shadow","decision","observation","oracle","fold","reducer","report"]},
+    "kind":{"enum":["data","source","fit","sample","believe","scenario","measure","operation","policy","shadow","decision","observation","oracle","fold","reducer","report"]},
     "symbol":{"type":"string"},
     "site":{"type":"string"},
     "unit":{"type":"string"},

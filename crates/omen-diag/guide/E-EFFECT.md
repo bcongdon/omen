@@ -27,7 +27,7 @@ fn payoff() -> Rat {
 report r = under(CDT, EU, Choose, payoff());
 ```
 
-Other repairs: `by_model` for `Model<M>`; `under` or `natural(P, x)` for `Link<P>` left by
+Other repairs: `under` or `natural(P, x)` for `Link<P>` left by
 a `shadow`; add the label (or `DataOf<f>`) to `needs { ... }`, or remove the clause so it
 is inferred; declare the `data` hook.
 

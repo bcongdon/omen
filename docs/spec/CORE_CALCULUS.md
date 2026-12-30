@@ -21,7 +21,7 @@ E ::= ∅ | {L₁,…,Lₙ | ρ}           L ::= Sample | Believe | Observe | Da
                                       | Scenario<S> | Decide<P> | Link<P>
 ~~~
 
-`By<H,T>` carries an actual bound of type H plus Reached(T) or Pending, with evidence of comparison to the bound. Two summaries with different bounds cannot pool without explicit recensoring. Option is a sum. Duration aliases Days. A distribution is a pure law, not a draw. `Model<M>` is an older spelling of `Scenario<M>`. A `needs` row may also write `DataOf<f>`, which expands after callee inference to exactly the Data labels of the visible function f, private hooks included, and then disappears. Policy symbols and handler descriptors are compiler constants. Only built-in handlers exist in this edition.
+`By<H,T>` carries an actual bound of type H plus Reached(T) or Pending, with evidence of comparison to the bound. Two summaries with different bounds cannot pool without explicit recensoring. Option is a sum. Duration aliases Days. A distribution is a pure law, not a draw. A `needs` row may also write `DataOf<f>`, which expands after callee inference to exactly the Data labels of the visible function f, private hooks included, and then disappears. Policy symbols and handler descriptors are compiler constants. Only built-in handlers exist in this edition.
 
 | Surface | Elaboration |
 |---|---|
@@ -34,7 +34,7 @@ E ::= ∅ | {L₁,…,Lₙ | ρ}           L ::= Sample | Believe | Observe | Da
 | peek(x), x.f on a live linear x | read unrestricted metadata, x stays live |
 | update p from h using L | let log = read(h) in handle Learn(L) in perform Believe.fit(p,log). Result is a law |
 | fold(xs,z,f) | fold(xs,z,a x.f(a,x)), accumulator moved on every step |
-| scenario(S), by_scenario(S,e), model, by_model | perform Scenario<S>.get, handle Enumerate(S) in e |
+| scenario(S), by_scenario(S,e) | perform Scenario<S>.get, handle Enumerate(S) in e |
 | decide @ t P(v) | perform ℓ Decide<P>.act(t,v). Attach natural cell P(v) |
 | natural(P,e) | handle Link<P> over suspended e with P's own body. No act of P in e |
 | shadow(P,v) | read natural or replaced policy cell, no new action instance |
@@ -80,7 +80,7 @@ q {v:B|φ}[P]@t ! E  <:  q {v:B|ψ}[Q]@u ! F
 
 ABS above shows the unrestricted-argument case. For a resource argument put x in Δ and require its discharge. extend adds reusable values to Γ and resources to Δ. For a single-use closure transfer its captured resource subset from Δ into the body judgment and require full consumption there. Function types are contravariant in input, covariant in output and row. No multiplicity weakening by subtyping. Generalize fresh row/grade variables only at unrestricted value bindings. Each row tail has lacks constraints for its explicit labels. For example a handler removing Scenario<S> from {Scenario<S>, Sample | ρ} leaves {Sample | ρ}, even when ρ later instantiates to Data<h>. An explicit needs clause bounds the inferred row, omitted clauses infer it including transitive imports. Row masking on an absent label is a redundant identity only for ambient root providers. Every handler has a checked transfer function for output grades.
 
-`expected` accepts a suspended numeric computation with residual row contained in {Sample, Believe, Observe} after outer providers and local handlers are accounted for. Reject an unresolved tail. Specifically Scenario<S> escaping this boundary is E-SCENARIO. `expected(by_scenario(S,e))` is ill-typed if the inner result is a table. Use stratified means via `by_scenario(S,expected(e))`, whose outer binder specializes e at each S before checking the inner reducer. Model<M> requires separate handling. No prior is implicit. Pure operations cannot discharge effects. A root may simulate Sample, Believe and Observe and bind declared data. It may never silently select a scenario, model or decision.
+`expected` accepts a suspended numeric computation with residual row contained in {Sample, Believe, Observe} after outer providers and local handlers are accounted for. Reject an unresolved tail. Specifically Scenario<S> escaping this boundary is E-SCENARIO. `expected(by_scenario(S,e))` is ill-typed if the inner result is a table. Use stratified means via `by_scenario(S,expected(e))`, whose outer binder specializes e at each S before checking the inner reducer. No prior is implicit. Pure operations cannot discharge effects. A root may simulate Sample, Believe and Observe and bind declared data. It may never silently select a scenario, model or decision.
 
 ## Units, refinements and standing [v0-core]
 

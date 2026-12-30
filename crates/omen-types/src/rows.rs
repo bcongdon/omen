@@ -157,7 +157,7 @@ impl<'c, 'a> Rows<'c, 'a> {
                 (EffectLabel::Believe, _) => Label::Believe,
                 (EffectLabel::Observe, _) => Label::Observe,
                 (EffectLabel::Data, Some(id)) => Label::Data(id),
-                (EffectLabel::Scenario | EffectLabel::Model, Some(id)) => Label::Scenario(id),
+                (EffectLabel::Scenario, Some(id)) => Label::Scenario(id),
                 (EffectLabel::Decide, Some(id)) => Label::Decide(id),
                 (EffectLabel::Link, Some(id)) => Label::Link(id),
                 (EffectLabel::DataOf, Some(id)) => {
@@ -248,7 +248,7 @@ impl<'c, 'a> Rows<'c, 'a> {
                     ("observe", _) => {
                         row.insert(Label::Observe);
                     }
-                    ("scenario" | "model", Some(ExprKind::Symbol(id))) => {
+                    ("scenario", Some(ExprKind::Symbol(id))) => {
                         row.insert(Label::Scenario(*id));
                     }
                     ("shadow", Some(ExprKind::Symbol(id))) => {
@@ -365,7 +365,7 @@ impl<'c, 'a> Rows<'c, 'a> {
         };
         let Some(last) = args.last() else { return Row::new() };
         match name {
-            "by_scenario" | "by_model" => {
+            "by_scenario" => {
                 let axis = symbol(0);
                 walk.bound.extend(axis);
                 let mut row = self.row(last, walk);

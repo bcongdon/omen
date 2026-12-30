@@ -1,7 +1,7 @@
 //! Surface tree to HIR: binds names, removes sugar, and assigns stable sites.
 
 use crate::hir::*;
-use crate::prelude::{BuiltinKind, EffectLabel, Standing};
+use crate::prelude::{BuiltinKind, EffectLabel, Standing, renamed};
 use crate::scope::{Context, Found, Want};
 use omen_diag::{Diagnostic, Span, closest};
 use omen_syntax::ast::{self, Ident, Path};
@@ -281,8 +281,8 @@ impl<'c, 'a> Lower<'c, 'a> {
                 .error(ty.path.span, format!("`{name}` is not an effect label."), "unknown effect")
                 .context("name", name.clone())
                 .context("labels", names.join(", "));
-            if let Some(near) = closest(&name, names).first() {
-                d = d.context("candidates", *near).help(format!("Did you mean `{near}`?"));
+            if let Some(near) = renamed(&name).or_else(|| closest(&name, names).first().copied()) {
+                d = d.context("candidates", near).help(format!("Did you mean `{near}`?"));
             }
             self.cx.diagnostics.push(d);
             return None;
@@ -290,7 +290,6 @@ impl<'c, 'a> Lower<'c, 'a> {
         let want = match label {
             EffectLabel::Data => Some((Want::Hook, "Data<Hook>")),
             EffectLabel::Scenario => Some((Want::Enum, "Scenario<Enum>")),
-            EffectLabel::Model => Some((Want::Enum, "Model<Enum>")),
             EffectLabel::Decide => Some((Want::Policy, "Decide<Policy>")),
             EffectLabel::Link => Some((Want::Policy, "Link<Policy>")),
             EffectLabel::DataOf => Some((Want::Function, "DataOf<function>")),

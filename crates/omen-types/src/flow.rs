@@ -1695,7 +1695,7 @@ impl<'c, 'a> Flow<'c, 'a> {
                     self.node(NodeKind::Sample, expr, name, &grade, inputs, &["Sample"], None);
                 Val::leaf(grade.through(node))
             }
-            "scenario" | "model" => {
+            "scenario" => {
                 let ExprKind::Symbol(axis) = args[0].kind else {
                     return Val::leaf(guard);
                 };
@@ -2093,7 +2093,7 @@ impl<'c, 'a> Flow<'c, 'a> {
                 self.inexact_result(&mut grade, name, expr);
                 self.reduced(name, grade, expr, pc)
             }
-            "by_scenario" | "by_model" => {
+            "by_scenario" => {
                 let grade = self.eval(&args[1], pc).total();
                 self.reduced(name, grade, expr, pc)
             }

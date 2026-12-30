@@ -88,7 +88,6 @@ sample(key, dist: Dist<T>, event) -> T      keyed draw; event is a date, hidden_
 believe(key, dist: Dist<T>) -> T            hidden keyed draw from a belief
 ar1(key, start: Date, day: Date, rho) -> Real     daily Gaussian AR(1), |rho|<1, day>=start
 scenario(Enum) -> Enum             unweighted alternative
-model(Enum) -> Enum                older spelling of scenario
 observe(w)                         Bool or nonnegative likelihood factor
 shadow(Policy, view) -> A          read a policy's action without acting
 measure(sensor, key, hidden_value, release: Date) -> T     publish a sensor's output
@@ -108,7 +107,7 @@ Gamma with Poisson and Normal with Normal stay exact. Other pairs need simulatio
 ```text
 expected(x)  probability(b)  mean(dist)          integrate; mean is analytic
 variance(x)  stddev(x)             weighted population moments over worlds; stddev is Real
-by_scenario(S, x)  by_model(M, x)                table with one entry per variant
+by_scenario(S, x)                                table with one entry per variant
 assume_prior(S, weights: Simplex<N>, x)          sourced prior over S
 under(Theory, Rule, Policy, x)                   compare policy tables
 under(Theory, Rule, Grid(Policy, params, candidate), x)    candidate: (param, view) -> action

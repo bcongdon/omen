@@ -1644,10 +1644,10 @@ impl<'e, 'a> Body<'e, 'a> {
             }
             "Uniform01" => 0,
             "date" | "hidden_at" | "days" | "weeks" | "peek" | "simplex" | "reached" | "mean"
-            | "best" | "value" | "Bernoulli" | "Poisson" | "scenario" | "model" | "observe"
-            | "expected" | "probability" | "never" | "oracle" | "Some" | "Reached" | "variance"
-            | "stddev" | "exp" | "ln" | "sqrt" | "normal_cdf" | "normal_icdf" | "abs" | "floor"
-            | "ceil" | "round" | "sum" | "len" | "year" | "month" | "day" | "weekday" => 1,
+            | "best" | "value" | "Bernoulli" | "Poisson" | "scenario" | "observe" | "expected"
+            | "probability" | "never" | "oracle" | "Some" | "Reached" | "variance" | "stddev"
+            | "exp" | "ln" | "sqrt" | "normal_cdf" | "normal_icdf" | "abs" | "floor" | "ceil"
+            | "round" | "sum" | "len" | "year" | "month" | "day" | "weekday" => 1,
             "weekdays" | "fold" | "sample" | "calibrated" | "assume_prior" | "within"
             | "compare_actions" => 3,
             "ar1" | "measure" | "under" => 4,
@@ -1949,7 +1949,7 @@ impl<'e, 'a> Body<'e, 'a> {
                 }
                 self.env.info(Ty::plain(Dom::Real))
             }
-            "scenario" | "model" => {
+            "scenario" => {
                 let axis = self.axis(&args[0]);
                 self.env.info(axis.map_or(Ty::Error, Ty::Nominal))
             }
@@ -2009,7 +2009,7 @@ impl<'e, 'a> Body<'e, 'a> {
                 }
                 self.env.info(Ty::Prob(Dom::Any))
             }
-            "by_scenario" | "by_model" => {
+            "by_scenario" => {
                 let axis = self.axis(&args[0]);
                 let info = self.infer(&args[1], None);
                 match axis {

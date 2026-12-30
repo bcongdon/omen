@@ -1,6 +1,6 @@
 # Stochastic and decision semantics [v0-core]
 
-Normative proposal. A root denotes a measurable function of a frozen data snapshot, an unweighted environment (scenario and model assignments), an intervention environment, posterior parameters and exogenous noise. Only probability laws induce weights. `model(M)` and `by_model` are older spellings of `scenario` and `by_scenario` over one `Scenario<S>` family with nominal axis IDs. Simulation evaluates that function with fixed addresses. Reducers consume the resulting weighted outcomes, including Pending.
+Normative proposal. A root denotes a measurable function of a frozen data snapshot, an unweighted environment (scenario assignments), an intervention environment, posterior parameters and exogenous noise. Only probability laws induce weights. Competing mechanisms and Knightian cases share one `Scenario<S>` family with nominal axis IDs. Simulation evaluates that function with fixed addresses. Reducers consume the resulting weighted outcomes, including Pending.
 
 ## Worlds, keys and reproducibility [v0-core]
 

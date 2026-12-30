@@ -2,6 +2,7 @@
 
 use crate::hir::{Definition, ModuleId, Scope, Symbol, SymbolId, SymbolKind};
 use crate::loader::LoadedModule;
+use crate::prelude::renamed;
 use crate::prelude::{Builtin, BuiltinKind, absent_hint};
 use omen_diag::{Code, Diagnostic, Edit, Fix, SourceFile, SourceMap, Span, closest};
 use omen_syntax::ast::{Ident, ItemKind, Path};
@@ -372,6 +373,9 @@ impl<'a> Context<'a> {
             .filter(|(_, target)| self.public_names(*target, want).contains(&first.name))
             .map(|(alias, _)| format!("{alias}.{}", first.name))
             .collect();
+        if near.is_empty() && path.segments.len() == 1 {
+            near.extend(renamed(&first.name).map(str::to_string));
+        }
         if near.is_empty() {
             let declared = scope.iter().filter(|(_, named)| match named.what {
                 What::Symbol(id) => want.accepts_symbol(self.kind(id)),

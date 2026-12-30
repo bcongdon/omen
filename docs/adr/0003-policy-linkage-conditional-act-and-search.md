@@ -83,7 +83,7 @@ A helper exports a list of obligations containing reveal site, operand graph ove
 
 ## Unweighted axes
 
-Use one `Scenario<S>` row family with nominal axis IDs. Mark competing mechanisms as such in metadata. Lower legacy `model(M)` and `by_model` to tagged scenario operations and map legacy row annotations consistently. Distinct declarations remain distinct even when their enum shapes coincide. Cartesian enumeration creates unweighted cells. It implies no probability distribution or independence. Require stratification, an explicit marked prior or a robust rule. Preserve E-SCENARIO across both spellings. [ADR 0005](0005-linear-inventories-evpi-and-prior-art.md) stages credal constraints.
+Use one `Scenario<S>` row family with nominal axis IDs. Mark competing mechanisms as such in metadata. `scenario(S)`, `by_scenario` and `Scenario<S>` are the only spellings. The earlier `model(M)`, `by_model` and `Model<M>` are removed, and using one is E-NAME with a pointer to its replacement. Distinct declarations remain distinct even when their enum shapes coincide. Cartesian enumeration creates unweighted cells. It implies no probability distribution or independence. Require stratification, an explicit marked prior or a robust rule. An open axis is E-SCENARIO. [ADR 0005](0005-linear-inventories-evpi-and-prior-art.md) stages credal constraints.
 
 ## Numeric domains
 

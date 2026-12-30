@@ -160,7 +160,6 @@ const TABLE: &[Entry] = &[
     entry("believe", Operation),
     entry("ar1", Operation),
     entry("scenario", Operation),
-    entry("model", Operation),
     entry("observe", Operation),
     entry("shadow", Operation),
     entry("measure", Operation),
@@ -170,7 +169,6 @@ const TABLE: &[Entry] = &[
     handler("stddev", &[0]),
     handler("never", &[0]),
     handler("by_scenario", &[1]),
-    handler("by_model", &[1]),
     handler("assume_prior", &[2]),
     handler("under", &[3]),
     handler("compare_actions", &[2]),
@@ -244,6 +242,16 @@ impl fmt::Debug for Builtin {
     }
 }
 
+/// The spelling that replaced a removed name, to point its users there.
+pub(crate) fn renamed(name: &str) -> Option<&'static str> {
+    match name {
+        "model" => Some("scenario"),
+        "by_model" => Some("by_scenario"),
+        "Model" => Some("Scenario"),
+        _ => None,
+    }
+}
+
 /// Labels allowed in a `needs` row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EffectLabel {
@@ -252,8 +260,6 @@ pub enum EffectLabel {
     Observe,
     Data,
     Scenario,
-    /// Older spelling of `Scenario` for competing mechanisms.
-    Model,
     Decide,
     Link,
     /// Row abbreviation for the `Data` labels of one function.
@@ -261,13 +267,12 @@ pub enum EffectLabel {
 }
 
 impl EffectLabel {
-    pub const ALL: [EffectLabel; 9] = [
+    pub const ALL: [EffectLabel; 8] = [
         EffectLabel::Sample,
         EffectLabel::Believe,
         EffectLabel::Observe,
         EffectLabel::Data,
         EffectLabel::Scenario,
-        EffectLabel::Model,
         EffectLabel::Decide,
         EffectLabel::Link,
         EffectLabel::DataOf,
@@ -280,7 +285,6 @@ impl EffectLabel {
             EffectLabel::Observe => "Observe",
             EffectLabel::Data => "Data",
             EffectLabel::Scenario => "Scenario",
-            EffectLabel::Model => "Model",
             EffectLabel::Decide => "Decide",
             EffectLabel::Link => "Link",
             EffectLabel::DataOf => "DataOf",
@@ -337,8 +341,9 @@ pub(crate) fn absent_hint(name: &str) -> Option<&'static str> {
         "Fact" | "Guess" | "Calibrated" | "Preference" | "Decision" => {
             "Provenance kinds appear in type contracts such as `Prob / {Fact}`. To mark a value use the lowercase function."
         }
-        "Sample" | "Believe" | "Observe" | "Data" | "Scenario" | "Model" | "Decide" | "Link"
-        | "DataOf" => "Effect labels appear only in a `needs { ... }` row.",
+        "Sample" | "Believe" | "Observe" | "Data" | "Scenario" | "Decide" | "Link" | "DataOf" => {
+            "Effect labels appear only in a `needs { ... }` row."
+        }
         "e" => "Euler's number is `EULER`.",
         "copula" | "bootstrap" => {
             "Edition 0 has one process primitive, `ar1`. This one is planned for a later version."

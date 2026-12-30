@@ -1,7 +1,7 @@
 # E-SCENARIO: averaging over alternatives that have no weights
 
 `scenario(S)` has no probability. `expected` or `probability` over it would invent one. A
-report that still has an open scenario (also written `model`) is this error. A check may
+report that still has an open scenario is this error. A check may
 leave it open and must then hold in every scenario.
 
 ```omn-fragment
