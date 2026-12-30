@@ -49,8 +49,22 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// Whether the comparison can run. In CI a missing `node` is a failure, because
+/// a skipped test reads as a pass.
 fn has_node() -> bool {
-    Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success())
+    let found = Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success());
+    let required = std::env::var_os("CI").is_some_and(|v| !v.is_empty());
+    let run = node_or_skip(found, required);
+    if !run {
+        // Written past the test harness's capture, so that a skip is visible.
+        let _ = writeln!(std::io::stderr(), "SKIPPED wasm parity: `node` is not installed");
+    }
+    run
+}
+
+fn node_or_skip(found: bool, required: bool) -> bool {
+    assert!(found || !required, "`node` is required when `CI` is set, to check WASM parity");
+    found
 }
 
 /// Builds once per test run, into a directory kept between runs.
@@ -130,7 +144,6 @@ fn guide(topic: Option<&str>) -> Case {
 
 fn compare(cases: &[Case]) {
     if !has_node() {
-        eprintln!("skipped: `node` is not installed");
         return;
     }
     let requests: Vec<String> = cases.iter().map(|c| c.request.clone()).collect();
@@ -191,4 +204,11 @@ fn simulations_match_the_command_line() {
         }
     }
     compare(&cases);
+}
+
+#[test]
+fn a_missing_node_skips_only_outside_ci() {
+    assert!(node_or_skip(true, true));
+    assert!(!node_or_skip(false, false));
+    assert!(std::panic::catch_unwind(|| node_or_skip(false, true)).is_err());
 }

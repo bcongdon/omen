@@ -10,22 +10,72 @@ use omen_infer::{human, report::RunReport, snapshot::parse_strict};
 use serde_json::Value;
 use std::io::Write;
 use std::process::ExitCode;
+use std::sync::Mutex;
 
 fn main() -> ExitCode {
     let raw: Vec<String> =
         std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let format = args::format(&raw);
-    // A bug must still produce a well-formed response.
-    std::panic::set_hook(Box::new(|_| {}));
-    let (response, sources) = std::panic::catch_unwind(|| run(&raw)).unwrap_or_else(|_| {
-        let message = "The compiler broke an internal invariant.";
-        let diagnostic = Diagnostic::in_phase(Code::EInternal, Phase::Request, message)
-            .context("engine", env!("CARGO_PKG_VERSION"))
-            .help("Reduce the model to the smallest file that still fails and report it.");
-        (Response::new(args::op(&raw), vec![diagnostic], None), SourceMap::new())
-    });
+    let (response, sources) = guarded(args::op(&raw), || run(&raw));
     emit(&response, &sources, format);
     ExitCode::from(response.exit as u8)
+}
+
+/// What the panic hook saw.
+struct Panic {
+    message: String,
+    location: String,
+}
+
+static PANIC: Mutex<Option<Panic>> = Mutex::new(None);
+
+/// A bug must still produce a well-formed response, which says what broke.
+/// The hook prints nothing, so that stdout and stderr stay as documented.
+fn guarded(op: Op, work: impl FnOnce() -> (Response, SourceMap)) -> (Response, SourceMap) {
+    std::panic::set_hook(Box::new(|info| {
+        let message = info.payload().downcast_ref::<&str>().copied();
+        let message = message.or(info.payload().downcast_ref::<String>().map(String::as_str));
+        let location = info.location().map_or_else(String::new, |at| {
+            format!("{}:{}:{}", portable(at.file()), at.line(), at.column())
+        });
+        let message = redacted(message.unwrap_or("a panic without a message"));
+        // The first panic is the cause. Later ones are threads giving up.
+        if let Ok(mut seen) = PANIC.lock() {
+            seen.get_or_insert(Panic { message, location });
+        }
+    }));
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| {
+        let text = "The compiler broke an internal invariant.";
+        let mut diagnostic = Diagnostic::in_phase(Code::EInternal, Phase::Request, text)
+            .context("engine", env!("CARGO_PKG_VERSION"));
+        if let Some(panic) = PANIC.lock().ok().and_then(|mut seen| seen.take()) {
+            diagnostic =
+                diagnostic.context("panic", panic.message).context("location", panic.location);
+        }
+        let help = "Reduce the model to the smallest file that still fails and report it.";
+        (Response::new(op, vec![diagnostic.help(help)], None), SourceMap::new())
+    })
+}
+
+/// A source path without the directories of whoever built the binary.
+fn portable(file: &str) -> &str {
+    if !file.starts_with('/') && !file.contains(':') {
+        return file;
+    }
+    // Keep the crate's directory and what is inside it.
+    let inside = file.rfind("/src/").map_or(file.len(), |at| at);
+    let from = file[..inside].rfind('/').map_or(0, |at| at + 1);
+    &file[from..]
+}
+
+/// Drops the directories from every absolute path in a panic message.
+fn redacted(message: &str) -> String {
+    let absolute = |word: &str| {
+        let bare = word.trim_start_matches(['"', '\'', '`', '(']);
+        bare.len() > 1 && (bare.starts_with('/') || bare.get(1..3) == Some(":\\"))
+    };
+    let words = message.split(' ').map(|w| if absolute(w) { "<path>" } else { w });
+    words.collect::<Vec<_>>().join(" ")
 }
 
 fn run(raw: &[String]) -> (Response, SourceMap) {
@@ -126,5 +176,28 @@ fn emit(response: &Response, sources: &SourceMap, format: Format) {
             let _ = std::io::stderr()
                 .write_all(render_human_all(&response.diagnostics, sources).as_bytes());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_internal_error_says_what_panicked_and_where() {
+        let line = line!() + 1;
+        let (response, _) = guarded(Op::Run, || panic!("slot {} at /home/someone/x.rs", 7));
+        let diagnostic = &response.diagnostics[0];
+        assert_eq!((response.exit as u8, diagnostic.code), (3, Code::EInternal));
+        assert_eq!(diagnostic.context["panic"], "slot 7 at <path>");
+        let location = &diagnostic.context["location"];
+        assert!(location.starts_with(&format!("{}:{line}:", file!())), "{location}");
+    }
+
+    #[test]
+    fn locations_keep_no_build_directories() {
+        let inside = "/home/someone/.cargo/registry/src/index/serde-1.0.0/src/de.rs";
+        assert_eq!(portable(inside), "serde-1.0.0/src/de.rs");
+        assert_eq!(portable("crates/omen-vm/src/machine.rs"), "crates/omen-vm/src/machine.rs");
     }
 }
