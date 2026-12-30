@@ -7,8 +7,10 @@ fn chance(b: Bet) -> Prob {
     let red = fact(1 / 3, "urn rule U1");
     if b == Red {
         red
+    } else if (b == Black) == (mix == BlackRich) {
+        1 - red
     } else {
-        if (b == Black) == (mix == BlackRich) { 1 - red } else { 0 }
+        0
     }
 }
 fn win() -> Rat {

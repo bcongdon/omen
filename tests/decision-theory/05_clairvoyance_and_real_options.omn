@@ -11,8 +11,10 @@ facts "contract R1" {
 fn gain(a: Trade) -> Rat {
     if a == Pass {
         0
+    } else if good() {
+        upside
     } else {
-        if good() { upside } else { -downside }
+        -downside
     }
 }
 reject "E-CLAIRVOYANCE" { gain(decide @ now Invest(good())) }
@@ -39,8 +41,10 @@ sensor survey(up: Bool) -> Bool because "the panel reports before the offer clos
 fn stake(a: Trade) -> Rat {
     if a == Pass {
         0
+    } else if demand() {
+        upside
     } else {
-        if demand() { upside } else { -downside }
+        -downside
     }
 }
 fn blind() -> Rat { stake(decide @ now Invest(false)) }
