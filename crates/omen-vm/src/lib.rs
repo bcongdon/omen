@@ -5,6 +5,7 @@
 
 mod facts;
 mod fault;
+mod functions;
 pub mod inventory;
 pub mod laws;
 mod machine;

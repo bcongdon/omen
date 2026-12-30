@@ -3,6 +3,8 @@
 //! One [`Body`] checks one declaration or root. It records the type of every
 //! site and local, which later passes read instead of a second tree.
 
+mod functions;
+
 use crate::constant::{Const, Interval};
 use crate::cover::{Cover, Shape, shape};
 use crate::env::{Env, Info, Sig, compared};
@@ -1636,7 +1638,9 @@ impl<'e, 'a> Body<'e, 'a> {
             "Uniform01" => 0,
             "date" | "hidden_at" | "days" | "weeks" | "peek" | "simplex" | "reached" | "mean"
             | "best" | "value" | "Bernoulli" | "Poisson" | "scenario" | "model" | "observe"
-            | "expected" | "probability" | "never" | "oracle" | "Some" | "Reached" => 1,
+            | "expected" | "probability" | "never" | "oracle" | "Some" | "Reached" | "variance"
+            | "stddev" | "exp" | "ln" | "sqrt" | "normal_cdf" | "normal_icdf" | "abs" | "floor"
+            | "ceil" | "round" | "sum" | "len" | "year" | "month" | "day" | "weekday" => 1,
             "weekdays" | "fold" | "sample" | "calibrated" | "assume_prior" | "within"
             | "compare_actions" => 3,
             "ar1" | "measure" | "under" => 4,
@@ -1791,7 +1795,7 @@ impl<'e, 'a> Body<'e, 'a> {
                 self.env.info(Ty::Bool)
             }
             "fold" => self.fold(args, hint),
-            "max" => {
+            "max" | "min" => {
                 let a = self.infer(&args[0], hint);
                 let b = self.infer(&args[1], hint);
                 let ty = self.join_exprs((&a.ty, &args[0]), (&b.ty, &args[1]));
@@ -1803,13 +1807,19 @@ impl<'e, 'a> Body<'e, 'a> {
                     let message = format!("{} has no order.", capital(&tick(&shown)));
                     return self.fail(Code::EType, span, message, "not comparable");
                 }
+                let larger = name == "max";
                 let konst = match (&a.konst, &b.konst) {
-                    (Some(Const::Num(a)), Some(Const::Num(b))) => Some(Const::Num(*a.max(b))),
-                    (Some(Const::Date(a)), Some(Const::Date(b))) => Some(Const::Date(*a.max(b))),
+                    (Some(Const::Num(a)), Some(Const::Num(b))) => {
+                        Some(Const::Num(if larger { *a.max(b) } else { *a.min(b) }))
+                    }
+                    (Some(Const::Date(a)), Some(Const::Date(b))) => {
+                        Some(Const::Date(if larger { *a.max(b) } else { *a.min(b) }))
+                    }
                     _ => None,
                 };
+                let iv = if larger { a.iv.max(b.iv) } else { a.iv.min(b.iv) };
                 let integral = a.integral && b.integral;
-                Info { konst, iv: a.iv.max(b.iv), integral, ..self.env.info(ty) }
+                Info { konst, iv, integral, ..self.env.info(ty) }
             }
             "mean" => {
                 let ty = self.law(&args[0]);
@@ -2045,10 +2055,13 @@ impl<'e, 'a> Body<'e, 'a> {
                 self.env.info(plain)
             }
             "monotone_increasing" => self.monotone(args),
-            _ => {
-                let message = format!("`{name}` cannot be called.");
-                self.fail(Code::EType, span, message, "not a function")
-            }
+            _ => match self.library(name, args, span, hint) {
+                Some(info) => info,
+                None => {
+                    let message = format!("`{name}` cannot be called.");
+                    self.fail(Code::EType, span, message, "not a function")
+                }
+            },
         }
     }
 

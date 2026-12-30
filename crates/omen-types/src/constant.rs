@@ -125,6 +125,31 @@ impl Interval {
         Interval { lo: tighter(self.lo, other.lo, true), hi }
     }
 
+    pub fn min(self, other: Self) -> Self {
+        self.neg().max(other.neg()).neg()
+    }
+
+    /// Bounds of `f(x)` for a monotone nondecreasing `f` that keeps ends.
+    pub fn step(self, f: fn(Rational) -> Rational) -> Self {
+        let end = |b: Option<Bound>| b.map(|b| Bound { value: f(b.value), closed: true });
+        Interval { lo: end(self.lo), hi: end(self.hi) }
+    }
+
+    pub fn abs(self) -> Self {
+        let zero = Rational::ZERO;
+        if self.lo.is_some_and(|b| b.value >= zero) {
+            return self;
+        }
+        if self.hi.is_some_and(|b| b.value <= zero) {
+            return self.neg();
+        }
+        let hi = match (self.neg().hi, self.hi) {
+            (Some(a), Some(b)) => Some(if a.value >= b.value { a } else { b }),
+            _ => None,
+        };
+        Interval { lo: Some(Bound { value: zero, closed: true }), hi }
+    }
+
     pub fn mul(self, other: Self) -> Self {
         let ends = |i: Self| Some([i.lo?, i.hi?]);
         if let (Some(a), Some(b)) = (ends(self), ends(other)) {
@@ -220,7 +245,7 @@ pub fn show_date(days: i64) -> String {
 }
 
 /// Howard Hinnant's day-count algorithm, with March as the first month.
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
     let year_of_era = year.rem_euclid(400);
@@ -229,7 +254,8 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
+/// Year, month and day of a day count.
+pub fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let days = days + 719_468;
     let era = days.div_euclid(146_097);
     let day_of_era = days.rem_euclid(146_097);

@@ -45,14 +45,6 @@ let b = rand();
 let c = frontier([1], 2);
 let d = Fact;
 ---
-error[E-NAME] m.omn:1:9
-1 | let a = min(1, 2);
-  |         ^^^ not found
-Nothing named `min` is in scope.
-Help: There is no `min`. Write `-max(-a, -b)` or an `if`.
-      Did you mean `Mon`?
-Guide: omen guide E-NAME
-
 error[E-NAME] m.omn:2:9
 2 | let b = rand();
   |         ^^^^ not found

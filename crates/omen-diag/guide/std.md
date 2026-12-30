@@ -59,15 +59,29 @@ date("YYYY-MM-DD") -> Date         Date - Date is Days
 weekdays(a: Date, b: Date, [Mon, Thu]) -> List<Date>    a to b inclusive, empty if b < a
 days(w: Weeks) -> Days             times 7
 weeks(d: Days) -> Weeks            divided by 7
+year(d) month(d) day(d) -> Int     Gregorian parts; day is the day of the month
+weekday(d: Date) -> Weekday
+months(a: Date, b: Date) -> List<Date>     each first of a month from a to b inclusive
 after_tax(gross: PreTax<USD>, rate: Prob) -> AfterTax<USD>    gross * (1 - rate)
 by(h, option: Option<T>) -> By<H,T>      Reached(x) iff Some(x) and x <= h
 reached(r: By<H,T>) -> Bool
 never(r)                           probability of Pending at r's bound
 fold(xs: List<X>, z: A, |acc, x| body) -> A      strict left fold
-max(a: T, b: T) -> T               larger of two values with like units
+max(a: T, b: T) -> T   min(a: T, b: T) -> T     like units, or two dates
+abs(x: T) -> T
+floor(x) ceil(x) round(x)          Int for a plain number, else the same unit; round: ties away from 0
+sum(xs: List<T>) -> T   len(xs) -> Int   concat(a, b) -> List<T>     empty sum is 0
 as_of_cut(s: Series<T>, t: Date) -> List<Record<T>>     versions visible at t
 peek(x)                            read a linear value's plain fields without using it
 ```
+## Math
+```text
+exp(x) ln(x) normal_cdf(x) normal_icdf(p) -> Real     plain numbers only
+pow(x, y)       exact if y is an integer written in place, as pow(r, 3); else Real
+sqrt(x) -> Real        every unit an even number of times: USD*USD gives USD
+```
+Real results are not available to `check exact`. Outside a domain (`ln(0)`, `normal_icdf(1)`,
+a negative base to a fraction) is E-NUMERIC. Results match bit for bit on every platform.
 ## Effects and processes
 ```text
 sample(key, dist: Dist<T>, event) -> T      keyed draw; event is a date, hidden_at or latent
@@ -91,6 +105,7 @@ with Normal and any Categorical prior stay exact. Other pairs need simulation.
 ## Handlers, reducers, decisions
 ```text
 expected(x)  probability(b)  mean(dist)          integrate; mean is analytic
+variance(x)  stddev(x)             weighted population moments over worlds; stddev is Real
 by_scenario(S, x)  by_model(M, x)                table with one entry per variant
 assume_prior(S, weights: Simplex<N>, x)          sourced prior over S
 under(Theory, Rule, Policy, x)                   compare policy tables
@@ -117,5 +132,5 @@ fn coin() -> Bool { sample("coin", Categorical([true, false], weights), now) }
 check exact even { assert_eq(probability(coin()), 1 / 2) }
 ```
 
-No `min`, `len` or `sum`. Use `if` and `fold`. No `split`, `merge`, `sort_by`, `copula`
+A local, parameter or declaration may reuse any name here and hides it. No `split`, `merge`, `sort_by`, `copula`
 or `bootstrap` yet. The only process is `ar1`.

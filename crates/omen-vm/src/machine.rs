@@ -2,6 +2,7 @@
 //! holds the operand stack, the draws made so far and the current intervention.
 
 use crate::fault::{Fault, Run};
+use crate::functions;
 use crate::laws;
 use crate::num::{Mode, Num, arithmetic, compare, negate};
 use crate::program::{Inputs, Program};
@@ -782,12 +783,17 @@ impl<'p> Machine<'p> {
                 let (b, a) = (self.pop()?, self.pop()?);
                 match (a, b) {
                     (Val::Num(a), Val::Num(b)) => match op {
-                        Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Max => {
-                            Val::Num(arithmetic(*op, a, b, *domain, mode)?)
-                        }
+                        Binary::Add
+                        | Binary::Sub
+                        | Binary::Mul
+                        | Binary::Div
+                        | Binary::Max
+                        | Binary::Min
+                        | Binary::Pow => Val::Num(arithmetic(*op, a, b, *domain, mode)?),
                         _ => Val::Bool(compare(*op, a, b, *domain, mode)?),
                     },
                     (Val::Date(a), Val::Date(b)) if *op == Binary::Max => Val::Date(a.max(b)),
+                    (Val::Date(a), Val::Date(b)) if *op == Binary::Min => Val::Date(a.min(b)),
                     _ => return Err(broken("operands that are not numbers")),
                 }
             }
@@ -1510,6 +1516,27 @@ impl<'p> Machine<'p> {
             Pure::ValueOfWaiting => {
                 let (b, a) = (self.pop()?, self.pop()?);
                 self.ask(Query::Waiting(&a, &b))?
+            }
+            Pure::Exp
+            | Pure::Ln
+            | Pure::Sqrt
+            | Pure::NormalCdf
+            | Pure::NormalIcdf
+            | Pure::Abs
+            | Pure::Floor
+            | Pure::Ceil
+            | Pure::Round
+            | Pure::ToInt
+            | Pure::Sum
+            | Pure::Len
+            | Pure::Year
+            | Pure::Month
+            | Pure::Day
+            | Pure::Weekday
+            | Pure::Months
+            | Pure::Concat => {
+                let args = self.take(op.operands() as usize)?;
+                functions::apply(op, &args, mode)?
             }
         })
     }

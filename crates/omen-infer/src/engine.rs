@@ -529,6 +529,15 @@ impl<'p> Engine<'p> {
                 let (x, y) = (rows.values.real(), rows.others.real());
                 self.correlation(&weights.real(), &x, &y)
             }
+            Reducer::Variance => self.calc().variance(&weights, &rows.values),
+            Reducer::Stddev => {
+                if self.inputs.mode == Mode::Exact {
+                    let message = "A standard deviation is a square root, so it is never exact.";
+                    return Err(Fault::new(Code::EType, Phase::Vm, message));
+                }
+                let variance = self.calc().variance(&weights, &rows.values)?;
+                Num::real(variance.to_f64().sqrt())
+            }
             _ => self.calc().mean(&weights, &rows.values),
         }
     }

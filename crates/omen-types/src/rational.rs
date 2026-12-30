@@ -94,6 +94,40 @@ impl Rational {
         Rational { num: self.num.abs(), den: self.den }
     }
 
+    /// Largest integer not above the value.
+    pub fn floor(self) -> Self {
+        Rational { num: self.num.div_euclid(self.den), den: 1 }
+    }
+
+    /// Smallest integer not below the value.
+    pub fn ceil(self) -> Self {
+        let up = i128::from(self.num.rem_euclid(self.den) != 0);
+        Rational { num: self.num.div_euclid(self.den) + up, den: 1 }
+    }
+
+    /// Nearest integer, ties away from zero.
+    pub fn round(self) -> Self {
+        let (whole, rest) = (self.num.div_euclid(self.den), self.num.rem_euclid(self.den));
+        // `rest >= den - rest` says the fraction is at least a half without doubling.
+        let up = rest > self.den - rest || rest == self.den - rest && self.num > 0;
+        Rational { num: whole + i128::from(up), den: 1 }
+    }
+
+    /// `self^exponent` by repeated squaring. `None` on overflow or `0^-n`.
+    pub fn powi(self, exponent: i64) -> Option<Self> {
+        let (mut base, mut left, mut result) = (self, exponent.unsigned_abs(), Self::ONE);
+        while left > 0 {
+            if left & 1 == 1 {
+                result = result.mul(base)?;
+            }
+            left >>= 1;
+            if left > 0 {
+                base = base.mul(base)?;
+            }
+        }
+        if exponent < 0 { Self::ONE.div(result) } else { Some(result) }
+    }
+
     /// Cancels what the denominators share before multiplying. A term may
     /// still outgrow `i128` when the reduced sum does not, so the sum is wide.
     pub fn add(self, other: Self) -> Option<Self> {

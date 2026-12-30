@@ -1279,6 +1279,17 @@ impl<'c, 'a> Flow<'c, 'a> {
         }
     }
 
+    /// Marks a result of binary64 type, which an exact check cannot use.
+    fn inexact_result(&mut self, grade: &mut Grade, name: &str, expr: &Expr) {
+        let ty = self.frame.table.ty(expr);
+        if ty.has(&|t| matches!(t, Ty::Num(Dom::Real, _))) {
+            if self.exact {
+                self.simulated(expr.span, &format!("`{name}` is binary64"));
+            }
+            grade.real = true;
+        }
+    }
+
     fn builtin(&mut self, builtin: Builtin, args: &[Expr], expr: &Expr, pc: &Grade) -> Val {
         if let Some((kind, _)) = marker(expr) {
             let value = self.eval(&args[0], pc);
@@ -1323,13 +1334,21 @@ impl<'c, 'a> Flow<'c, 'a> {
                 }
             }
             "reached" => Val::leaf(self.eval(&args[0], pc).tag()),
-            "weekdays" => {
+            "weekdays" | "months" => {
                 let values = self.eval_all(args, pc);
                 let mut grade = Grade::default();
                 values.iter().for_each(|v| grade.join(&v.total()));
                 let range = values[0].term().zip(values[1].term());
                 let item = Box::new(Val::leaf(grade.clone()));
                 Val::List { length: grade, item, range }
+            }
+            // Binary64 results, unless a power of exact values stayed exact.
+            "exp" | "ln" | "sqrt" | "pow" | "normal_cdf" | "normal_icdf" => {
+                let values = self.eval_all(args, pc);
+                let mut grade = Grade::default();
+                values.iter().for_each(|v| grade.join(&v.total()));
+                self.inexact_result(&mut grade, builtin.name(), expr);
+                Val::leaf(grade)
             }
             "fold" => self.fold(args, expr, pc),
             "peek" => self.eval(&args[0], pc),
@@ -2065,6 +2084,11 @@ impl<'c, 'a> Flow<'c, 'a> {
         match name {
             "expected" | "probability" | "never" => {
                 let grade = self.eval(&args[0], pc).total();
+                self.reduced(name, grade, expr, pc)
+            }
+            "variance" | "stddev" => {
+                let mut grade = self.eval(&args[0], pc).total();
+                self.inexact_result(&mut grade, name, expr);
                 self.reduced(name, grade, expr, pc)
             }
             "by_scenario" | "by_model" => {

@@ -408,7 +408,7 @@ impl<'c, 'a> Rows<'c, 'a> {
             }
             "under" if args.len() == 4 => self.compare(name, &args[1..], span, walk),
             "compare_actions" if args.len() == 3 => self.compare(name, args, span, walk),
-            "expected" | "probability" | "never" => {
+            "expected" | "probability" | "never" | "variance" | "stddev" => {
                 let row = self.row(last, walk);
                 self.reduce(row, name, span, walk)
             }

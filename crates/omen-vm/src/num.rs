@@ -1,6 +1,7 @@
 //! Numbers: exact rationals under an exact root, binary64 in simulation.
 
 use crate::fault::{Fault, Run};
+use crate::math;
 use omen_diag::{Code, Phase};
 use omen_mir::{Binary, Domain};
 use omen_types::Rational;
@@ -71,7 +72,7 @@ impl Num {
     }
 }
 
-fn inexact() -> Box<Fault> {
+pub(crate) fn inexact() -> Box<Fault> {
     let message = "An exact check needs a value that exists only in simulation.";
     Fault::new(Code::EType, Phase::Vm, message)
 }
@@ -124,6 +125,16 @@ pub fn arithmetic(op: Binary, a: Num, b: Num, domain: Domain, mode: Mode) -> Run
             }
             Binary::Div => a.div(b),
             Binary::Max => Some(a.max(b)),
+            Binary::Min => Some(a.min(b)),
+            Binary::Pow => {
+                if !b.is_integer() {
+                    return Err(inexact());
+                }
+                if a == Rational::ZERO && b.signum() < 0 {
+                    return Err(outside("pow", "a negative power of zero"));
+                }
+                b.to_i64().and_then(|n| a.powi(n))
+            }
             _ => return Err(Fault::internal("a comparison is not arithmetic")),
         };
         let result = result.ok_or_else(|| exhausted(op))?;
@@ -148,8 +159,28 @@ pub fn arithmetic(op: Binary, a: Num, b: Num, domain: Domain, mode: Mode) -> Run
                 b
             }
         }
+        Binary::Min => {
+            if a <= b {
+                a
+            } else {
+                b
+            }
+        }
+        Binary::Pow => {
+            let value = math::pow(a, b);
+            if value.is_nan() {
+                return Err(outside("pow", "a negative or zero base outside its powers"));
+            }
+            value
+        }
         _ => return Err(Fault::internal("a comparison is not arithmetic")),
     })
+}
+
+/// An argument outside the domain of a function.
+pub(crate) fn outside(operation: &str, what: &str) -> Box<Fault> {
+    let message = format!("`{operation}` is not defined for {what}.");
+    Fault::numeric(message).context("operation", operation)
 }
 
 pub fn compare(op: Binary, a: Num, b: Num, domain: Domain, mode: Mode) -> Run<bool> {

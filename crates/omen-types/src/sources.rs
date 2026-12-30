@@ -164,6 +164,15 @@ fn flag(value: Rational, expr: &Expr, found: &mut Vec<(Rational, Span)>) {
     }
 }
 
+/// An integer literal, possibly negated.
+pub(crate) fn written_integer(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Number { text, unit } => unit.is_none() && !text.contains('.'),
+        ExprKind::Prim { op: Prim::Neg, args } => written_integer(&args[0]),
+        _ => false,
+    }
+}
+
 /// Value of an unmarked constant, or `None` after reporting constants inside.
 fn fold(expr: &Expr, found: &mut Vec<(Rational, Span)>) -> Option<Rational> {
     if let ExprKind::Number { text, .. } = &expr.kind {
@@ -193,6 +202,17 @@ fn fold(expr: &Expr, found: &mut Vec<(Rational, Span)>) -> Option<Rational> {
     }
     if let ExprKind::Call { callee, args } = &expr.kind {
         if let ExprKind::Builtin(b) = &callee.kind {
+            // The written power of something computed is part of the formula,
+            // as `x * x * x` is. A constant base still needs sources.
+            if b.name() == "pow" && written_integer(&args[1]) {
+                match fold(&args[0], found) {
+                    None => return None,
+                    Some(base) => flag(base, &args[0], found),
+                }
+                let exponent = fold(&args[1], found)?;
+                flag(exponent, &args[1], found);
+                return None;
+            }
             // Expected values are checked as closed constants instead.
             let checked = match b.name() {
                 "assert_eq" => 1,

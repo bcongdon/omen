@@ -127,6 +127,50 @@ pub fn exp(x: f64) -> f64 {
     }
 }
 
+/// `x^y`. NaN outside the domain: a negative base with a fractional exponent,
+/// or zero to a negative power. Overflow gives an infinity.
+pub fn pow(x: f64, y: f64) -> f64 {
+    if y == 0.0 || x == 1.0 {
+        return 1.0;
+    }
+    if x.is_nan() || y.is_nan() {
+        return f64::NAN;
+    }
+    if x == 0.0 {
+        return if y > 0.0 { 0.0 } else { f64::NAN };
+    }
+    // Every binary64 number at or above 2^53 is even.
+    let huge = y.abs() >= 9_007_199_254_740_992.0;
+    let whole = huge || y == (y as i64) as f64;
+    if x < 0.0 && !whole {
+        return f64::NAN;
+    }
+    let odd = whole && !huge && (y as i64) & 1 == 1;
+    let base = x.abs();
+    let size = if y == 0.5 {
+        base.sqrt()
+    } else if whole && y.abs() <= 64.0 {
+        // Squaring is exact while the powers fit, and close otherwise.
+        let (mut square, mut left, mut product) = (base, y.abs() as u32, 1.0);
+        while left > 0 {
+            if left & 1 == 1 {
+                product *= square;
+            }
+            left >>= 1;
+            square *= square;
+        }
+        // A reciprocal of an overflow or underflow would lose a small result.
+        match product.is_normal() {
+            true if y < 0.0 => 1.0 / product,
+            true => product,
+            false => exp(y * ln(base)),
+        }
+    } else {
+        exp(y * ln(base))
+    };
+    if x < 0.0 && odd { -size } else { size }
+}
+
 /// The complementary error function.
 pub fn erfc(x: f64) -> f64 {
     use erf_c::*;

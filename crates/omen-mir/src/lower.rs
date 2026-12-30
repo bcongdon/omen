@@ -986,14 +986,26 @@ impl<'t> Lower<'t> {
             "value" => self.pure(args, Pure::ScoreOf),
             "value_of_waiting" => self.pure(args, Pure::ValueOfWaiting),
             "peek" => self.read(&args[0]),
-            "max" => {
-                self.all(args);
-                let dom = match self.table.ty(expr).base() {
-                    Ty::Int => Domain::Int,
-                    ty => ty.number().map_or(Domain::Open, |(dom, _)| domain(dom)),
-                };
-                self.emit(Op::Binary(Binary::Max, dom));
-            }
+            "max" => self.binary_call(Binary::Max, args, expr),
+            "min" => self.binary_call(Binary::Min, args, expr),
+            "pow" => self.binary_call(Binary::Pow, args, expr),
+            "exp" => self.pure(args, Pure::Exp),
+            "ln" => self.pure(args, Pure::Ln),
+            "sqrt" => self.pure(args, Pure::Sqrt),
+            "normal_cdf" => self.pure(args, Pure::NormalCdf),
+            "normal_icdf" => self.pure(args, Pure::NormalIcdf),
+            "abs" => self.integral_call(args, Pure::Abs, expr),
+            "floor" => self.integral_call(args, Pure::Floor, expr),
+            "ceil" => self.integral_call(args, Pure::Ceil, expr),
+            "round" => self.integral_call(args, Pure::Round, expr),
+            "sum" => self.integral_call(args, Pure::Sum, expr),
+            "len" => self.pure(args, Pure::Len),
+            "year" => self.pure(args, Pure::Year),
+            "month" => self.pure(args, Pure::Month),
+            "day" => self.pure(args, Pure::Day),
+            "weekday" => self.pure(args, Pure::Weekday),
+            "months" => self.pure(args, Pure::Months),
+            "concat" => self.pure(args, Pure::Concat),
             "fold" => {
                 self.all(&args[..2]);
                 let Some((params, body)) = lambda(&args[2]) else {
@@ -1021,6 +1033,24 @@ impl<'t> Lower<'t> {
                 self.emit(Op::Reduce(Reducer::Correlation, pair, site));
             }
             _ => self.bug(self.home, expr.span, "an unknown built-in function"),
+        }
+    }
+
+    /// An operator spelled as a call, in the domain of its result.
+    fn binary_call(&mut self, op: Binary, args: &[Expr], expr: &Expr) {
+        self.all(args);
+        let dom = match self.table.ty(expr).base() {
+            Ty::Int => Domain::Int,
+            ty => ty.number().map_or(Domain::Open, |(dom, _)| domain(dom)),
+        };
+        self.emit(Op::Binary(op, dom));
+    }
+
+    /// A function whose `Int` results are checked to be in range.
+    fn integral_call(&mut self, args: &[Expr], op: Pure, expr: &Expr) {
+        self.pure(args, op);
+        if self.table.ty(expr).base() == Ty::Int {
+            self.emit(Op::Pure(Pure::ToInt));
         }
     }
 
@@ -1078,6 +1108,8 @@ impl<'t> Lower<'t> {
             "expected" => Some(Reducer::Expected),
             "probability" => Some(Reducer::Probability),
             "never" => Some(Reducer::Never),
+            "variance" => Some(Reducer::Variance),
+            "stddev" => Some(Reducer::Stddev),
             _ => None,
         };
         if let Some(reducer) = reducer {

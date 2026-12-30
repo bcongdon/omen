@@ -109,6 +109,17 @@ impl Calc {
         if total.order(Num::ZERO).is_gt() { self.div(sum, total) } else { Err(self.no_support()) }
     }
 
+    /// Weighted population variance.
+    pub fn variance(self, weights: &Column, values: &Column) -> Run<Num> {
+        let mean = self.mean(weights, values)?;
+        let mut squares = Column::new(self.0);
+        for row in 0..values.len() {
+            let off = self.sub(values.get(row), mean)?;
+            squares.push(self.mul(off, off)?)?;
+        }
+        self.mean(weights, &squares)
+    }
+
     pub fn no_support(self) -> Box<Fault> {
         let (message, status) = match self.0 {
             Mode::Exact => ("The observations contradict the model in every world.", "impossible"),

@@ -350,6 +350,9 @@ pub enum Binary {
     Ge,
     Eq,
     Ne,
+    Min,
+    /// The second operand is the exponent.
+    Pow,
 }
 
 /// Functions of their operands alone.
@@ -378,6 +381,27 @@ pub enum Pure {
     Best,
     ScoreOf,
     ValueOfWaiting,
+    Exp,
+    Ln,
+    Sqrt,
+    NormalCdf,
+    NormalIcdf,
+    Abs,
+    Floor,
+    Ceil,
+    /// Ties go away from zero.
+    Round,
+    /// Requires an integer in the range of `Int`.
+    ToInt,
+    Sum,
+    Len,
+    Year,
+    Month,
+    Day,
+    Weekday,
+    /// First days of the months in a date range.
+    Months,
+    Concat,
 }
 
 impl Pure {
@@ -386,6 +410,10 @@ impl Pure {
             Pure::Weekdays => 3,
             Pure::WeeksToDays | Pure::DaysToWeeks | Pure::Reached | Pure::Simplex => 1,
             Pure::Mean | Pure::Best | Pure::ScoreOf => 1,
+            Pure::Exp | Pure::Ln | Pure::Sqrt | Pure::NormalCdf | Pure::NormalIcdf => 1,
+            Pure::Abs | Pure::Floor | Pure::Ceil | Pure::Round | Pure::ToInt => 1,
+            Pure::Sum | Pure::Len => 1,
+            Pure::Year | Pure::Month | Pure::Day | Pure::Weekday => 1,
             _ => 2,
         }
     }
@@ -410,6 +438,9 @@ pub enum Reducer {
     Never,
     /// Of a pair.
     Correlation,
+    /// Weighted population variance.
+    Variance,
+    Stddev,
 }
 
 /// One instruction. Operands are listed bottom to top.

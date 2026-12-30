@@ -177,3 +177,37 @@ fn bits_are_pinned() {
 }
 
 const GOLDEN: &str = "3b40712ae97ae7b5bf8142b65f469180dcdebc433b1f56604ac22a106ae78b9f";
+
+#[test]
+fn powers_match_the_platform() {
+    for i in 1..2_000 {
+        let base = f64::from(i) * 0.0137;
+        for exponent in [-7.5, -3.0, -0.5, 0.5, 1.0, 2.0, 3.3, 17.0, 63.0, 100.5] {
+            let (ours, platform) = (pow(base, exponent), base.powf(exponent));
+            // A large result of a fractional power carries the error of `ln`, scaled.
+            close(ours, platform, 1e-13);
+        }
+    }
+    assert_eq!(pow(2.0, 10.0), 1024.0);
+    assert_eq!(pow(-2.0, 3.0), -8.0);
+    assert_eq!(pow(-2.0, -2.0), 0.25);
+    assert_eq!(pow(2.0, -1074.0), f64::from_bits(1));
+    assert_eq!((pow(0.0, 2.5), pow(0.0, 0.0), pow(10.0, 400.0)), (0.0, 1.0, f64::INFINITY));
+    assert!(pow(-8.0, 0.5).is_nan() && pow(0.0, -1.0).is_nan() && pow(f64::NAN, 1.0).is_nan());
+}
+
+#[test]
+fn library_bits_are_golden() {
+    let golden = [
+        (exp(1.0), 0x4005_bf0a_8b14_576a_u64),
+        (ln(10.0), 0x4002_6bb1_bbb5_5516_u64),
+        (pow(2.0, 0.5), 0x3ff6_a09e_667f_3bcd_u64),
+        (pow(1.05, 2.5), 0x3ff2_135b_e863_163d_u64),
+        (pow(10.0, -3.3), 0x3f40_6c43_6388_750f_u64),
+        (normal_cdf(1.96), 0x3fef_3337_9d3b_d367_u64),
+        (normal_quantile(0.975), 0x3fff_5c03_31ee_ff82_u64),
+    ];
+    for (value, bits) in golden {
+        assert_eq!(value.to_bits(), bits, "{value}");
+    }
+}
