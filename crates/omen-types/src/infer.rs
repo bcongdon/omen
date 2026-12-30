@@ -241,10 +241,10 @@ impl<'e, 'a> Body<'e, 'a> {
                 "`Int` never takes a fraction. Declare the target as a number such as `Rat`."
             }
             (_, Ty::Num(Dom::Rat, _), _) if units.is_some() => {
-                "Exact and binary64 numbers do not mix. Leave the domain open by naming a unit or `Prob`, or use one domain throughout."
+                "Exact and binary64 numbers do not mix, and nothing converts one to the other. Declare both as `Rat`, or leave a domain open by naming only a unit or `Prob`."
             }
             (_, Ty::Num(Dom::Real, _), _) if units.is_some() => {
-                "Exact and binary64 numbers do not mix. Use one domain throughout."
+                "Exact and binary64 numbers do not mix, and nothing converts one to the other. Declare both as `Real`, or leave a domain open by naming only a unit or `Prob`."
             }
             _ => "",
         };
@@ -270,6 +270,15 @@ impl<'e, 'a> Body<'e, 'a> {
         } else {
             self.scales.insert(site, factors);
         }
+    }
+    /// Exact and binary64 numbers met where any units may. Asks for `found` in
+    /// the domain of `a`, since its unit is not what is wrong.
+    fn domains(&mut self, a: &Ty, found: &Ty, span: Span) -> Info {
+        let want = match a.number().zip(found.number()) {
+            Some(((dom, _), (_, dim))) => Ty::Num(dom, dim),
+            None => a.clone(),
+        };
+        self.mismatch(&want, found, span)
     }
 
     /// What is known about a quantity times an exact factor.
@@ -987,7 +996,7 @@ impl<'e, 'a> Body<'e, 'a> {
             _ => match da.join(db) {
                 _ if ints && op == Prim::Mul => Ty::Int,
                 Some(dom) => Ty::Num(dom, dim),
-                None => return self.mismatch(&a.ty, &b.ty, args[1].span),
+                None => return self.domains(&a.ty, &b.ty, args[1].span),
             },
         };
         let number = |i: &Info| i.konst.as_ref().and_then(Const::number);
@@ -1118,8 +1127,10 @@ impl<'e, 'a> Body<'e, 'a> {
                 self.assume(scrutinee, truth);
             }
             self.bind(&arm.pattern, on.clone());
-            let earlier =
-                joined.as_ref().map(|(ty, _)| ty.clone()).filter(|ty| !ty.has(&|t| *t == Ty::Hole));
+            // A number is no hint: the arms may meet in a wider type, and `fold`
+            // would hold its start to `Int` because an arm before it is 0.
+            let open = |ty: &Ty| ty.has(&|t| *t == Ty::Hole || t.number().is_some());
+            let earlier = joined.as_ref().map(|(ty, _)| ty.clone()).filter(|ty| !open(ty));
             let info = match hint {
                 Some(want) => self.check(&arm.body, want),
                 None => self.infer(&arm.body, earlier.as_ref()),
@@ -2756,7 +2767,7 @@ impl<'e, 'a> Body<'e, 'a> {
                     return self.mismatch(&want, &variance.ty, args[1].span);
                 }
                 let Some(dom) = a.join(b) else {
-                    return self.mismatch(&mean.ty, &variance.ty, args[1].span);
+                    return self.domains(&mean.ty, &variance.ty, args[1].span);
                 };
                 infos.extend([mean, variance]);
                 Ty::Num(dom, dim)
@@ -2847,11 +2858,12 @@ impl<'e, 'a> Body<'e, 'a> {
             Ty::Num(_, dim) => Ty::Num(Dom::Real, dim.clone()),
             other => other.clone(),
         };
-        if let Some(want) = want {
-            let info = self.env.info(drawn.clone());
-            return self.coerce(info, want, value);
+        // The bounds of the law hold for whatever it draws.
+        let drawn = Info { iv: info.iv, ..self.env.info(drawn) };
+        match want {
+            Some(want) => self.coerce(drawn, want, value),
+            None => drawn,
         }
-        self.env.info(drawn)
     }
 
     /// Members of a source group are plain values, so the group's one citation

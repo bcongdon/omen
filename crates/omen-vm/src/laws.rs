@@ -286,7 +286,8 @@ pub fn quantile(dist: &Dist, u: f64) -> Run<Val> {
         }
         Law::Uniform => {
             let (low, high) = pair(args)?;
-            real(low + u * (high - low))
+            // Rounding must not step over the end that the checker relied on.
+            real((low + u * (high - low)).min(high))
         }
         Law::LogNormal90 => {
             let (low, high) = pair(args)?;

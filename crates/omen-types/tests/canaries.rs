@@ -1605,3 +1605,104 @@ fn a_scan_or_map_is_as_hidden_as_its_steps() {
         assert_eq!(codes, [Code::EClairvoyance], "{}", shown(&checked));
     }
 }
+
+/// An uncertain constant lies wherever its range does.
+#[test]
+fn a_range_bounds_what_it_draws() {
+    let ask = |ty: &str, range: &str| {
+        format!(
+            "type Cost = USD where self >= 1.USD; type Some5 = Real where 0 < self && self <= 5;
+             let x: {ty} = guess({range}, \"range\"); report r = x;"
+        )
+    };
+    for (ty, range) in [
+        ("Prob", "uniform(0.02, 0.04)"),
+        ("Prob", "uniform(0, 1)"),
+        ("Cost", "uniform(1.USD, 4.USD)"),
+        ("Some5", "uniform(0.1, 5)"),
+        ("Real", "uniform(-3, 5)"),
+    ] {
+        accept(&ask(ty, range));
+    }
+    for (ty, range) in [
+        ("Prob", "uniform(-0.1, 0.5)"),
+        ("Prob", "uniform(0.5, 1.2)"),
+        ("Prob", "uniform(2, 3)"),
+        ("Prob", "lognormal90(0.1, 0.2)"),
+        ("Cost", "uniform(0.USD, 4.USD)"),
+        ("Some5", "uniform(0, 5)"),
+        ("Some5", "uniform(0.1, 5.1)"),
+    ] {
+        refuse(&ask(ty, range), Code::ERefinement, &format!("guess({range}, \"range\")"));
+    }
+    // Without a type the bounds still reach every use.
+    let used = |range: &str| {
+        format!(
+            "let p = guess({range}, \"range\"); report r = probability(sample(\"k\", Bernoulli(p), latent));"
+        )
+    };
+    accept(&used("uniform(0.02, 0.04)"));
+    refuse(&used("uniform(0.5, 1.2)"), Code::ERefinement, "p");
+}
+
+/// Where units may differ, a clash of domains is about domains.
+#[test]
+fn a_product_of_two_domains_is_a_type_error() {
+    let ask = |a: &str, b: &str, expr: &str| {
+        format!("fn f(a: {a}, b: {b}) -> Real {{ let x = {expr}; 1 }} report r = 1;")
+    };
+    for (a, b, expr) in [
+        ("Real * USD", "Rat", "a * b"),
+        ("Real * USD", "Rat", "a / b"),
+        ("Rat * USD", "Real", "a * b"),
+        ("Real", "Rat * USD", "a * b"),
+        ("Real", "Rat", "a * b"),
+        ("Real * USD", "Rat / USD", "a * b"),
+    ] {
+        let text = ask(a, b, expr);
+        refuse(&text, Code::EType, "b");
+        let shown = shown(&run(&[("m.omn", &text)]));
+        assert!(shown.contains("nothing converts one to the other"), "{shown}");
+        assert!(!shown.contains("rate"), "{shown}");
+    }
+    accept(&ask("Real * USD", "Int", "a * b"));
+    accept(&ask("Rat * USD", "Int", "a / b"));
+    accept(&ask("Real * USD", "Prob", "a * b"));
+    // Sums need one unit first.
+    refuse(&ask("Real * USD", "Rat", "a + b"), Code::EUnit, "b");
+}
+
+/// The first branch does not fix a number's type for the others.
+#[test]
+fn a_whole_number_in_one_branch_widens_to_the_other() {
+    let ask = |ty: &str, expr: &str| {
+        format!(
+            "let half: Rat = guess(0.5, \"h\"); fn f(c: Bool) -> {ty} {{ let y = {expr}; y }} report r = 1;"
+        )
+    };
+    let walk = "fold([1, 2], half, |a, x| a + x)";
+    for (ty, expr) in [
+        ("Rat", format!("(if c {{ 0 }} else {{ {walk} }}) + 0")),
+        ("Rat", format!("if c {{ 1 }} else {{ {walk} }}")),
+        ("Rat", format!("if c {{ {walk} }} else {{ 1 }}")),
+        ("Option<Rat>", "if c { Some(0) } else { Some(half) }".into()),
+        (
+            "Option<Rat>",
+            format!("if c {{ None }} else {{ if c {{ Some(1) }} else {{ Some({walk}) }} }}"),
+        ),
+        ("List<Rat>", "if c { [0] } else { [half] }".into()),
+        ("List<Rat>", "if c { [half] } else { [] }".into()),
+        ("Int", "if c { 0 } else { fold([1, 2], 0, |a, x| a + x) }".into()),
+    ] {
+        accept(&ask(ty, &expr));
+    }
+    // A fraction is still no `Int`, and 1 still has no unit.
+    let whole = format!("let y = if c {{ 0 }} else {{ {walk} }}; y");
+    refuse(&ask("Int", &whole[8..whole.len() - 3]), Code::EType, &format!("{{ {whole} }}"));
+    refuse(&ask("USD", "if c { 1 } else { half * 1.USD }"), Code::EUnit, "half * 1.USD");
+    refuse(
+        &ask("Real", "if c { half } else { ar1(\"k\", now, now, 0) }"),
+        Code::EType,
+        "ar1(\"k\", now, now, 0)",
+    );
+}

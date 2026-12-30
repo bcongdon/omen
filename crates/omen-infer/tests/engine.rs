@@ -919,6 +919,16 @@ report choice = compare_actions(EU, Go, if decide @ now Go(()) && b() { 1 } else
     }
 }
 
+/// An uncertain constant keeps the bounds of its range, and draws inside them.
+#[test]
+fn an_uncertain_probability_runs() {
+    let (report, _) = run(r#"
+let rate: Prob = guess(uniform(0.2, 0.4), "range");
+report often = probability(sample("k", Bernoulli(rate), latent));
+"#);
+    near(report.outcomes[0].mean.unwrap(), 0.3, 0.02);
+}
+
 #[test]
 fn constants_past_the_cap_are_listed_as_skipped() {
     let names: Vec<String> = (0..34).map(|i| format!("c{i}")).collect();
