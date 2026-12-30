@@ -47,12 +47,12 @@ fn full_kelly() -> Real { (mean(record()) - price) / (1 - price) }
 policy Stake(edge: Real) -> Real { edge }
 fn fraction(share: Real, edge: Real) -> Real { share * max(0, edge) }
 
-// A yes share costs `price` and pays one. Log growth is taken to second order.
-fn growth() -> Real {
-    let staked = decide @ now Stake(full_kelly());
-    let gain = if comes_true() { staked * (1 - price) / price } else { -staked };
-    gain - gain * gain / 2
+// A yes share costs `price` and pays one. Losing a stake of the whole bankroll
+// or more has no logarithm, which stops the run.
+fn log_growth(staked: Real, won: Bool) -> Real {
+    ln(1 + if won { staked * (1 - price) / price } else { -staked })
 }
+fn growth() -> Real { log_growth(decide @ now Stake(full_kelly()), comes_true()) }
 report sizing = compare_actions(
     EU,
     Grid(
@@ -70,4 +70,18 @@ check always bounded { full_kelly() > 0 && full_kelly() < 1 }
 check possible loses { !comes_true() }
 check estimate calibrated {
     within(probability(comes_true()), fact(17 / 24, "posterior mean"), fact(0.03, "tolerance"))
+}
+
+// By hand: the posterior mean is 17/24, so full Kelly stakes
+// (17/24 - 0.6) / 0.4 = 13/48. A win grows the bankroll by 13/48 * 2/3 = 13/72
+// and a loss shrinks it by 13/48. The expected log growth is
+// 17/24 * ln(85/72) + 7/24 * ln(35/48) = 0.02545. The drift averages zero.
+check always unstaked { log_growth(0, comes_true()) == 0 }
+check possible ruinous { log_growth(full_kelly(), comes_true()) < 0 }
+check estimate kelly_growth {
+    within(
+        expected(log_growth(full_kelly(), comes_true())),
+        fact(0.02545, "worked above"),
+        fact(0.012, "tolerance")
+    )
 }
