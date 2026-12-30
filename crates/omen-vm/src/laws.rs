@@ -62,6 +62,32 @@ fn range(args: &[Val]) -> Run<(i64, i64)> {
     Ok((end(&args[0])?, end(&args[1])?))
 }
 
+/// The ends of a law that is uniform over integers.
+fn integers(law: Law, args: &[Val]) -> Run<(i64, i64)> {
+    if law == Law::WindowStart { Ok((0, last_start(args)?)) } else { range(args) }
+}
+
+/// The last start of a window, which is at least zero.
+fn last_start(args: &[Val]) -> Run<i64> {
+    let length = items(&args[0])?.len() as i64;
+    let count = number(&args[1])?.to_i64().unwrap_or(0);
+    if count < 1 || count > length {
+        let fault = Fault::numeric("A window needs between one item and all of its list.");
+        return Err(fault.context("count", count).context("length", length));
+    }
+    Ok(length - count)
+}
+
+/// Equality of laws, quick for two uses of one list.
+pub(crate) fn alike(a: &Dist, b: &Dist) -> bool {
+    if let (Dist::Named(Law::WindowStart, a), Dist::Named(Law::WindowStart, b)) = (a, b)
+        && let ([Val::List(xs), n], [Val::List(ys), m]) = (a.as_slice(), b.as_slice())
+    {
+        return n == m && (Arc::ptr_eq(xs, ys) || xs == ys);
+    }
+    a == b
+}
+
 /// The outcomes and weights of a `Categorical`.
 fn table(args: &[Val]) -> Run<(&[Val], &[Val])> {
     let (outcomes, weights) = (items(&args[0])?, items(&args[1])?);
@@ -135,6 +161,7 @@ pub fn law(law: Law, args: Vec<Val>) -> Run<Val> {
             let (a, b) = range(&args)?;
             require(a <= b, "The lower end exceeds the upper end.", "range")?;
         }
+        Law::WindowStart => drop(last_start(&args)?),
         Law::Beta => {
             positive(&args[0], "a")?;
             positive(&args[1], "b")?;
@@ -213,6 +240,9 @@ pub fn draw(dist: &Dist, stream: &Stream) -> Run<Val> {
             let (a, b) = range(args)?;
             Ok(Val::Num(Num::int(rng::uniform_int(stream, a, b))))
         }
+        Dist::Named(Law::WindowStart, args) => {
+            Ok(Val::Num(Num::int(rng::uniform_int(stream, 0, last_start(args)?))))
+        }
         _ => quantile(dist, stream.uniform(0)),
     }
 }
@@ -241,8 +271,8 @@ pub fn quantile(dist: &Dist, u: f64) -> Run<Val> {
             Ok(outcomes[pick_weight(weights, u)?].clone())
         }
         Law::Uniform01 => real(u),
-        Law::UniformInt => {
-            let (a, b) = range(args)?;
+        Law::UniformInt | Law::WindowStart => {
+            let (a, b) = integers(law, args)?;
             let count = (i128::from(b) - i128::from(a) + 1) as f64;
             let offset = (u * count).floor() as i128;
             let value = (i128::from(a) + offset).min(i128::from(b)) as i64;
@@ -294,8 +324,8 @@ pub fn support(dist: &Dist) -> Run<Option<Support>> {
             let exact = |(v, w): (&Val, &Val)| Ok((v.clone(), number(w)?.exact()?));
             outcomes.iter().zip(weights).map(exact).collect::<Run<Vec<_>>>()?
         }
-        Law::UniformInt => {
-            let (a, b) = range(args)?;
+        Law::UniformInt | Law::WindowStart => {
+            let (a, b) = integers(*law, args)?;
             let span = a.abs_diff(b);
             if span >= WIDEST {
                 return Err(Fault::new(Code::EBudget, Phase::Vm, "An integer range is too wide.")
@@ -413,6 +443,8 @@ pub fn descriptor(dist: &Dist, out: &mut Vec<u8>) {
                 Law::Poisson => 8,
                 Law::Uniform => 9,
                 Law::LogNormal90 => 10,
+                // 11 is a fit.
+                Law::WindowStart => 12,
             };
             out.extend([family, SAMPLER]);
             args.iter().for_each(|arg| {
@@ -467,6 +499,7 @@ pub fn mean(dist: &Dist, mode: Mode) -> Run<Num> {
         }
         Law::Uniform01 => ratio(Num::ONE, two)?,
         Law::UniformInt | Law::Uniform => half(number(&args[0])?, number(&args[1])?)?,
+        Law::WindowStart => half(Num::ZERO, Num::int(last_start(args)?))?,
         Law::Normal | Law::Poisson => number(&args[0])?,
         Law::Gamma => ratio(number(&args[0])?, number(&args[1])?)?,
         Law::LogNormal90 => {

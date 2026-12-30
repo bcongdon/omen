@@ -158,6 +158,13 @@ impl fmt::Display for Val {
             Val::Product(items) => list(f, "(", items, ")"),
             Val::List(items) => list(f, "[", items, "]"),
             Val::Law(law) => match &**law {
+                // A history is long, so its digest stands for it.
+                Dist::Named(Law::WindowStart, args) if let [Val::List(rows), count] = &args[..] => {
+                    let mut bytes = Vec::new();
+                    crate::laws::encode(&args[0], &mut bytes);
+                    let digest = &blake3::hash(&bytes).to_hex()[..8];
+                    write!(f, "WindowStart({} rows {digest}, {count})", rows.len())
+                }
                 Dist::Named(law, args) => list(f, &format!("{law:?}("), args, ")"),
                 Dist::Particles { values, digest, .. } => {
                     let id = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);

@@ -1717,9 +1717,9 @@ impl<'e, 'a> Body<'e, 'a> {
             | "probability" | "never" | "oracle" | "Some" | "Reached" | "variance" | "stddev"
             | "exp" | "ln" | "sqrt" | "normal_cdf" | "normal_icdf" | "abs" | "floor" | "ceil"
             | "round" | "sum" | "len" | "year" | "month" | "day" | "weekday" | "UniformIndex" => 1,
-            "weekdays" | "fold" | "sample" | "calibrated" | "assume_prior" | "within"
-            | "compare_actions" => 3,
-            "ar1" | "measure" | "under" => 4,
+            "window" | "weekdays" | "fold" | "sample" | "calibrated" | "assume_prior"
+            | "within" | "compare_actions" => 3,
+            "ar1" | "bootstrap_window" | "measure" | "under" => 4,
             _ => 2,
         };
         if !self.arity(name, args, arity, span) {
@@ -1955,6 +1955,7 @@ impl<'e, 'a> Body<'e, 'a> {
             "Bernoulli" | "Beta" | "Uniform01" | "UniformInt" | "Normal" | "Gamma" | "Poisson"
             | "Categorical" => self.distribution(builtin, args, span, hint),
             "UniformIndex" | "WeightedIndex" => self.positions(args),
+            "WindowStart" => self.starts(args),
             "fact" | "guess" | "preference" | "calibrated" => {
                 let what =
                     if name == "fact" || name == "calibrated" { "citation" } else { "rationale" };

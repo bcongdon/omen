@@ -225,6 +225,14 @@ fn fold(expr: &Expr, found: &mut Vec<(Rational, Span)>) -> Option<Rational> {
         let checked = match b.name() {
             "assert_eq" => 1,
             "get" if args.len() == 2 && written_integer(&args[1]) => 1,
+            "window" if args.len() == 3 && written_integer(&args[1]) => {
+                for arg in [&args[0], &args[2]] {
+                    if let Some(value) = fold(arg, found) {
+                        flag(value, arg, found);
+                    }
+                }
+                0
+            }
             "within" if args.iter().skip(1).all(|a| closed(a).is_ok()) => 1,
             _ => args.len(),
         };

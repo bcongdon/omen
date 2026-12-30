@@ -335,6 +335,9 @@ pub enum Law {
     Poisson,
     Uniform,
     LogNormal90,
+    /// `list, count`. A start of `count` consecutive items, each as likely. The
+    /// list is part of the law, so one address never serves two histories.
+    WindowStart,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -406,6 +409,8 @@ pub enum Pure {
     Get,
     /// `list, index`. Fails outside the list.
     At,
+    /// `list, start, count`. Fails unless all of it is inside the list.
+    Window,
     /// `list`. A law over its positions.
     UniformIndex,
     /// `list, weights`. A law over its positions.
@@ -415,7 +420,7 @@ pub enum Pure {
 impl Pure {
     pub fn operands(self) -> u32 {
         match self {
-            Pure::Weekdays => 3,
+            Pure::Weekdays | Pure::Window => 3,
             Pure::WeeksToDays | Pure::DaysToWeeks | Pure::Reached | Pure::Simplex => 1,
             Pure::Mean | Pure::Best | Pure::ScoreOf => 1,
             Pure::Exp | Pure::Ln | Pure::Sqrt | Pure::NormalCdf | Pure::NormalIcdf => 1,

@@ -196,6 +196,12 @@ fn valid(law: Law, args: &[Value]) -> bool {
     }
     match law {
         Law::Uniform01 => true,
+        Law::WindowStart => match &args[0] {
+            Value::List(items) => number(&args[1])
+                .and_then(|n| n.to_i64())
+                .is_some_and(|n| n > 0 && n <= items.len() as i64),
+            _ => false,
+        },
         Law::Bernoulli => number(&args[0]).is_some_and(share),
         Law::Poisson => positive(&args[0]),
         Law::Beta | Law::Gamma => args.iter().all(positive),

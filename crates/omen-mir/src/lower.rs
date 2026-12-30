@@ -151,6 +151,7 @@ fn law(name: &str) -> Option<Law> {
         "Poisson" => Law::Poisson,
         "uniform" => Law::Uniform,
         "lognormal90" => Law::LogNormal90,
+        "WindowStart" => Law::WindowStart,
         _ => return None,
     })
 }
@@ -1010,6 +1011,7 @@ impl<'t> Lower<'t> {
             "months" => self.pure(args, Pure::Months),
             "concat" => self.pure(args, Pure::Concat),
             "get" => self.pure(args, Pure::Get),
+            "window" => self.pure(args, Pure::Window),
             "UniformIndex" => self.pure(args, Pure::UniformIndex),
             "WeightedIndex" => self.pure(args, Pure::WeightedIndex),
             "fold" => {

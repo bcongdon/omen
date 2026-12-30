@@ -136,6 +136,7 @@ const TABLE: &[Entry] = &[
     entry("len", Function),
     entry("concat", Function),
     entry("get", Function),
+    entry("window", Function),
     entry("year", Function),
     entry("month", Function),
     entry("day", Function),
@@ -149,6 +150,7 @@ const TABLE: &[Entry] = &[
     entry("Categorical", Distribution),
     entry("UniformIndex", Distribution),
     entry("WeightedIndex", Distribution),
+    entry("WindowStart", Distribution),
     entry("Beta", Distribution),
     entry("Uniform01", Distribution),
     entry("UniformInt", Distribution),
@@ -162,6 +164,7 @@ const TABLE: &[Entry] = &[
     entry("sample", Operation),
     entry("believe", Operation),
     entry("ar1", Operation),
+    entry("bootstrap_window", Operation),
     entry("scenario", Operation),
     entry("observe", Operation),
     entry("shadow", Operation),
@@ -348,8 +351,11 @@ pub(crate) fn absent_hint(name: &str) -> Option<&'static str> {
             "Effect labels appear only in a `needs { ... }` row."
         }
         "e" => "Euler's number is `EULER`.",
-        "copula" | "bootstrap" => {
-            "Edition 0 has one process primitive, `ar1`. This one is planned for a later version."
+        "bootstrap" => {
+            "Resample a history in blocks with `bootstrap_window(key, xs, count, latent)`."
+        }
+        "copula" => {
+            "There is no copula. Draw whole rows of a table: `rows[sample(key, UniformIndex(rows), latent)]`."
         }
         "assert" => "The assertion is `assert_eq(actual, expected)`, at the end of a check.",
         "True" => "Write `true`.",

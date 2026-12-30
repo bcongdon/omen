@@ -74,6 +74,7 @@ impl Body<'_, '_> {
                 self.env.info(item.map_or(Ty::Error, Ty::option))
             }
             "concat" => self.concat(args, hint),
+            "window" => self.window(args, hint),
             "year" | "month" | "day" => self.calendar(name, &args[0]),
             "weekday" => {
                 self.check(&args[0], &Ty::Date);
@@ -244,6 +245,13 @@ impl Body<'_, '_> {
         match &info.ty {
             Ty::List(item) => self.unrestricted(item, arg.span).then(|| (**item).clone()),
             Ty::Error => None,
+            Ty::Series(_) => {
+                let message = "A `Series` is read as of a date, so later revisions stay unseen.";
+                self.report(Code::EType, arg.span, message, "not a list yet", |d| {
+                    d.help("Cut it first: `as_of_cut(Log, now)` gives a list of records.")
+                });
+                None
+            }
             other => {
                 self.mismatch(&Ty::list(Ty::Hole), other, arg.span);
                 None
@@ -357,6 +365,68 @@ impl Body<'_, '_> {
         let within = self.infos[args[0].site.0 as usize].as_ref().and_then(|i| i.list.clone());
         let iv = Self::within_length(length);
         Info { iv, within, ..self.env.info(Ty::dist(Ty::Int)) }
+    }
+
+    /// Refuses a window that cannot fit. What is not known here is checked when
+    /// it runs.
+    fn fitting(&mut self, count: &Info, at: &Expr, length: Interval, least: i64) -> bool {
+        let least = Interval::exactly(Rational::int(least));
+        let known = count.iv.show();
+        let message = if count.iv.below(least, false) == Some(true) {
+            format!("A window needs a larger count. This lies in {known}.")
+        } else if length.below(count.iv, false) == Some(true) {
+            let length = length.show();
+            format!(
+                "This window is longer than its list. The count lies in {known}, and the length in {length}."
+            )
+        } else {
+            return true;
+        };
+        self.report(Code::ERefinement, at.span, message, "does not fit", |d| {
+            d.context("interval", known.clone())
+                .context("predicate", "0 < count && count <= len(list)")
+        });
+        false
+    }
+
+    /// `window(xs, start, count)`.
+    fn window(&mut self, args: &[Expr], hint: Option<&Ty>) -> Info {
+        let item = self.items(&args[0], hint);
+        let start = self.check(&args[1], &Ty::Int);
+        let count = self.check(&args[2], &Ty::Int);
+        let Some(item) = item.filter(|_| !start.ty.is_error() && !count.ty.is_error()) else {
+            return self.env.info(Ty::Error);
+        };
+        let length = self.length(&args[0]);
+        if !self.fitting(&count, &args[2], length, 0) {
+            return self.env.info(Ty::Error);
+        }
+        let last = length.add(count.iv.neg());
+        let zero = Interval::exactly(Rational::ZERO);
+        if start.iv.below(zero, false) == Some(true) || last.below(start.iv, false) == Some(true) {
+            let (known, last) = (start.iv.show(), last.show());
+            let message = format!(
+                "This window leaves its list. It starts in {known}, and the last start lies in {last}."
+            );
+            return self.report(Code::ERefinement, args[1].span, message, "out of bounds", |d| {
+                d.context("interval", known.clone())
+                    .context("predicate", "0 <= start && start + count <= len(list)")
+            });
+        }
+        Info { len: nonnegative().meet(count.iv), ..self.env.info(Ty::list(item)) }
+    }
+
+    /// `WindowStart(xs, count)`: where a window of `count` items may begin.
+    pub(super) fn starts(&mut self, args: &[Expr]) -> Info {
+        let item = self.items(&args[0], None);
+        let count = self.check(&args[1], &Ty::Int);
+        let length = self.length(&args[0]);
+        if item.is_none() || count.ty.is_error() || !self.fitting(&count, &args[1], length, 1) {
+            return self.env.info(Ty::Error);
+        }
+        let last = length.add(count.iv.neg());
+        let iv = Interval { hi: last.hi, ..nonnegative() };
+        Info { iv, ..self.env.info(Ty::dist(Ty::Int)) }
     }
 
     fn sum(&mut self, arg: &Expr, hint: Option<&Ty>) -> Info {

@@ -64,6 +64,18 @@ pub(crate) fn apply(op: Pure, args: &[Val], mode: Mode) -> Run<Val> {
                     .context("length", items.len())
             })?
         }
+        (Window, [items, start, count]) => {
+            let (items, from, count) = (list(items)?, number(start)?, number(count)?);
+            let size = |n: Num| n.to_i64().and_then(|n| usize::try_from(n).ok());
+            let end = |from: usize| Some(from..from.checked_add(size(count)?)?);
+            let taken = size(from).and_then(end).and_then(|range| items.get(range));
+            Val::List(taken.map(Into::into).ok_or_else(|| {
+                Fault::numeric("A window reaches outside its list.")
+                    .context("start", start)
+                    .context("count", &args[2])
+                    .context("length", items.len())
+            })?)
+        }
         (UniformIndex, [items]) => {
             let last = list(items)?.len() as i64 - 1;
             if last < 0 {

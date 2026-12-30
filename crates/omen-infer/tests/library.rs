@@ -298,3 +298,106 @@ check exact wide { probability(at(0) == at(1)) >= 0 }
     let codes: Vec<&str> = response.diagnostics.iter().map(|d| d.code.as_str()).collect();
     assert_eq!(codes, ["E-BUDGET"], "{:#?}", response.diagnostics);
 }
+
+const HISTORY: &str = r#"
+struct Month { stocks: Rat, bonds: Rat }
+let history = [
+    Month { stocks: guess(1, "a"), bonds: fact(0, "a") },
+    Month { stocks: guess(2, "b"), bonds: fact(1, "b") },
+    Month { stocks: guess(4, "c"), bonds: fact(1, "c") },
+    Month { stocks: guess(7, "d"), bonds: fact(2, "d") }];
+let long = fact(3, "block");
+data Log: List<Rat>; provide Log = [1, 2, 4, 7];
+fn at(i: Int) -> Rat { let block = bootstrap_window("block", history, 2, latent); match get(block, i) { Some(m) => m.stocks, None => 0 } }
+"#;
+
+#[test]
+fn a_bootstrap_window_is_one_uniform_block() {
+    // Starts 0, 1 and 2 give (1,2), (2,4) and (4,7).
+    passes(&format!(
+        r#"{HISTORY}
+check exact first {{ assert_eq(expected(at(0)), 7 / 3) }}
+check exact second {{ assert_eq(expected(at(1)), 13 / 3) }}
+check exact together {{ assert_eq(expected(at(0) * at(1)), 38 / 3) }}
+check exact ordered {{ assert_eq(probability(at(0) < at(1)), 1) }}
+check exact same_block {{ assert_eq(probability({{
+    let block = bootstrap_window("block", history, 2, latent);
+    block[0].bonds == 1 && block[1].bonds == 1
+}}), 1 / 3) }}
+check exact whole {{ assert_eq(bootstrap_window("all", [1, 2, 0], long, latent), [1, 2, 0]) }}
+check exact start {{ assert_eq(probability(sample("s", WindowStart(history, 2), latent) == 0), 1 / 3) }}
+check exact middle {{ assert_eq(mean(WindowStart(history, 1)), 3 / 2) }}
+check exact slice {{ assert_eq(window([1, 2, 0, 1], 1, 2), [2, 0]) }}
+check exact nothing {{ let none = window([1, 2], 2, 0); len(none) == 0 }}
+check estimate sampled {{ within(expected(at(0)), 7 / 3, 0.2) }}
+"#
+    ));
+}
+
+#[test]
+fn a_window_that_does_not_fit_the_data_stops() {
+    let ask = |expr: &str| {
+        let source = format!("{HISTORY}fn n(k: Int) -> Int {{ k }} report r = expected({expr});");
+        let response = respond_run("m.omn", &files(&source), &options(), &[]);
+        response.diagnostics.iter().find(|d| d.is_error()).map(|d| d.code.as_str().to_string())
+    };
+    assert_eq!(ask("sum(bootstrap_window(\"b\", Log, n(2), latent))"), None);
+    for bad in [
+        "sum(bootstrap_window(\"b\", Log, n(0), latent))",
+        "sum(bootstrap_window(\"b\", Log, n(-1), latent))",
+        "sum(bootstrap_window(\"b\", Log, n(2) * n(2) + 1, latent))",
+        "sum(window(Log, n(-1), 1))",
+        "sum(window(Log, n(2), n(2) + 1))",
+    ] {
+        assert_eq!(ask(bad).as_deref(), Some("E-NUMERIC"), "{bad}");
+    }
+}
+
+#[test]
+fn one_block_key_names_one_history_and_length() {
+    let ask = |a: &str, b: &str| {
+        let boot = |args: &str| format!("sum(bootstrap_window(\"b\", {args}))");
+        let source = format!(
+            "{HISTORY}let xs = fact([1, 2, 0], \"x\"); let same = fact([1, 2, 0], \"y\"); let turned = fact([0, 2, 1], \"z\");
+            report r = expected({} + {});",
+            boot(a),
+            boot(b)
+        );
+        let response = respond_run("m.omn", &files(&source), &options(), &[]);
+        response.diagnostics.iter().find(|d| d.is_error()).map(|d| d.code.as_str().to_string())
+    };
+    assert_eq!(ask("xs, 2, latent", "same, 2, latent"), None);
+    let clash = Some("E-KEY".to_string());
+    assert_eq!(ask("xs, 2, latent", "xs, 1, latent"), clash);
+    // The same rows in another order are another history.
+    assert_eq!(ask("xs, 2, latent", "turned, 2, latent"), clash);
+    assert_eq!(ask("xs, 2, latent", "xs, 2, now"), clash);
+}
+
+/// The guesses in a history stay guesses with a value to vary, and both
+/// policies meet the same blocks.
+#[test]
+fn a_resampled_guess_can_still_be_varied() {
+    let source = format!(
+        r#"{HISTORY}
+enum Mix {{ Stocks, Bonds }}
+policy Hold(view: Unit) -> Mix {{ Bonds }}
+fn total() -> Rat {{
+    let mix = decide @ now Hold(());
+    fold(bootstrap_window("block", history, 2, latent), 0, |t, m| t + (if mix == Stocks {{ m.stocks }} else {{ m.bonds }}))
+}}
+report choice = compare_actions(EU, Hold, total());
+"#
+    );
+    let response = respond_run("m.omn", &files(&source), &options(), &[]);
+    assert_eq!(response.exit as u8, 0, "{:#?}", response.diagnostics);
+    let report = response.report.unwrap();
+    let varied: Vec<&str> = report["leverage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["source"].as_str().unwrap())
+        .collect();
+    let row = |i: usize| format!("m.history#value/item{i}/field:stocks");
+    assert!((0..4).all(|i| varied.contains(&row(i).as_str())), "{varied:?}");
+}

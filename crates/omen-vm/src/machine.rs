@@ -1225,7 +1225,8 @@ impl<'p> Machine<'p> {
         let address = self.stream.seal().0;
         let (cell, scope) = (self.cell, self.scope);
         let alike = |law: &Arc<Dist>, known: &Draw| {
-            (Arc::ptr_eq(&known.law, law) || known.law == *law) && known.release == release
+            (Arc::ptr_eq(&known.law, law) || laws::alike(&known.law, law))
+                && known.release == release
         };
         if let Some(entry) = self.memo.get_mut(&address) {
             let found = if let Some(known) = entry.iter_mut().find(|d| d.cells.has(cell)) {
@@ -1628,6 +1629,7 @@ impl<'p> Machine<'p> {
             | Pure::Concat
             | Pure::Get
             | Pure::At
+            | Pure::Window
             | Pure::UniformIndex
             | Pure::WeightedIndex => {
                 let at = self

@@ -22,3 +22,13 @@ The checker reasons from written values. A host may override a marked number or 
 Both laws are ordinary ones over integers: `UniformIndex` is `UniformInt(0, n-1)` and `WeightedIndex` is a `Categorical` over positions. Their draws, exact enumeration and leaf cap are unchanged. The law's grade holds the length and the weights, not the contents, because the contents do not affect which position is drawn. The item read joins the grades of the items with those of the index and the length.
 
 `Categorical` keeps its literal list of distinct outcomes. Accepting a table there would merge equal rows without saying so.
+
+## Windows
+
+`bootstrap_window(key, xs, count, event)` is sugar for one draw from `WindowStart(xs, count)` and a `window` at that start. There is one new law and no new effect, so keys, coupling, exact enumeration and the leaf cap work as before. The draw is one uniform integer: resampling a block costs a slice, not a scan.
+
+The law holds the list itself. Its descriptor therefore covers the items, their order and the count, and the release is part of the draw already. A second use of the key with any of these changed is E-KEY. Policies and scenarios that ask for the same block get the same block.
+
+Rows stay whole, so every field keeps the grade it had and gains those of the start, the count and the length. A Guess inside a history stays one, with its own source and its own sweep.
+
+Alternatives: a moving-block bootstrap over a whole horizon in one call would hide the keys that let two policies share a path. Returning only the start would work, but every caller would repeat the slice.

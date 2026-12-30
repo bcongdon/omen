@@ -1,7 +1,7 @@
 //! Surface tree to HIR: binds names, removes sugar, and assigns stable sites.
 
 use crate::hir::*;
-use crate::prelude::{BuiltinKind, EffectLabel, Standing, renamed};
+use crate::prelude::{Builtin, BuiltinKind, EffectLabel, Standing, renamed};
 use crate::scope::{Context, Found, Want};
 use omen_diag::{Diagnostic, Span, closest};
 use omen_syntax::ast::{self, Ident, Path};
@@ -586,6 +586,9 @@ impl<'c, 'a> Lower<'c, 'a> {
                 };
                 let args = self.exprs_from("arg", first, args);
                 match callee.kind {
+                    ExprKind::Builtin(b) if b.name() == "bootstrap_window" && args.len() == 4 => {
+                        self.resample(args, callee.span, expr.span)
+                    }
                     ExprKind::Builtin(op) if op.kind() == BuiltinKind::Operation => {
                         ExprKind::Perform { op, args }
                     }
@@ -689,6 +692,45 @@ impl<'c, 'a> Lower<'c, 'a> {
                 span,
             }),
         }
+    }
+
+    /// `bootstrap_window(key, xs, count, event)` draws one start and takes the
+    /// window there: `{ let list = xs; let count = count;
+    /// window(list, sample(key, WindowStart(list, count), event), count) }`.
+    fn resample(&mut self, args: Vec<Expr>, name: Span, span: Span) -> ExprKind {
+        let [key, list, count, event] = <[Expr; 4]>::try_from(args).expect("four arguments");
+        let mut lets = Vec::new();
+        let mut hold = |l: &mut Self, name: &str, value: Expr| {
+            let local = LocalId(l.scope.locals.len() as u32);
+            l.scope.locals.push(Local { name: name.into(), span: value.span });
+            let at = value.span;
+            let pattern = Pattern { kind: PatternKind::Bind(local), span: at };
+            lets.push(Let { pattern, ty: None, value });
+            (local, at)
+        };
+        let (list, count) = (hold(self, "rows", list), hold(self, "count", count));
+        let read = |l: &mut Self, role: &str, (local, at): (LocalId, Span)| {
+            let site = l.step(role, |l| l.site(at));
+            Expr { kind: ExprKind::Local(local), site, span: at }
+        };
+        let call = |l: &mut Self, role: &str, function: &str, args: Vec<Expr>| {
+            let builtin = Builtin::lookup(function).expect("a prelude name");
+            let at = l.step(format!("{role}/callee"), |l| l.site(name));
+            let callee = Expr { kind: ExprKind::Builtin(builtin), site: at, span: name };
+            let site = l.step(role, |l| l.site(span));
+            Expr { kind: ExprKind::Call { callee: Box::new(callee), args }, site, span }
+        };
+        let law = vec![read(self, "law/list", list), read(self, "law/count", count)];
+        let law = call(self, "law", "WindowStart", law);
+        let op = Builtin::lookup("sample").expect("a prelude name");
+        let start = Expr {
+            kind: ExprKind::Perform { op, args: vec![key, law, event] },
+            site: self.step("start", |l| l.site(span)),
+            span,
+        };
+        let taken = vec![read(self, "list", list), start, read(self, "count", count)];
+        let result = Box::new(call(self, "window", "window", taken));
+        ExprKind::Block { lets, result }
     }
 
     fn exprs(&mut self, role: &str, items: &[ast::Expr]) -> Vec<Expr> {

@@ -1458,6 +1458,58 @@ fn a_position_keeps_the_sources_of_its_item() {
 }
 
 #[test]
+fn a_window_must_fit() {
+    let boot = |list: &str, count: &str| {
+        table(&format!("expected(sum(bootstrap_window(\"b\", {list}, {count}, latent)))"))
+    };
+    for count in ["1", "2", "len(xs)"] {
+        accept(&boot("xs", count));
+    }
+    // Lengths known only at run time are checked there.
+    accept(&boot("Log", "2"));
+    accept(&boot("xs", "at(2)"));
+    refuse(&boot("xs", "0"), Code::ERefinement, "0");
+    refuse(&boot("xs", "len(xs) + 1"), Code::ERefinement, "len(xs) + 1");
+    refuse(&boot("xs", "true"), Code::EType, "true");
+    accept(&table("window(xs, 1, 2)[1]"));
+    accept(&table("window(xs, 0, 0)"));
+    refuse(&table("window(xs, 2, 2)"), Code::ERefinement, "2");
+    refuse(&table("window(xs, -1, 1)"), Code::ERefinement, "-1");
+    refuse(&table("window(xs, 1, 2)[2]"), Code::ERefinement, "2");
+    let series = "data S: Series<Prob>; report r = len({});";
+    refuse(&series.replace("{}", "window(S, 0, 1)"), Code::EType, "S");
+    accept(&series.replace("{}", "window(as_of_cut(S, now), 0, 1)"));
+}
+
+#[test]
+fn a_window_keeps_the_sources_of_its_rows() {
+    let field = |from: &str, count: &str, field: &str| {
+        format!("{TABLE}fn f() -> Prob / {{{from}}} {{ bootstrap_window(\"b\", rows, {count}, latent)[0].{field} }}
+        report r = expected(f());")
+    };
+    let bound = "Prob / {Fact}";
+    accept(&field("Fact", "1", "bonds"));
+    refuse(&field("Fact", "1", "stocks"), Code::EProvenance, bound);
+    accept(&field("Fact, Guess", "1", "stocks"));
+    // The length of the block is an input like any other.
+    refuse(&field("Fact", "guess(2, \"block\")", "bonds"), Code::EProvenance, bound);
+}
+
+#[test]
+fn a_window_drawn_for_later_is_hidden_until_then() {
+    let ask = |event: &str| {
+        format!("{TRADE}let days = fact([true, false, true], \"past\");
+        report r = under(CDT, EU, Go, pay(decide @ now Go(bootstrap_window(\"b\", days, 1, {event})[0])));")
+    };
+    accept(&ask("now"));
+    for event in ["later", "latent"] {
+        let checked = run(&[("m.omn", &ask(event))]);
+        let codes: Vec<Code> = checked.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(codes, [Code::EClairvoyance], "{}", shown(&checked));
+    }
+}
+
+#[test]
 fn a_list_of_resources_has_no_index() {
     let lots =
         format!("{LOT}fn f() -> USD {{ let lots = [grant()]; sell(lots[0]) }} report r = f();");

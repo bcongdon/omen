@@ -39,6 +39,7 @@ Uniform01() -> Dist<Real>         strictly inside (0,1)
 UniformInt(a: Int, b: Int) -> Dist<Int>    inclusive
 UniformIndex(xs: List<T>) -> Dist<Int>     a position of xs, each as likely
 WeightedIndex(xs: List<T>, w: Simplex<N>) -> Dist<Int>     a position of xs, N items
+WindowStart(xs: List<T>, count: Int) -> Dist<Int>     where count consecutive items may begin
 Normal(m, v)                      v is variance
 Gamma(a, b)                       b is rate
 Poisson(theta)                    counts
@@ -84,6 +85,7 @@ abs(x: T) -> T
 floor(x) ceil(x) round(x)          Int for a plain number, else the same unit; round: ties away from 0
 sum(xs: List<T>) -> T   len(xs) -> Int   concat(a, b) -> List<T>     empty sum is 0
 xs[i] -> T      get(xs: List<T>, i: Int) -> Option<T>     from 0; None outside
+window(xs: List<T>, start: Int, count: Int) -> List<T>     consecutive items, in order
 as_of_cut(s: Series<T>, t: Date) -> List<Record<T>>     versions visible at t
 peek(x)                            read a linear value's plain fields without using it
 ```
@@ -99,12 +101,33 @@ a negative base to a fraction) is E-NUMERIC. Results match bit for bit on every 
 ```text
 sample(key, dist: Dist<T>, event) -> T      keyed draw; event is a date, hidden_at or latent
 believe(key, dist: Dist<T>) -> T            hidden keyed draw from a belief
+bootstrap_window(key, xs: List<T>, count: Int, event) -> List<T>     one random window of a history
 ar1(key, start: Date, day: Date, rho) -> Real     daily Gaussian AR(1), |rho|<1, day>=start
 scenario(Enum) -> Enum             unweighted alternative
 observe(w)                         Bool or nonnegative likelihood factor
 shadow(Policy, view) -> A          read a policy's action without acting
 measure(sensor, key, hidden_value, release: Date) -> T     publish a sensor's output
 ```
+
+`bootstrap_window` resamples a history in blocks. It draws one start, each as likely, and keeps
+the rows whole and in order, so neither the link between columns nor the one between months is
+lost. One key per block gives independent blocks:
+
+```omn
+struct Month { stocks: Rat, bonds: Rat }
+let history = fact([Month { stocks: 0.02, bonds: 0 }, Month { stocks: -0.03, bonds: 0.01 },
+    Month { stocks: 0.01, bonds: 0 }, Month { stocks: 0.04, bonds: 0 }], "made-up returns");
+let block = guess(2, "months that move together");
+fn returns(m: Date) -> Month {
+    let half = if month(m) <= block { 0 } else { 1 };
+    bootstrap_window(("block", year(m)), history, block, latent)[half]
+}
+report spring = expected(returns(date("2030-04-01")).stocks);
+```
+
+A window longer than its list, or of no items, is E-REFINEMENT where that is known and
+E-NUMERIC otherwise. Using a key again with another list, order, count or date is E-KEY.
+
 ## Learning
 ```text
 update prior from log using Bernoulli    prior over probabilities: Beta, Categorical, Uniform01
@@ -146,5 +169,5 @@ fn coin() -> Bool { sample("coin", Categorical([true, false], weights), now) }
 check exact even { assert_eq(probability(coin()), 1 / 2) }
 ```
 
-A local, parameter or declaration may reuse any name here and hides it. No `split`, `merge`, `sort_by`, `copula`
-or `bootstrap` yet. The only process is `ar1`.
+A local, parameter or declaration may reuse any name here and hides it. No `split`, `merge`, `sort_by`
+or `copula` yet. Processes are `ar1` and `bootstrap_window`.

@@ -1370,9 +1370,16 @@ impl<'c, 'a> Flow<'c, 'a> {
                     bound: None,
                 }
             }
+            "window" => {
+                let values = self.eval_all(args, pc);
+                let chosen = values[1].total().with(&values[2].total());
+                let length = values[2].total();
+                let item = Box::new(Self::picked(&values[0], &chosen));
+                Val::List { length, item, range: None }
+            }
             // Which position is drawn depends on how many there are, not on
             // what they hold.
-            "UniformIndex" | "WeightedIndex" => {
+            "UniformIndex" | "WeightedIndex" | "WindowStart" => {
                 let values = self.eval_all(args, pc);
                 let (length, _) = Self::rows(&values[0]);
                 Val::leaf(values[1..].iter().fold(length, |g, v| g.with(&v.total())))
