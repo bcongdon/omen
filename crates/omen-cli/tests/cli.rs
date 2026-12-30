@@ -84,6 +84,35 @@ fn every_program_checks_cleanly() {
     }
 }
 
+/// The README shows the example as it is and what the command really prints.
+#[test]
+fn the_readme_is_true() {
+    let readme = std::fs::read_to_string(root().join("README.md")).unwrap();
+    let entry = "examples/used_van.omn";
+    let source = std::fs::read_to_string(root().join(entry)).unwrap();
+    assert!(readme.contains(&format!("```omn\n{source}```")), "the example differs");
+    assert!(omen(&["fmt", entry, "--check"]).status.success());
+
+    let blocks = readme.split("```text\n").skip(1);
+    let shown: Vec<&str> = blocks.map(|b| b.split("\n```").next().unwrap()).collect();
+    let [ran, late, hole] = shown.as_slice() else { panic!("three outputs: {shown:#?}") };
+    let (command, output) = ran.split_once('\n').unwrap();
+    assert_eq!(command, format!("$ omen run {entry} --as-of 2030-06-01"));
+    let real = omen(&["run", entry, "--as-of", "2030-06-01"]).stdout;
+    let real = String::from_utf8(real).unwrap();
+    assert!(real.starts_with(output), "{real}");
+    for (name, view, output) in [("late", "faulty()", late), ("hole", "?", hole)] {
+        let changed = source.replace("Choose(warned())", &format!("Choose({view})"));
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("readme-{name}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("used_van.omn");
+        std::fs::write(&path, changed).unwrap();
+        let real = omen(&["check", path.to_str().unwrap()]).stderr;
+        let real = String::from_utf8(real).unwrap();
+        assert!(real.trim_end().ends_with(output), "{real}");
+    }
+}
+
 fn programs(dir: &str) -> Vec<String> {
     let entries = std::fs::read_dir(root().join(dir)).unwrap();
     let name =
