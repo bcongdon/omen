@@ -919,6 +919,38 @@ report choice = compare_actions(EU, Go, if decide @ now Go(()) && b() { 1 } else
     }
 }
 
+/// 0.65 doubled is no persistence, so the sweep ends at the largest one. The
+/// same goes for one that reaches `ar1` through a type of its own.
+#[test]
+fn a_persistence_is_swept_inside_its_range() {
+    let sweeps = |rho: &str| {
+        let (report, _) = run(&format!(
+            r#"
+type Persistence = Real where -1 < self && self < 1;
+let start = date("2030-01-07");
+let named = guess({rho}, "named");
+let typed = guess({rho}, "typed");
+policy Go(view: Unit) -> Bool {{ false }}
+fn walk(key: String, rho: Persistence) -> Real {{ ar1(key, start, start + 2.Days, rho) }}
+fn total() -> Real {{
+    ar1("a", start, start + 2.Days, named) + walk("b", typed)
+        + ar1("c", start, start + 2.Days, guess({rho}, "inline"))
+}}
+report choice = compare_actions(EU, Go, if decide @ now Go(()) && total() > 2 {{ 1 }} else {{ 0 }});
+"#
+        ));
+        let rows = report.leverage.iter().filter_map(|l| l.sweep.as_ref());
+        rows.map(|s| (s.status.clone(), s.lo, s.hi)).collect::<Vec<_>>()
+    };
+    let ends = |lo, hi| vec![("stable".to_string(), Some(lo), Some(hi)); 3];
+    assert_eq!(sweeps("0.65"), ends(0.5, 1.25));
+    assert_eq!(sweeps("-0.65"), ends(0.5, 1.25));
+    // The end itself is no persistence.
+    assert_eq!(sweeps("0.5"), ends(0.5, 1.25));
+    assert_eq!(sweeps("0.8"), ends(0.5, 1.0));
+    assert_eq!(sweeps("0.4"), ends(0.5, 2.0));
+}
+
 /// An uncertain constant keeps the bounds of its range, and draws inside them.
 #[test]
 fn an_uncertain_probability_runs() {

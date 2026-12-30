@@ -72,6 +72,8 @@ fn combine(
     Some(Bound { value: op(a.value, b.value)?, closed: a.closed && b.closed })
 }
 
+// Named like the arithmetic of `Rational`, which bounds follow.
+#[allow(clippy::should_implement_trait)]
 impl Interval {
     pub fn exactly(value: Rational) -> Self {
         Self::closed(value, value)
@@ -192,6 +194,17 @@ impl Interval {
         let invert = |b: Bound| Rational::ONE.div(b.value).map(|value| Bound { value, ..b });
         let zero = Bound { value: Rational::ZERO, closed: false };
         self.mul(Interval { lo: other.hi.and_then(invert).or(Some(zero)), hi: invert(lo) })
+    }
+
+    /// Everything strictly between two numbers.
+    pub fn open(lo: Rational, hi: Rational) -> Self {
+        let bound = |value| Some(Bound { value, closed: false });
+        Interval { lo: bound(lo), hi: bound(hi) }
+    }
+
+    pub fn contains(self, value: Rational) -> bool {
+        let above = self.lo.is_none_or(|lo| value > lo.value || lo.closed && value == lo.value);
+        above && self.hi.is_none_or(|hi| value < hi.value || hi.closed && value == hi.value)
     }
 
     /// `Some(true)` when every value satisfies `value < limit` (or `<=`),

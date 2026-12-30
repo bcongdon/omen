@@ -126,6 +126,15 @@ fn finish(
     Ok(Compiled { typed, module, locations, digest })
 }
 
+/// A number that a source marks.
+pub struct Constant {
+    pub value: omen_types::Rational,
+    /// Its type, which is `Prob` for whatever serves as one.
+    pub schema: String,
+    /// Where all its uses allow it to lie.
+    pub limits: omen_types::Interval,
+}
+
 impl Compiled {
     /// The dependency graph of a report or check, by its full ID.
     pub fn xray(&self, root: &str) -> Option<XRay> {
@@ -151,26 +160,30 @@ impl Compiled {
         Some(Trace { sources, nodes: nodes.collect() })
     }
 
-    /// The number a source marks and its type, when it marks a plain constant.
-    pub fn constant(&self, source: SourceId) -> Option<(omen_types::Rational, String)> {
-        use omen_types::{Owner, Share};
+    /// The number a source marks, when it marks a plain constant.
+    pub fn constant(&self, source: SourceId) -> Option<Constant> {
+        use omen_types::{Interval, Owner, Share};
         let typed = &self.typed;
         let program = &typed.program;
         // A number that serves as a probability stays one, whatever its type.
-        let schema = |ty: &omen_types::Ty, share: bool| match share {
-            true => "Prob".to_string(),
-            false => ty.schema(program),
+        let found = |value, ty: &omen_types::Ty, share: bool, limits: Interval| {
+            let schema = if share { "Prob".to_string() } else { ty.schema(program) };
+            let own = if schema == "Prob" { Interval::unit() } else { Interval::default() };
+            Constant { value, schema, limits: limits.meet(own) }
         };
         let named = |id| typed.tables.values().any(|t| t.shares.contains(&Share::Constant(id)));
+        let uses = |id| {
+            let limits = typed.tables.values().filter_map(|t| t.limits.get(&Share::Constant(id)));
+            limits.fold(Interval::default(), |all, own| all.meet(*own))
+        };
         if let Some((symbol, _)) = typed.declared.iter().find(|(_, s)| **s == source.0) {
             let hir::Definition::Const { value, .. } = &program.symbol(*symbol).def else {
                 return None;
             };
             let table = typed.tables.get(&Owner::Symbol(*symbol))?;
-            return Some((
-                table.constant(value)?.number()?,
-                schema(table.ty(value), named(*symbol)),
-            ));
+            let number = table.constant(value)?.number()?;
+            let own = table.limits.get(&Share::Site(value.site)).copied().unwrap_or_default();
+            return Some(found(number, table.ty(value), named(*symbol), uses(*symbol).meet(own)));
         }
         let ((owner, site), _) = typed.marked.iter().find(|(_, s)| **s == source.0)?;
         let body = match owner {
@@ -193,7 +206,13 @@ impl Compiled {
                 let whole =
                     matches!(owner, Owner::Symbol(id) if expr.site == body.site && named(*id));
                 let share = whole || table.shares.contains(&Share::Site(*site));
-                return Some((value, schema(table.ty(expr), share)));
+                let mut limits = table.limits.get(&Share::Site(*site)).copied().unwrap_or_default();
+                if let Owner::Symbol(id) = owner
+                    && expr.site == body.site
+                {
+                    limits = limits.meet(uses(*id));
+                }
+                return Some(found(value, table.ty(expr), share, limits));
             }
             queue.extend(expr.children());
         }

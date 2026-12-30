@@ -300,7 +300,7 @@ Populate variance, leverage, edge weights and flip intervals only when supported
 
 On run and weighted xray, optional Boolean `noSweeps` defaults to false. When true, skip sensitivity trials including their baseline. Constant rows report `skipped` with zero worlds, null limits and no flips. Rankings and information value still run.
 
-A leverage row for an input has `sweep: null`, and `reason` says why it has no information value: some worlds never draw it, several draws per world, or a ranking the estimate does not cover. A row for a constant carries `sweep`. Its `lo` and `hi` are the least and greatest factors of the constant that ran, so `stable` means only that the best actions never changed between them. `flip.value` is the constant as it is now.
+A leverage row for an input has `sweep: null`, and `reason` says why it has no information value: some worlds never draw it, several draws per world, or a ranking the estimate does not cover. A row for a constant carries `sweep`. Its `lo` and `hi` are the least and greatest factors of the constant that ran. Factors that would take it where its uses do not allow it are not tried: outside [0, 1] for a probability, outside (-1, 1) for the persistence of `ar1`, and outside the bounds of a refinement that takes it by name. So `stable` means only that the best actions never changed between them. `flip.value` is the constant as it is now.
 
 ## Backend experiments [v2-research]
 

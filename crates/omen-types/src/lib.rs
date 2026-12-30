@@ -30,7 +30,7 @@ mod time;
 mod ty;
 
 pub use check::{Checked, Typed, check};
-pub use constant::{Const, civil_from_days, days_from_civil, parse_date, show_date};
+pub use constant::{Const, Interval, civil_from_days, days_from_civil, parse_date, show_date};
 pub use credal::CredalSet;
 pub use feasible::{Constraint, Overflow, feasible};
 pub use graph::{EdgeKind, Graph, Input, Node, NodeId, NodeKind};

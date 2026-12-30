@@ -8,7 +8,7 @@ use crate::compare::{Laws, Study};
 use crate::engine::{Beliefs, Engine, REPLICATE_GRAIN, Scenario, parallel};
 use crate::report::{Flip, Leverage, Sweep, Variance};
 use crate::run::{Reporter, counts, no_scales};
-use omen_mir::{Op, Rank, SourceId, SourceKind, Theory};
+use omen_mir::{Constant, Op, Rank, SourceId, SourceKind, Theory};
 use omen_types::Rational;
 use omen_vm::{Group, Run, Scales};
 use std::collections::BTreeMap;
@@ -451,11 +451,11 @@ fn sweeps(
             Some("disabled by request")
         } else if index >= SWEEPS {
             Some("over the 32-constant cap")
-        } else if let Some((value, schema)) =
-            session.compiled.constant(id).filter(|(v, _)| *v != Rational::ZERO)
+        } else if let Some(constant) =
+            session.compiled.constant(id).filter(|c| c.value != Rational::ZERO)
         {
             if best.is_some() {
-                jobs.push((index, id, value, schema));
+                jobs.push((index, id, constant));
                 None
             } else {
                 Some("the run certifies no best action")
@@ -489,14 +489,14 @@ fn sweeps(
     let paths = parallel(count, 1, |from, to| {
         (from..to)
             .map(|n| {
-                let (_, id, value, schema) = &jobs[n / 2];
+                let (_, id, constant) = &jobs[n / 2];
                 let moved = |factor| run(Arc::from([(*id, factor)]));
-                flips(*value, schema, best, &moved, n % 2..n % 2 + 1)
+                flips(constant, best, &moved, n % 2..n % 2 + 1)
             })
             .collect::<Vec<_>>()
     });
     let mut paths = paths.into_iter().flatten();
-    for (index, id, _, _) in jobs {
+    for (index, id, _) in jobs {
         let (found, flips) = sweep(best, &baseline, || {
             let mut low = paths.next().expect("lower path");
             let high = paths.next().expect("upper path");
@@ -560,22 +560,25 @@ struct Swept {
     failed: Option<String>,
 }
 
+/// Factors that would take the constant out of its limits, such as a probability
+/// past 1 or a persistence that reaches it, are not tried.
 fn flips(
-    value: Rational,
-    schema: &str,
+    constant: &Constant,
     best: &Choice,
     choose: &Choose<'_>,
     paths: std::ops::Range<usize>,
 ) -> Swept {
+    let Constant { value, schema, limits } = constant;
+    let value = *value;
     let ratio = |n: i64, d: i128| Rational::new(i128::from(n), d);
     let whole = schema == "Int";
     let point = |factor: Rational| -> Option<Rational> {
         let moved = value.mul(factor)?;
         if whole && !moved.is_integer() {
-            return Rational::int(moved.to_f64().round() as i64).div(value);
+            let near = Rational::int(moved.to_f64().round() as i64);
+            return near.div(value).filter(|_| limits.contains(near));
         }
-        let probability = schema == "Prob";
-        (!probability || (moved >= Rational::ZERO && moved <= Rational::ONE)).then_some(factor)
+        limits.contains(moved).then_some(factor)
     };
     let (mut found, mut range, mut failed) = (Vec::new(), (1.0f64, 1.0f64), None);
     let mut at = |factor: Rational| match choose(factor) {
@@ -615,7 +618,7 @@ fn flips(
                 b: there.1,
                 lo: ends[0].min(ends[1]),
                 hi: ends[0].max(ends[1]),
-                unit: schema.into(),
+                unit: schema.clone(),
                 value: value.to_f64(),
             });
             break;
@@ -675,6 +678,11 @@ mod tests {
         assert_eq!(interval(draws, 0.05), (25.0, 975.0));
     }
 
+    fn ten(schema: &str) -> Constant {
+        let limits = omen_types::Interval::default();
+        Constant { value: Rational::int(10), schema: schema.into(), limits }
+    }
+
     fn pick(past: bool) -> Choice {
         (vec![usize::from(past)], if past { "b" } else { "a" }.to_string())
     }
@@ -683,20 +691,20 @@ mod tests {
     fn flips_bracket_the_change() {
         // The choice changes at a value of 13.
         let choose = |factor: Rational| Ok(pick(factor.to_f64() * 10.0 > 13.0));
-        let found = flips(Rational::int(10), "Rat", &pick(false), &choose, 0..2);
+        let found = flips(&ten("Rat"), &pick(false), &choose, 0..2);
         let [flip] = found.flips.as_slice() else { panic!("{:?}", found.flips) };
         assert!(flip.lo <= 13.0 && 13.0 < flip.hi && flip.hi - flip.lo < 0.5, "{flip:?}");
-        let found = flips(Rational::int(10), "Int", &pick(false), &choose, 0..2);
+        let found = flips(&ten("Int"), &pick(false), &choose, 0..2);
         assert_eq!((found.flips[0].lo, found.flips[0].hi), (13.0, 14.0));
     }
 
     #[test]
     fn an_untested_constant_says_why() {
-        let ten = Rational::int(10);
+        let ten = ten("Rat");
         let same = |_| Ok(pick(false));
         let run = |baseline: Result<Choice, String>, choose: &Choose<'_>| {
             let (found, _) =
-                sweep(&pick(false), &baseline, || flips(ten, "Rat", &pick(false), choose, 0..2));
+                sweep(&pick(false), &baseline, || flips(&ten, &pick(false), choose, 0..2));
             (found.status, found.reason, found.lo, found.hi)
         };
         let stable = ("stable".to_string(), None, Some(0.5), Some(2.0));
@@ -711,9 +719,8 @@ mod tests {
             f if f > 1.0 => Err("E-NUMERIC".to_string()),
             f => Ok(pick(f < 0.7)),
         };
-        let (found, flips) = sweep(&pick(false), &Ok(pick(false)), || {
-            flips(ten, "Rat", &pick(false), &broken, 0..2)
-        });
+        let (found, flips) =
+            sweep(&pick(false), &Ok(pick(false)), || flips(&ten, &pick(false), &broken, 0..2));
         assert_eq!((&*found.status, found.reason.as_deref()), ("failed", Some("E-NUMERIC")));
         assert_eq!((flips.len(), found.hi), (1, Some(1.0)));
     }

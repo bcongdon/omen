@@ -31,6 +31,8 @@ pub struct Table {
     pub holes: BTreeMap<SiteId, Option<Ty>>,
     /// Marked numbers and constants used where a probability belongs.
     pub shares: BTreeSet<Share>,
+    /// Where the uses of such a number allow it to lie.
+    pub limits: BTreeMap<Share, Interval>,
     /// Exact factors that operands take before their operator, by its site.
     pub scales: BTreeMap<SiteId, [Rational; 2]>,
 }
@@ -68,6 +70,7 @@ pub(crate) struct Body<'e, 'a> {
     sampled: BTreeSet<SiteId>,
     holes: BTreeMap<SiteId, Option<Ty>>,
     shares: BTreeSet<Share>,
+    limits: BTreeMap<Share, Interval>,
     scales: Scales,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -98,6 +101,17 @@ fn place(expr: &Expr) -> Option<Place> {
             Some(found)
         }
         _ => None,
+    }
+}
+
+/// The marked numbers and constants whose value an expression hands on.
+fn shares(expr: &Expr) -> Vec<Share> {
+    match &expr.kind {
+        ExprKind::Symbol(id) => vec![Share::Constant(*id)],
+        ExprKind::Block { result, .. } => shares(result),
+        ExprKind::Case { arms, .. } => arms.iter().flat_map(|arm| shares(&arm.body)).collect(),
+        _ if crate::sources::marker(expr).is_some() => vec![Share::Site(expr.site)],
+        _ => Vec::new(),
     }
 }
 
@@ -167,6 +181,7 @@ impl<'e, 'a> Body<'e, 'a> {
             sampled: BTreeSet::new(),
             holes: BTreeMap::new(),
             shares: BTreeSet::new(),
+            limits: BTreeMap::new(),
             scales: Scales::new(),
             diagnostics: Vec::new(),
         }
@@ -187,6 +202,7 @@ impl<'e, 'a> Body<'e, 'a> {
             sampled: self.sampled,
             holes: self.holes,
             shares: self.shares,
+            limits: self.limits,
             scales: self.scales,
         };
         (table, self.diagnostics)
@@ -255,6 +271,16 @@ impl<'e, 'a> Body<'e, 'a> {
         })
     }
 
+    /// Exact and binary64 numbers met where any units may. Asks for `found` in
+    /// the domain of `a`, since its unit is not what is wrong.
+    fn domains(&mut self, a: &Ty, found: &Ty, span: Span) -> Info {
+        let want = match a.number().zip(found.number()) {
+            Some(((dom, _), (_, dim))) => Ty::Num(dom, dim),
+            None => a.clone(),
+        };
+        self.mismatch(&want, found, span)
+    }
+
     // ---- scales -------------------------------------------------------
 
     fn commensurable(&self, a: &Ty, b: &Ty) -> bool {
@@ -270,15 +296,6 @@ impl<'e, 'a> Body<'e, 'a> {
         } else {
             self.scales.insert(site, factors);
         }
-    }
-    /// Exact and binary64 numbers met where any units may. Asks for `found` in
-    /// the domain of `a`, since its unit is not what is wrong.
-    fn domains(&mut self, a: &Ty, found: &Ty, span: Span) -> Info {
-        let want = match a.number().zip(found.number()) {
-            Some(((dom, _), (_, dim))) => Ty::Num(dom, dim),
-            None => a.clone(),
-        };
-        self.mismatch(&want, found, span)
     }
 
     /// What is known about a quantity times an exact factor.
@@ -362,7 +379,10 @@ impl<'e, 'a> Body<'e, 'a> {
                     (Some(false), _) | (_, Some(false)) => Some(false),
                     _ => None,
                 };
-                self.share(expr);
+                for share in shares(expr) {
+                    self.shares.insert(share);
+                }
+                self.limit(expr, Interval::unit());
                 self.refine(info, inside, "Prob", "0 <= self && self <= 1", expr)
             }
             Ty::Refined(id, base) if info.ty != *want => {
@@ -370,6 +390,7 @@ impl<'e, 'a> Body<'e, 'a> {
                 if info.ty.is_error() {
                     return info;
                 }
+                self.limit(expr, self.env.interval(want));
                 let truth = self.env.satisfies(*id, &info);
                 let name = self.env.hir.symbol(*id).name.clone();
                 self.refine(info, truth, &name, "its `where` clause", expr)
@@ -381,18 +402,11 @@ impl<'e, 'a> Body<'e, 'a> {
         if result.ty.is_error() { result } else { Info { ty: want.clone(), ..result } }
     }
 
-    /// Notes which numbers an expression hands on as a probability.
-    fn share(&mut self, expr: &Expr) {
-        match &expr.kind {
-            ExprKind::Symbol(id) => {
-                self.shares.insert(Share::Constant(*id));
-            }
-            ExprKind::Block { result, .. } => self.share(result),
-            ExprKind::Case { arms, .. } => arms.iter().for_each(|arm| self.share(&arm.body)),
-            _ if crate::sources::marker(expr).is_some() => {
-                self.shares.insert(Share::Site(expr.site));
-            }
-            _ => {}
+    /// Notes where the numbers that an expression hands on have to stay.
+    fn limit(&mut self, expr: &Expr, to: Interval) {
+        for share in shares(expr) {
+            let known = self.limits.entry(share).or_default();
+            *known = known.meet(to);
         }
     }
 
@@ -2146,6 +2160,7 @@ impl<'e, 'a> Body<'e, 'a> {
                 self.check(&args[2], &Ty::Date);
                 let rho = self.check(&args[3], &plain);
                 let one = Interval::exactly(Rational::ONE);
+                self.limit(&args[3], Interval::open(Rational::ONE.neg(), Rational::ONE));
                 let inside = rho.iv.below(one, false) == Some(true)
                     && one.neg().below(rho.iv, false) == Some(true);
                 if !inside && !rho.ty.is_error() {
