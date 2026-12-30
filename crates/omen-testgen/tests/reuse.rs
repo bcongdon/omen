@@ -74,10 +74,7 @@ fn agree(op: Op, entry: &str, files: &Files, worlds: u64) -> Result<usize, Strin
 
 #[test]
 fn programs_agree_with_and_without_reuse() {
-    let mut all = corpus::seeds();
-    let entry = "used_van.omn".to_string();
-    let text = std::fs::read_to_string(corpus::root().join("examples").join(&entry)).unwrap();
-    all.push(corpus::Seed { files: Files::from([(entry.clone(), text)]), entry });
+    let all = corpus::seeds();
     let found = std::thread::scope(|scope| {
         let mut work = Vec::new();
         for seed in &all {

@@ -1,0 +1,85 @@
+// A pump maker's castings are on a ship, and the port may be jammed. On Monday it can
+// buy buffer stock, book air freight, or wait. All names and numbers are invented.
+unit Container;
+unit Ton;
+unit kTon = 1000 * Ton;
+let monday = date("2030-01-07");
+let arrival = date("2030-01-14"); // the ship reaches the anchorage
+let deadline = date("2030-02-10"); // the customer's service-level date
+let on_hand = fact(0.16.kTon, "Monday's stock count");
+let daily_use = fact(8.Ton, "production plan") / 1.Days;
+let run_out = monday + on_hand / daily_use; // Jan 27: kTon / (Ton/Days) is Days
+let box_load = fact(20.Ton, "packing spec") / 1.Container;
+let buffer = fact(4.Container, "distributor's stock") * box_load;
+let premium = guess(400.USD, "distributor's markup") / 1.Ton;
+let air_premium = guess(1200.USD, "forwarder's rough quote") / 1.Ton;
+let charter_fee = guess(40000.USD, "booking an air freight slot");
+let idle_cost = guess(25000.USD, "margin and wages lost") / 1.Days;
+let penalty = fact(100000.USD, "customer contract");
+
+// The queue is a hidden crew shortage plus swings that persist from day to day.
+let limit = guess(0.5, "the ship berths once the queue falls below this");
+stochastic fn queue(day: Date) -> Real {
+    let short = believe("crews", Bernoulli(guess(0.25, "how often crane crews are short")));
+    let extra = if short { guess(1.5, "queue added by a shortage") } else { 0 };
+    ar1("queue", monday, day, guess(0.93, "day-to-day persistence")) + extra
+}
+fn cleared() -> By<Date, Date> {
+    let days = weekdays(arrival, deadline, [Mon, Tue, Wed, Thu, Fri, Sat, Sun]);
+    let berthed = fold(days, None, |found, day| {
+        if found == None && queue(day) < limit { Some(day) } else { found }
+    });
+    by(deadline, berthed)
+}
+
+enum Advisory { Clear, Busy, Jammed }
+sensor port_advisory(q: Real) -> Advisory because "a public bulletin, often wrong" {
+    let odds = if q < limit {
+        guess(simplex([0.75, 0.2, 0.05]), "bulletin when a berth is open")
+    } else if q < limit + 1 {
+        guess(simplex([0.2, 0.6, 0.2]), "bulletin in a moderate queue")
+    } else {
+        guess(simplex([0.05, 0.25, 0.7]), "bulletin in a long queue")
+    };
+    Categorical([Clear, Busy, Jammed], odds)
+}
+fn advisory() -> Advisory { measure(port_advisory, "bulletin", queue(monday), monday) }
+
+enum Plan { Wait, Buffer, Air }
+// Every table from bulletin to plan is compared; the body here is only a placeholder.
+policy Respond(seen: Advisory) -> Plan { Wait }
+// Costs run to the deadline. Pending means the ship is still at anchor then.
+fn cost(plan: Plan, parts: By<Date, Date>) -> USD {
+    let (parts_in, fine) = match parts {
+        Reached(day) => (day, 0.USD),
+        Pending => (deadline, penalty)
+    };
+    let stock_ends = if plan == Buffer { run_out + buffer / daily_use } else { run_out };
+    let idle = idle_cost * max(0.Days, parts_in - stock_ends);
+    match plan {
+        Wait => idle + fine,
+        Buffer => buffer * premium + idle + fine,
+        // Planes fly until the ship clears, so the line never stops and no order is late.
+        Air => charter_fee + daily_use * max(0.Days, parts_in - run_out) * air_premium
+    }
+}
+report choice = compare_actions(EU, Respond, -cost(decide @ monday Respond(advisory()), cleared()));
+report missed = probability(!reached(cleared()));
+xray choice;
+
+// The queue itself is hidden, so a policy may not read it.
+policy Peek(q: Real) -> Plan {
+    if q < limit { Wait } else { Air }
+}
+reject "E-CLAIRVOYANCE" { decide @ monday Peek(queue(monday)) }
+check exact in_tons { assert_eq(convert(on_hand, Ton), 160.Ton) }
+// Parts on Feb 6 are 10 days late for the stock. Air: 40000 + 8 * 10 * 1200.
+check exact flown { assert_eq(cost(Air, by(deadline, Some(date("2030-02-06")))), 136000.USD) }
+// Still at anchor on Feb 10: 14 idle days at 25000, plus the 100000 penalty.
+check exact stuck { assert_eq(cost(Wait, Pending), 450000.USD) }
+// By hand, with and without a shortage: 0.75 * P(Z < 0.5) + 0.25 * P(Z < -1) = 0.558 open,
+// 0.267 moderate, 0.175 long. So P(Clear) = 0.75*0.558 + 0.2*0.267 + 0.05*0.175 = 0.481.
+check estimate calm_bulletins {
+    within(probability(advisory() == Clear), fact(0.481, "sum above"), fact(0.015, "slack"))
+}
+check possible false_calm { advisory() == Clear && !reached(cleared()) }

@@ -61,11 +61,12 @@ impl Project {
 
 #[test]
 fn every_program_checks_cleanly() {
-    for dir in ["tests/decision-theory", "tests/corpus"] {
+    for dir in ["tests/decision-theory", "tests/corpus", "examples"] {
         for entry in std::fs::read_dir(root().join(dir)).unwrap() {
             let name = format!("{dir}/{}", entry.unwrap().file_name().to_str().unwrap());
             let response = json(&["check", &name]);
             assert_eq!(response["exit"], 0, "{name}");
+            assert!(omen(&["fmt", &name, "--check"]).status.success(), "{name}");
             let warned: Vec<&str> = response["diagnostics"]
                 .as_array()
                 .unwrap()
@@ -74,7 +75,10 @@ fn every_program_checks_cleanly() {
                 .collect();
             // Programs that publish hidden state or price an oracle say so.
             let expected: &[&str] = match name.rsplit('/').next().unwrap() {
-                "power_contract_composed.omn" | "offshore_commissioning.omn" => &["W-DECLASSIFY"],
+                "power_contract_composed.omn"
+                | "offshore_commissioning.omn"
+                | "port_buffer.omn"
+                | "used_van.omn" => &["W-DECLASSIFY"],
                 n if n.starts_with("05_") => {
                     &["W-ORACLE", "W-DECLASSIFY", "W-ORACLE", "W-ORACLE", "W-ORACLE"]
                 }
@@ -131,8 +135,9 @@ fn report_schema() -> Value {
 #[test]
 fn every_program_passes_its_own_tests() {
     let schema = jsonschema::validator_for(&report_schema()).unwrap();
-    let names = [programs("tests/decision-theory"), programs("tests/corpus")].concat();
-    assert_eq!(names.len(), 12);
+    let dirs = ["tests/decision-theory", "tests/corpus", "examples"];
+    let names: Vec<String> = dirs.iter().flat_map(|dir| programs(dir)).collect();
+    assert_eq!(names.len(), 17);
     for name in names {
         let response = json(&["test", &name]);
         assert_eq!(response["exit"], 0, "{name}");
@@ -156,7 +161,7 @@ fn every_program_passes_its_own_tests() {
 fn corpus_models_run_and_draw() {
     let report = jsonschema::validator_for(&report_schema()).unwrap();
     let graph = jsonschema::validator_for(&xray_schema()).unwrap();
-    for name in programs("tests/corpus") {
+    for name in [programs("tests/corpus"), programs("examples")].concat() {
         let flags = ["--as-of", "2030-01-01", "--worlds", "1000"];
         let ran = json(&[&["run", &name][..], &flags].concat());
         assert_eq!(ran["exit"], 0, "{name}");
@@ -176,16 +181,35 @@ fn corpus_models_run_and_draw() {
         let nodes = drawn["graph"]["nodes"].as_array().unwrap();
         assert!(nodes.iter().any(|n| !n["summary"].is_null()), "{name}");
         let edges = drawn["graph"]["edges"].as_array().unwrap();
-        // Every path of these two runs through arithmetic or a table, which
+        // Every path of the others runs through arithmetic or a table, which
         // has no site to record.
         let weighted = edges.iter().any(|e| !e["variance"].is_null());
-        assert_eq!(weighted, !name.contains("kelly") && !name.contains("endowment"), "{name}");
+        let expected = ["power_contract", "offshore"].iter().any(|n| name.contains(n));
+        assert_eq!(weighted, expected, "{name}");
         // Human `run` names roots without their kind.
         for (op, wanted) in [("run", first.trim_start_matches("report:")), ("xray", first)] {
             let output = omen(&[&[op, &name][..], &flags].concat());
             assert!(output.status.success());
             assert!(String::from_utf8(output.stdout).unwrap().contains(wanted));
         }
+    }
+}
+
+/// What each example is there to show.
+#[test]
+fn examples_reach_their_conclusions() {
+    let shown = |name: &str| {
+        let output = omen(&["run", &format!("examples/{name}.omn"), "--as-of", "2030-01-01"]);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for (name, lines) in [
+        ("saas_runway", &["Best: HireEarly, its largest regret is", "Best: Bootstrap, beats"][..]),
+        ("portfolio_glidepath", &["Best: Growth, beats", "Best: Cautious, beats"]),
+        ("forecast_sizing", &["Best: 0.25, beats 0.5", "Worth learning first:"]),
+        ("port_buffer", &["Best: Clear: Wait, Busy: Buffer, Jammed: Air", "Worth learning first:"]),
+    ] {
+        let text = shown(name);
+        assert!(lines.iter().all(|line| text.contains(line)), "{name}: {text}");
     }
 }
 

@@ -1,0 +1,75 @@
+// How much of a flower stall's cash should ride on an amateur forecaster's "dry Saturday"?
+// Flowers sell at twice what they cost if it is dry, and wilt unsold if it rains.
+// Everything here, including the track record, is invented.
+require now <= date("2030-06-12");
+let order_day = date("2030-06-12");
+let saturday = date("2030-06-15");
+let cash = fact(400.USD, "the stall's cash box");
+
+// She has made only six "dry" calls, each made the evening before: was the day dry?
+data Calls: List<Bool>;
+provide Calls = [true, true, true, false, true, true];
+
+// A Beta prior is like having already seen some calls: here two right and two wrong.
+fn record() -> Dist<Prob> needs { Data<Calls> } {
+    let prior = Beta(guess(2, "as if right before"), guess(2, "as if wrong before"));
+    update prior from Calls using Bernoulli
+}
+let coin = fact(0.5, "a coin with no edge");
+// Flowers are ordered days ahead and nobody has scored her three-day calls, so the share of
+// her edge over a coin that survives is unknown: Beta(1, 1) is flat. Both draws are hidden.
+fn dry() -> Bool {
+    let skill = believe("skill", record());
+    let kept = believe("kept", Beta(1, 1));
+    let chance = coin + kept * (skill - coin);
+    sample("saturday", Bernoulli(chance), hidden_at(saturday))
+}
+// At even money the Kelly (fastest growth) stake is 2p - 1. Face value: p is the raw rate.
+fn came_true() -> Int { fold(Calls, 0, |n, hit| if hit { n + 1 } else { n }) }
+fn face_value() -> Real { 2 * came_true() / len(Calls) - 1 }
+// The choice: what share of that face-value stake to actually put down.
+policy Back(stake: Real) -> Real { stake }
+fn scaled(share: Real, stake: Real) -> Real { share * stake }
+// Log of (cash afterwards / cash now): a loss hurts more than an equal gain helps.
+fn growth(staked: Real) -> Real {
+    let stake = staked * cash;
+    ln((cash + if dry() { stake } else { -stake }) / cash)
+}
+report sizing = compare_actions(
+    EU,
+    Grid(Back, [0, guess(0.25, "timid"), guess(0.5, "half"), guess(0.75, "bold"), 1], scaled),
+    growth(decide @ order_day Back(face_value()))
+);
+xray sizing;
+report hit_rate = record();
+// By hand: 5 right and 1 wrong turns Beta(2, 2) into Beta(7, 3), mean 0.7.
+// Keeping half that edge on average gives p = 0.6, so the best stake is 2p - 1 = 0.2.
+// The raw rate 5/6 would stake 2/3, so the best choice is near 0.2 / (2/3) = 0.3.
+check exact posterior { assert_eq(record(), Beta(7, 3)) }
+check exact record_count { assert_eq(came_true(), 5) }
+check estimate odds { within(probability(dry()), fact(0.6, "by hand"), fact(0.02, "tolerance")) }
+guesses "stakes to compare, around the one worked out above" {
+    let less = 0.1;
+    let kelly = 0.2;
+    let more = 0.3;
+}
+// 0.6 ln(1.2) + 0.4 ln(0.8) = 0.02014, and staking 0.1 or 0.3 does about 0.005 worse.
+check estimate best_growth {
+    within(expected(growth(kelly)), fact(0.02014, "by hand"), fact(0.008, "tolerance"))
+}
+check estimate beats_less {
+    within(
+        expected(growth(kelly) - growth(less)),
+        fact(0.0051, "by hand"),
+        fact(0.004, "tolerance")
+    )
+}
+check estimate beats_more {
+    within(
+        expected(growth(kelly) - growth(more)),
+        fact(0.0054, "by hand"),
+        fact(0.004, "tolerance")
+    )
+}
+check always no_ruin { growth(face_value()) >= ln(1 - face_value()) }
+check possible naive_loses { growth(face_value()) < 0 }

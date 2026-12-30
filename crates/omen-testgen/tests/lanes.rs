@@ -61,6 +61,8 @@ impl WorldExecutor for Watched<'_> {
         let count = match outcome {
             Ok(()) => &self.together,
             Err(Stop::Fault) => &self.faults,
+            // `assume_prior` runs one world at a time by design.
+            Err(Stop::Unfit("a prior over scenarios")) => return,
             Err(Stop::Unfit(_)) => &self.unfit,
         };
         count.fetch_add(worlds as u64, Relaxed);
@@ -121,15 +123,14 @@ fn agree(op: Op, entry: &str, files: &Files, worlds: u64) -> Result<[u64; 4], St
 
 #[test]
 fn programs_agree_in_lanes() {
-    let mut all = corpus::seeds();
-    let entry = "used_van.omn".to_string();
-    let text = std::fs::read_to_string(corpus::root().join("examples").join(&entry)).unwrap();
-    all.push(corpus::Seed { files: Files::from([(entry.clone(), text)]), entry });
+    let all = corpus::seeds();
     let found = std::thread::scope(|scope| {
         let mut work = Vec::new();
         for seed in &all {
-            // More than a chunk of rows, and not a multiple of one or of 64.
-            work.push(scope.spawn(|| agree(Op::Run, &seed.entry, &seed.files, 1_100)));
+            // More than a chunk of rows, and not a multiple of one or of 64. The
+            // examples sweep many inputs, so they get fewer.
+            let worlds = if seed.files.contains_key("used_van.omn") { 200 } else { 1_100 };
+            work.push(scope.spawn(move || agree(Op::Run, &seed.entry, &seed.files, worlds)));
             work.push(scope.spawn(|| agree(Op::Test, &seed.entry, &seed.files, 257)));
             work.push(scope.spawn(|| agree(Op::Xray, &seed.entry, &seed.files, 129)));
         }

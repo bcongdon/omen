@@ -15,7 +15,7 @@ pub fn root() -> PathBuf {
 
 pub fn seeds() -> Vec<Seed> {
     let mut seeds = Vec::new();
-    for dir in ["tests/corpus", "tests/decision-theory"] {
+    for dir in ["tests/corpus", "tests/decision-theory", "examples"] {
         let mut files = BTreeMap::new();
         for entry in std::fs::read_dir(root().join(dir)).expect("a test directory") {
             let path = entry.expect("readable").path();
