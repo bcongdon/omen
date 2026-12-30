@@ -1240,11 +1240,11 @@ impl<'c, 'a> Flow<'c, 'a> {
 
     fn apply(&mut self, id: SymbolId, args: Vec<Val>, span: Span, pc: &Grade) -> Val {
         let key = (id, args, pc.clone());
-        if self.priors.is_empty() {
-            if let Some((value, observed)) = self.memo.get(&key) {
-                self.observed.extend(observed);
-                return value.clone();
-            }
+        if self.priors.is_empty()
+            && let Some((value, observed)) = self.memo.get(&key)
+        {
+            self.observed.extend(observed);
+            return value.clone();
         }
         let Definition::Fn(function) = &self.cx.env.hir.symbol(id).def else {
             return Val::leaf(Grade::default());

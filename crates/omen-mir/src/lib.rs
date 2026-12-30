@@ -69,10 +69,10 @@ pub fn compile(typed: Typed, sources: &SourceMap) -> Result<Compiled, Vec<Diagno
     let lower::Lowered { module, locations } = lower::lower(&typed, sources)?;
     let mut problems = verify::module(&module).err().unwrap_or_default();
     for (index, graph) in typed.graphs.iter().enumerate() {
-        if let Some(graph) = graph {
-            if let Err(problem) = xray::verify(&typed, graph, &module, index) {
-                problems.push(format!("`{}`: {problem}", typed.program.roots[index].id));
-            }
+        if let Some(graph) = graph
+            && let Err(problem) = xray::verify(&typed, graph, &module, index)
+        {
+            problems.push(format!("`{}`: {problem}", typed.program.roots[index].id));
         }
     }
     if !problems.is_empty() {

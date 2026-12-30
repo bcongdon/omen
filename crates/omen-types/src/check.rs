@@ -193,10 +193,10 @@ fn run(program: &Program, sources: &SourceMap) -> Ran {
             ledger.body(Owner::Symbol(*id), symbol.module, &symbol.scope, body);
         }
         introductions.define(*id, body, &ledger);
-        if let Definition::Fn(f) = &symbol.def {
-            if let Some(allowed) = &f.introduces {
-                diagnostics.extend(introductions.check(&env, &ledger, *id, allowed, f.ret.span));
-            }
+        if let Definition::Fn(f) = &symbol.def
+            && let Some(allowed) = &f.introduces
+        {
+            diagnostics.extend(introductions.check(&env, &ledger, *id, allowed, f.ret.span));
         }
         let grouped = matches!(symbol.def, Definition::Const { group: Some(_), .. });
         if let (Some(body), false) = (body, grouped) {
@@ -695,14 +695,14 @@ impl Driver<'_> {
             );
             return;
         };
-        if let (Ty::Series(_), Const::List(records)) = (&ty, known) {
-            if let Some(problem) = series_problem(records) {
-                refuse(
-                    format!("The series fixture for `{name}` is invalid: {problem}."),
-                    "invalid history",
-                    "Each version is `(id, event, available, revision, Some(value))`, with `None` for a deletion.",
-                );
-            }
+        if let (Ty::Series(_), Const::List(records)) = (&ty, known)
+            && let Some(problem) = series_problem(records)
+        {
+            refuse(
+                format!("The series fixture for `{name}` is invalid: {problem}."),
+                "invalid history",
+                "Each version is `(id, event, available, revision, Some(value))`, with `None` for a deletion.",
+            );
         }
     }
 }

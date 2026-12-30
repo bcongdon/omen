@@ -327,10 +327,10 @@ impl Pass<'_> {
             self.cx.diagnostics.append(&mut inside);
             return None;
         };
-        if let [only] = inside.as_slice() {
-            if only.code == code {
-                return Some(RootKind::Reject { code, satisfied: true });
-            }
+        if let [only] = inside.as_slice()
+            && only.code == code
+        {
+            return Some(RootKind::Reject { code, satisfied: true });
         }
         if inside.is_empty() {
             // Later phases cannot produce these, so waiting would hide the failure.

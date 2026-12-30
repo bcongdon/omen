@@ -327,10 +327,10 @@ impl<'c, 'a> Lower<'c, 'a> {
     // ---- types --------------------------------------------------------
 
     fn type_head(&mut self, path: &Path) -> TypeHead {
-        if let [only] = path.segments.as_slice() {
-            if let Some(index) = self.type_params.iter().position(|p| *p == only.name) {
-                return TypeHead::Param(index as u32);
-            }
+        if let [only] = path.segments.as_slice()
+            && let Some(index) = self.type_params.iter().position(|p| *p == only.name)
+        {
+            return TypeHead::Param(index as u32);
         }
         match self.find_exact(path, Want::Type) {
             Some(Found::Symbol(id)) => TypeHead::Symbol(id),

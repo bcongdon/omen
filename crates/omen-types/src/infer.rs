@@ -308,10 +308,11 @@ impl<'e, 'a> Body<'e, 'a> {
     fn coerce_base(&mut self, info: Info, want: &Ty, expr: &Expr) -> Info {
         let dimension = want.number().map(|(_, dim)| dim);
         // A literal zero takes any unit.
-        if let (Some(dim), Ty::Int) = (&dimension, &info.ty) {
-            if !dim.is_none() && is_zero(expr) {
-                return Info { ty: want.clone(), ..info };
-            }
+        if let (Some(dim), Ty::Int) = (&dimension, &info.ty)
+            && !dim.is_none()
+            && is_zero(expr)
+        {
+            return Info { ty: want.clone(), ..info };
         }
         if fits(&info.ty, want) {
             return info;
@@ -1340,10 +1341,10 @@ impl<'e, 'a> Body<'e, 'a> {
 
     /// Resolves an argument that must name a declaration of one kind.
     fn named(&mut self, expr: &Expr, kind: hir::SymbolKind) -> Option<SymbolId> {
-        if let ExprKind::Symbol(id) = expr.kind {
-            if self.env.hir.symbol(id).def.kind() == kind {
-                return Some(id);
-            }
+        if let ExprKind::Symbol(id) = expr.kind
+            && self.env.hir.symbol(id).def.kind() == kind
+        {
+            return Some(id);
         }
         if !matches!(expr.kind, ExprKind::Error | ExprKind::Hole) {
             let what = kind.describe();
@@ -1849,11 +1850,10 @@ impl<'e, 'a> Body<'e, 'a> {
                 for arg in args {
                     if let Some(Ty::Study(s)) =
                         self.infos[arg.site.0 as usize].as_ref().map(|i| &i.ty)
+                        && s.rule.name() != "EU"
                     {
-                        if s.rule.name() != "EU" {
-                            let message = "Waiting is valued only under `EU`.";
-                            self.fail(Code::EType, arg.span, message, "another ranking rule");
-                        }
+                        let message = "Waiting is valued only under `EU`.";
+                        self.fail(Code::EType, arg.span, message, "another ranking rule");
                     }
                 }
                 let ty = self.join_exprs((&a.ty, &args[0]), (&b.ty, &args[1]));
@@ -2526,12 +2526,11 @@ impl<'e, 'a> Body<'e, 'a> {
                     let message = "`Categorical` needs at least one outcome.";
                     return self.fail(Code::ERefinement, args[0].span, message, "empty");
                 }
-                if let Some(Const::List(values)) = &outcomes.konst {
-                    if let Some(i) = (1..values.len()).find(|i| values[..*i].contains(&values[*i]))
-                    {
-                        let message = "Each outcome appears once.";
-                        self.fail(Code::ERefinement, items[i].span, message, "repeated outcome");
-                    }
+                if let Some(Const::List(values)) = &outcomes.konst
+                    && let Some(i) = (1..values.len()).find(|i| values[..*i].contains(&values[*i]))
+                {
+                    let message = "Each outcome appears once.";
+                    self.fail(Code::ERefinement, items[i].span, message, "repeated outcome");
                 }
                 let weights = self.check(&args[1], &Ty::Simplex(items.len() as u32));
                 let Ty::List(item) = outcomes.ty.clone() else {

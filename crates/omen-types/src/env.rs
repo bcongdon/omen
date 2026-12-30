@@ -108,10 +108,10 @@ impl<'a> Env<'a> {
     pub fn usage(&self, ty: &Ty) -> Usage {
         let found = std::cell::Cell::new(Usage::Unrestricted);
         ty.has(&|t| {
-            if let Ty::Nominal(id) = t {
-                if let Sig::Struct { usage, .. } | Sig::Enum { usage } = self.sig(*id) {
-                    found.set(wider(found.get(), *usage));
-                }
+            if let Ty::Nominal(id) = t
+                && let Sig::Struct { usage, .. } | Sig::Enum { usage } = self.sig(*id)
+            {
+                found.set(wider(found.get(), *usage));
             }
             false
         });

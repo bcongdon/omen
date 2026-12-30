@@ -26,10 +26,10 @@ pub fn module(module: &Module) -> Result<(), Vec<String>> {
         for (index, code) in module.codes.iter().enumerate() {
             let mut walk = Walk { module, code, own: index, problems: Vec::new() };
             let found = walk.run();
-            if let Some((stack, result)) = found {
-                if stack != code.stack || (code.result.is_some() && Some(result) != code.result) {
-                    walk.problems.push("declares a different stack or result".into());
-                }
+            if let Some((stack, result)) = found
+                && (stack != code.stack || (code.result.is_some() && Some(result) != code.result))
+            {
+                walk.problems.push("declares a different stack or result".into());
             }
             problems.extend(walk.problems.into_iter().map(|p| format!("`{}`: {p}", code.name)));
         }

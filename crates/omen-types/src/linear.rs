@@ -262,10 +262,10 @@ impl<'c, 'a> Linear<'c, 'a> {
                 }
             }
             ExprKind::Call { callee, args } => {
-                if let ExprKind::Builtin(b) = &callee.kind {
-                    if b.name() == "peek" {
-                        return args.iter().for_each(|a| self.read(a));
-                    }
+                if let ExprKind::Builtin(b) = &callee.kind
+                    && b.name() == "peek"
+                {
+                    return args.iter().for_each(|a| self.read(a));
                 }
                 self.children(expr);
             }
@@ -363,21 +363,22 @@ impl<'c, 'a> Linear<'c, 'a> {
             };
             open.into_iter().for_each(|hole| self.owe(hole, id));
             let kept = ends.iter().find(|(end, _)| end.get(&id) == Some(&State::Live));
-            if let Some((_, branch)) = kept {
-                if self.usage(id) == Usage::Linear && self.reported.insert(id) {
-                    let name = self.name(id);
-                    let source = self.env.source(self.module);
-                    self.error(
-                        *branch,
-                        format!("`{name}` is used up in one branch and left over in this one."),
-                        "still holds it",
-                        |d| {
-                            d.related(source, moved, "used up here")
-                                .context("name", name.clone())
-                                .help("Use it exactly once in every branch.")
-                        },
-                    );
-                }
+            if let Some((_, branch)) = kept
+                && self.usage(id) == Usage::Linear
+                && self.reported.insert(id)
+            {
+                let name = self.name(id);
+                let source = self.env.source(self.module);
+                self.error(
+                    *branch,
+                    format!("`{name}` is used up in one branch and left over in this one."),
+                    "still holds it",
+                    |d| {
+                        d.related(source, moved, "used up here")
+                            .context("name", name.clone())
+                            .help("Use it exactly once in every branch.")
+                    },
+                );
             }
             self.live.insert(id, State::Moved(moved));
         }

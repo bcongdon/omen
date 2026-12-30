@@ -614,11 +614,11 @@ impl<'c, 'a> Rows<'c, 'a> {
                 }
             }
             ExprKind::Symbol(id) if seen.insert(*id) => {
-                if let Definition::Fn(f) = &self.env.hir.symbol(*id).def {
-                    if self.rows[id.0 as usize].contains(&Label::Decide(policy)) {
-                        let module = self.env.hir.symbol(*id).module;
-                        self.act_sites(&f.body, module, policy, out, seen);
-                    }
+                if let Definition::Fn(f) = &self.env.hir.symbol(*id).def
+                    && self.rows[id.0 as usize].contains(&Label::Decide(policy))
+                {
+                    let module = self.env.hir.symbol(*id).module;
+                    self.act_sites(&f.body, module, policy, out, seen);
                 }
             }
             _ => {}

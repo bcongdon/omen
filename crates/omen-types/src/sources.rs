@@ -200,30 +200,30 @@ fn fold(expr: &Expr, found: &mut Vec<(Rational, Span)>) -> Option<Rational> {
         }
         return result;
     }
-    if let ExprKind::Call { callee, args } = &expr.kind {
-        if let ExprKind::Builtin(b) = &callee.kind {
-            // The written power of something computed is part of the formula,
-            // as `x * x * x` is. A constant base still needs sources.
-            if b.name() == "pow" && written_integer(&args[1]) {
-                let base = fold(&args[0], found)?;
-                flag(base, &args[0], found);
-                let exponent = fold(&args[1], found)?;
-                flag(exponent, &args[1], found);
-                return None;
-            }
-            // Expected values are checked as closed constants instead.
-            let checked = match b.name() {
-                "assert_eq" => 1,
-                "within" if args.iter().skip(1).all(|a| closed(a).is_ok()) => 1,
-                _ => args.len(),
-            };
-            for arg in &args[..checked.min(args.len())] {
-                if let Some(value) = fold(arg, found) {
-                    flag(value, arg, found);
-                }
-            }
+    if let ExprKind::Call { callee, args } = &expr.kind
+        && let ExprKind::Builtin(b) = &callee.kind
+    {
+        // The written power of something computed is part of the formula,
+        // as `x * x * x` is. A constant base still needs sources.
+        if b.name() == "pow" && written_integer(&args[1]) {
+            let base = fold(&args[0], found)?;
+            flag(base, &args[0], found);
+            let exponent = fold(&args[1], found)?;
+            flag(exponent, &args[1], found);
             return None;
         }
+        // Expected values are checked as closed constants instead.
+        let checked = match b.name() {
+            "assert_eq" => 1,
+            "within" if args.iter().skip(1).all(|a| closed(a).is_ok()) => 1,
+            _ => args.len(),
+        };
+        for arg in &args[..checked.min(args.len())] {
+            if let Some(value) = fold(arg, found) {
+                flag(value, arg, found);
+            }
+        }
+        return None;
     }
     for child in expr.children() {
         if let Some(value) = fold(child, found) {

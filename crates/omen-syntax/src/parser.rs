@@ -1234,20 +1234,19 @@ impl Parser<'_> {
                 self.expect_note("an operator");
                 return Ok(lhs);
             };
-            if let ExprKind::Binary { op: earlier, op_span, .. } = &lhs.kind {
-                if op.is_comparison() && earlier.is_comparison() {
-                    let first = *op_span;
-                    let span = self.peek().span;
-                    let diagnostic = self
-                        .syntax(span, "Comparisons do not chain.", "second comparison")
-                        .related(self.file, first, "first comparison")
-                        .context("found", self.text())
-                        .help(
-                            "Join two comparisons with `&&`, or group one side with parentheses.",
-                        );
-                    self.report(diagnostic);
-                    return Err(Failed);
-                }
+            if let ExprKind::Binary { op: earlier, op_span, .. } = &lhs.kind
+                && op.is_comparison()
+                && earlier.is_comparison()
+            {
+                let first = *op_span;
+                let span = self.peek().span;
+                let diagnostic = self
+                    .syntax(span, "Comparisons do not chain.", "second comparison")
+                    .related(self.file, first, "first comparison")
+                    .context("found", self.text())
+                    .help("Join two comparisons with `&&`, or group one side with parentheses.");
+                self.report(diagnostic);
+                return Err(Failed);
             }
             let op_span = self.bump();
             let rhs = self.binary(op.precedence())?;

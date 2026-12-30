@@ -201,8 +201,8 @@ impl Hasher for Prefix {
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        for chunk in bytes.chunks_exact(8).take(1) {
-            self.0 = u64::from_le_bytes(chunk.try_into().expect("eight bytes"));
+        if let Some(first) = bytes.first_chunk() {
+            self.0 = u64::from_le_bytes(*first);
         }
     }
 

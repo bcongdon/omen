@@ -235,12 +235,12 @@ impl<'c, 'a> Fixed<'c, 'a> {
                 let [rule @ .., policy, model] = args else { return Taint::default() };
                 let mut all = self.captured(model, walk);
                 all = all.with(self.all(rule, walk));
-                if let ExprKind::Call { args: grid, .. } = &policy.kind {
-                    if let Some(params) = grid.get(1) {
-                        let listed = self.taint(params, walk);
-                        self.sink(params, &listed, Sink::Grid, walk);
-                        all = all.with(listed);
-                    }
+                if let ExprKind::Call { args: grid, .. } = &policy.kind
+                    && let Some(params) = grid.get(1)
+                {
+                    let listed = self.taint(params, walk);
+                    self.sink(params, &listed, Sink::Grid, walk);
+                    all = all.with(listed);
                 }
                 all
             }
