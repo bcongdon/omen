@@ -812,6 +812,9 @@ pub fn check_options(op: Op, options: &Options, data: bool) -> Result<(), Box<Di
         let d = Diagnostic::new(Code::ERequest, message).context("option", option);
         Err(Box::new(d))
     };
+    if options.no_sweeps && !matches!(op, Op::Run | Op::Xray) {
+        return refuse(format!("`{}` does not take `noSweeps`.", op.as_str()), "noSweeps");
+    }
     if options.replay.is_some() && op != Op::Test {
         return refuse(format!("`{}` does not take `replay`.", op.as_str()), "replay");
     }
@@ -831,7 +834,7 @@ pub fn check_options(op: Op, options: &Options, data: bool) -> Result<(), Box<Di
     if options.worlds.is_some_and(|n| !(1..=MAX_WORLDS).contains(&n)) {
         return refuse(format!("`worlds` is between 1 and {MAX_WORLDS}."), "worlds");
     }
-    let simulates = options.seed.is_some() || options.worlds.is_some() || data;
+    let simulates = options.no_sweeps || options.seed.is_some() || options.worlds.is_some() || data;
     if options.as_of.is_none() && (op == Op::Run || op == Op::Xray && simulates) {
         let message =
             format!("`{}` needs a date to simulate from: `--as-of DATE` or `asOf`.", op.as_str());

@@ -187,6 +187,11 @@ fn simulations_match_the_command_line() {
     std::fs::write(&data, json!([entry]).to_string()).unwrap();
     let with_data = [&flags[..], &["--data", data.to_str().unwrap()]].concat();
     let mut cases = vec![case("run", options.clone(), json!([entry]), &with_data)];
+    for op in ["run", "xray"] {
+        let mut quick = options.clone();
+        quick["noSweeps"] = json!(true);
+        cases.push(case(op, quick, json!([]), &[&flags[..], &["--no-sweeps"]].concat()));
+    }
     let mut spare = entry.clone();
     spare["hook"] = json!("elsewhere.Log");
     let both = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasm-abi-spare.json");

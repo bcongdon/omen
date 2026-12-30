@@ -34,6 +34,8 @@ module path with `/` as `.`, then the name (`offshore_commissioning.Outages`).
 - `--allow-unused-data` (`allowUnusedData`) on run, test and xray ignores entries for hooks
   nothing here reads. The data digest covers only the entries used.
 
+- `--no-sweeps` (`noSweeps`) on run and weighted xray skips sensitivity trials. The default runs them.
+
 ## ABI omen/0
 
 Request: `abi` "omen/0", `op`, `entry` (relative file, null for guide), `files` (path to

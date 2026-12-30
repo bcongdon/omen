@@ -728,7 +728,8 @@ fn gain() -> Rat { if decide @ now Go(()) { 1 } else { 0 } }
 report choice = under(EDT, EU, Grid(Go, [2], past), gain());
 "#;
         let files = BTreeMap::from([("m.omn".to_string(), source.to_string())]);
-        let settings = Settings { as_of: 0, seed: 0, worlds: 200, allow_unused_data: false };
+        let settings =
+            Settings { as_of: 0, seed: 0, worlds: 200, allow_unused_data: false, no_sweeps: false };
         let all = |_: &omen_mir::Compiled| Ok(vec!["report:m.choice".to_string()]);
         let session = Session::open("m.omn", &files, settings, &[], all).ok().unwrap();
         let sources = &session.program.module.sources;

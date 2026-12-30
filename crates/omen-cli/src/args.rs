@@ -116,9 +116,19 @@ struct Flags {
 fn flags(op: Op) -> &'static [&'static str] {
     match op {
         Op::Fmt => &["--check"],
-        Op::Run => &["--allow-unused-data", "--as-of", "--data", "--seed", "--worlds"],
+        Op::Run => {
+            &["--no-sweeps", "--allow-unused-data", "--as-of", "--data", "--seed", "--worlds"]
+        }
         Op::Test => &["--allow-unused-data", "--as-of", "--data", "--seed", "--worlds", "--replay"],
-        Op::Xray => &["--allow-unused-data", "--root", "--as-of", "--data", "--seed", "--worlds"],
+        Op::Xray => &[
+            "--no-sweeps",
+            "--allow-unused-data",
+            "--root",
+            "--as-of",
+            "--data",
+            "--seed",
+            "--worlds",
+        ],
         Op::Check | Op::Guide => &[],
     }
 }
@@ -145,13 +155,15 @@ fn options(raw: &[String], op: Op) -> Parse<Flags> {
             return Err(Box::new(d));
         }
         seen.push(name);
-        if matches!(name, "--check" | "--allow-unused-data") {
+        if matches!(name, "--no-sweeps" | "--check" | "--allow-unused-data") {
             if inline.is_some() {
                 let d = request(format!("`{name}` takes no value.")).context("flag", name);
                 return Err(Box::new(d));
             }
             if name == "--check" {
                 found.check = true;
+            } else if name == "--no-sweeps" {
+                found.simulation.no_sweeps = true;
             } else {
                 found.simulation.allow_unused_data = true;
             }

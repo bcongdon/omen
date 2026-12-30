@@ -44,6 +44,8 @@ pub struct Options {
     pub root: Option<String>,
     /// Ignores snapshot entries that no selected root reads.
     pub allow_unused_data: bool,
+    /// Skip sensitivity trials while retaining the main ranking.
+    pub no_sweeps: bool,
 }
 
 type Files = BTreeMap<String, String>;

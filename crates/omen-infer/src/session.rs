@@ -15,6 +15,8 @@ pub struct Settings {
     pub seed: u64,
     pub worlds: u64,
     pub allow_unused_data: bool,
+    /// Skip sensitivity trials while retaining the main ranking.
+    pub no_sweeps: bool,
 }
 
 impl Settings {
@@ -29,6 +31,7 @@ impl Settings {
             seed: seed.parse().map_err(|_| bad("seed"))?,
             worlds: options.worlds.unwrap_or(DEFAULT_WORLDS),
             allow_unused_data: options.allow_unused_data,
+            no_sweeps: options.no_sweeps,
         })
     }
 }

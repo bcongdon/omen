@@ -94,6 +94,7 @@ impl Token {
             seed: self.seed.parse().map_err(|_| invalid("seed"))?,
             worlds: self.worlds,
             allow_unused_data: false,
+            no_sweeps: false,
         })
     }
 

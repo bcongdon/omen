@@ -31,10 +31,10 @@ For a request with asOf 2030-01-01 the following is a snapshot entry. The source
 
 ~~~text
 omen check ENTRY [--format human|json]
-omen run ENTRY --as-of DATE [--data PATH] [--seed U64] [--worlds N] [--allow-unused-data]
+omen run ENTRY --as-of DATE [--data PATH] [--seed U64] [--worlds N] [--allow-unused-data] [--no-sweeps]
 omen test ENTRY [--as-of DATE] [--data PATH] [--seed U64] [--worlds N] [--replay TOKEN]
           [--allow-unused-data]
-omen xray ENTRY [--root NAME] [--as-of DATE --worlds N] [--allow-unused-data]
+omen xray ENTRY [--root NAME] [--as-of DATE --worlds N [--no-sweeps]] [--allow-unused-data]
 omen guide [TOPIC|CODE] [--format human|json]
 omen fmt ENTRY [--check]
 ~~~
@@ -263,6 +263,8 @@ Canary–Cluster–Verify is Omen's proposed change process. Start with a smalle
 ## Analysis extensions [v1-solver]
 
 Populate variance, leverage, edge weights and flip intervals only when supported. In v0 return an Unresolved row per applicable guess or preference with null rank and estimates. Report availability in method fields. A solver must keep scenario-specific estimates separate, identify its baseline and include uncertainty. Do not rank by magnitude of a static dependency count.
+
+On run and weighted xray, optional Boolean `noSweeps` defaults to false. When true, skip sensitivity trials including their baseline. Constant rows report `skipped` with zero worlds, null limits and no flips. Rankings and information value still run.
 
 A leverage row for an input has `sweep: null`, and `reason` says why it has no information value: some worlds never draw it, several draws per world, or a ranking the estimate does not cover. A row for a constant carries `sweep`. Its `lo` and `hi` are the least and greatest factors of the constant that ran, so `stable` means only that the best actions never changed between them. `flip.value` is the constant as it is now.
 

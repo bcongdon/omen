@@ -456,6 +456,7 @@ fn sweeps(
         let mut row = blank(reporter, stratum, ledger(reporter, id), unit);
         let constant = session.compiled.constant(id).filter(|(value, _)| *value != Rational::ZERO);
         row.sweep = Some(match (constant, best) {
+            _ if session.settings.no_sweeps => skipped("disabled by request"),
             _ if index >= SWEEPS => skipped("over the 32-constant cap"),
             (None, _) => skipped("not a constant with multiples"),
             (_, None) => skipped("the run certifies no best action"),

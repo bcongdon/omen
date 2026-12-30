@@ -935,3 +935,39 @@ fn constants_past_the_cap_are_listed_as_skipped() {
     };
     assert_eq!((status("stable"), status("skipped")), (32, 2));
 }
+
+#[test]
+fn fold_captures_real_start_and_one_keyed_uniform() {
+    let response = run_with(
+        r#"
+let start = guess(0.5, "initial");
+let xs: List<Real> = [1, 2];
+report r = expected(fold(xs, start, |a, x| a + x * sample("u", Uniform01(), latent)));
+xray r;
+"#,
+        &day(),
+        &[],
+    );
+    assert_eq!(response.exit as u8, 0, "{:?}", response.diagnostics);
+    assert!(response.graph.is_some());
+    near(report(&response).outcomes[0].mean.unwrap(), 2.0, 0.05);
+}
+
+#[test]
+fn no_sweeps_preserves_the_decision() {
+    let full = report(&run_with(RESEARCH, &day(), &[]));
+    let quick = report(&run_with(RESEARCH, &Options { no_sweeps: true, ..day() }, &[]));
+    assert_eq!(quick.rankings, full.rankings);
+    assert_eq!(quick.outcomes, full.outcomes);
+    assert!(full.leverage.iter().any(|l| l.sweep.as_ref().is_some_and(|s| s.worlds > 0)));
+    assert_eq!(full.leverage.len(), quick.leverage.len());
+    for (a, b) in full.leverage.iter().zip(&quick.leverage) {
+        if a.sweep.is_some() {
+            let s = b.sweep.as_ref().unwrap();
+            assert_eq!((s.status.as_str(), s.worlds), ("skipped", 0));
+            assert!(b.flips.is_empty());
+        } else {
+            assert_eq!(a, b);
+        }
+    }
+}

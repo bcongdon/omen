@@ -45,6 +45,7 @@ struct Options {
     worlds: Option<u64>,
     replay: Option<String>,
     allow_unused_data: Option<bool>,
+    no_sweeps: Option<bool>,
 }
 
 /// Answers one request. Always returns a complete response object.
@@ -93,9 +94,11 @@ fn respond(bytes: &[u8]) -> Response {
         worlds: options.worlds,
         replay: options.replay,
         root: options.root,
+        no_sweeps: options.no_sweeps.unwrap_or(false),
         allow_unused_data: options.allow_unused_data.unwrap_or(false),
     };
-    let foreign = options.check.is_some() && op != Op::Fmt
+    let foreign = options.no_sweeps.is_some() && !matches!(op, Op::Run | Op::Xray)
+        || options.check.is_some() && op != Op::Fmt
         || options.topic.is_some() && op != Op::Guide
         || options.allow_unused_data.is_some() && !simulates
         || !simulates && (flags != omen_infer::Options::default() || !data.is_empty());
