@@ -8,15 +8,6 @@ error[E-SYNTAX] m.omn:1:10
 Expected an operator or `;`, found `let`.
 Help: End the item with `;`.
 Guide: omen guide E-SYNTAX
-=== else if
-fn f(a: Bool) -> Int { if a { 1 } else if a { 2 } else { 3 } }
----
-error[E-SYNTAX] m.omn:1:40
-1 | fn f(a: Bool) -> Int { if a { 1 } else if a { 2 } else { 3 } }
-  |                                        ^^ expected `{`
-`else` takes a block, not another `if`.
-Help: Wrap the nested `if` in braces, or use `match`.
-Guide: omen guide E-SYNTAX
 === missing else
 fn f(a: Bool) -> Int { if a { 1 } }
 ---

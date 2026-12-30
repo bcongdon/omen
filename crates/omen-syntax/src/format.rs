@@ -18,15 +18,18 @@ const MAX_PASSES: usize = 12;
 
 /// Formats one module. Returns its syntax errors if it does not parse.
 pub fn format_source(file: &SourceFile) -> Result<String, Vec<Diagnostic>> {
-    let original = signature(&file.text, &parse_clean(file)?.1);
+    parse_clean(file)?;
+    // Set by the first pass, which alone may drop the braces of an `else if`.
+    let mut original = None;
     let mut current = file.text.clone();
     for _ in 0..MAX_PASSES {
         let source = SourceFile::new(file.path.clone(), current);
         let (tree, tokens) = parse_clean(&source).map_err(|_| internal(file, "does not parse"))?;
-        if signature(&source.text, &tokens) != original {
+        let (next, tokens, dropped) = print(&source.text, &tree, tokens);
+        let kept = signature(&source.text, &tokens, &dropped);
+        if *original.get_or_insert_with(|| kept.clone()) != kept {
             return Err(internal(file, "changed tokens or comments"));
         }
-        let next = print(&source.text, &tree, tokens);
         if next == source.text {
             return Ok(next);
         }
@@ -73,11 +76,13 @@ fn internal(file: &SourceFile, what: &str) -> Vec<Diagnostic> {
     vec![Diagnostic::in_phase(Code::EInternal, Phase::Syntax, message)]
 }
 
-/// Everything formatting must preserve: tokens except trailing commas, and comments.
-fn signature(text: &str, tokens: &Tokens) -> (Vec<String>, Vec<String>) {
+/// Everything formatting must preserve: tokens except trailing commas and the
+/// `dropped` ones, and comments.
+fn signature(text: &str, tokens: &Tokens, dropped: &[usize]) -> (Vec<String>, Vec<String>) {
     use TokenKind::*;
     let list = &tokens.list;
-    let kept = list.iter().enumerate().filter(|(i, token)| {
+    let kept = list.iter().enumerate().filter(|(i, _)| !dropped.contains(i));
+    let kept = kept.filter(|(i, token)| {
         let closes = |k| matches!(k, RParen | RBrace | RBracket | Gt | Pipe | Ge | OrOr);
         !(token.kind == Comma && list.get(i + 1).is_some_and(|next| closes(next.kind)))
     });
@@ -87,9 +92,11 @@ fn signature(text: &str, tokens: &Tokens) -> (Vec<String>, Vec<String>) {
     )
 }
 
-fn print(text: &str, file: &File, tokens: Tokens) -> String {
-    let mut formatter = Formatter { text, tokens, pos: 0, led: None };
-    formatter.file(file).print()
+/// The text, the tokens it was made from and the indices of the dropped ones.
+fn print(text: &str, file: &File, tokens: Tokens) -> (String, Tokens, Vec<usize>) {
+    let mut formatter = Formatter { text, tokens, pos: 0, led: None, dropped: Vec::new() };
+    let printed = formatter.file(file).print();
+    (printed, formatter.tokens, formatter.dropped)
 }
 
 struct Formatter<'a> {
@@ -98,6 +105,8 @@ struct Formatter<'a> {
     pos: usize,
     /// Token whose leading comments were already placed by a caller.
     led: Option<usize>,
+    /// Braces of `else { if .. }`, printed as `else if ..`.
+    dropped: Vec<usize>,
 }
 
 use TokenKind as T;
@@ -554,19 +563,8 @@ impl Formatter<'_> {
                 docs![self.inline_list(params, |f, _| f.token()), Doc::text(" "), self.expr(body)]
             }
             ExprKind::If { cond, then_block, else_block } => {
-                let tall = is_tall(then_block) || is_tall(else_block);
-                let parts = docs![
-                    self.token(),
-                    Doc::text(" "),
-                    self.expr(cond),
-                    Doc::text(" "),
-                    self.block_parts(then_block),
-                    Doc::text(" "),
-                    self.token(),
-                    Doc::text(" "),
-                    self.block_parts(else_block),
-                ];
-                // Both branches break together.
+                let (parts, tall) = self.if_parts(cond, then_block, else_block);
+                // All branches of a chain break together.
                 if tall { Doc::broken(parts) } else { Doc::group(parts) }
             }
             ExprKind::Match { scrutinee, arms } => docs![
@@ -628,6 +626,59 @@ impl Formatter<'_> {
             ExprKind::Binary { op, .. } => self.binary(expr, op.precedence()),
             ExprKind::Error => unreachable!("files with syntax errors are not formatted"),
         }
+    }
+
+    /// An `if` and the chain it heads, ungrouped, and whether it must break.
+    fn if_parts(&mut self, cond: &Expr, then_block: &Block, else_block: &Block) -> (Doc, bool) {
+        let head = docs![
+            self.token(),
+            Doc::text(" "),
+            self.expr(cond),
+            Doc::text(" "),
+            self.block_parts(then_block),
+            Doc::text(" "),
+            self.token(),
+            Doc::text(" "),
+        ];
+        let nested = match &else_block.result.kind {
+            ExprKind::If { cond, then_block: then, else_block: rest }
+                if else_block.lets.is_empty() && self.chains(else_block) =>
+            {
+                Some((cond, then, rest))
+            }
+            _ => None,
+        };
+        let Some((cond, then, rest)) = nested else {
+            let tall = is_tall(then_block) || is_tall(else_block);
+            return (docs![head, self.block_parts(else_block)], tall);
+        };
+        let braced = self.kind() == T::LBrace;
+        if braced {
+            self.dropped.push(self.pos);
+            self.pos += 1;
+        }
+        let (parts, _) = self.if_parts(cond, then, rest);
+        let mut close = Doc::Nil;
+        if braced {
+            self.dropped.push(self.pos);
+            close = self.trailing();
+            self.pos += 1;
+        }
+        (docs![head, parts, close], true)
+    }
+
+    /// Whether the braces around a nested `if` can go. A comment inside them
+    /// keeps them, so that it stays where it was written.
+    fn chains(&self, block: &Block) -> bool {
+        let inner = block.result.span;
+        if block.span == inner {
+            return true; // Written without braces.
+        }
+        let after_else = self.tokens.list[self.pos - 1].span.end;
+        let around = |at| {
+            (after_else..inner.start).contains(&at) || (inner.end..block.span.end).contains(&at)
+        };
+        !self.tokens.comments.iter().any(|c| around(c.start))
     }
 
     /// A chain of equally tight operators breaks after every operator or none.

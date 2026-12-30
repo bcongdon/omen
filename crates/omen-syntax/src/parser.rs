@@ -1474,26 +1474,13 @@ impl Parser<'_> {
         Ok(ExprKind::If { cond, then_block, else_block })
     }
 
-    /// Reports `else if` and keeps the tree it obviously means.
+    /// `else if` means `else { if .. }`: the block spans the nested `if` alone.
     fn else_if(&mut self) -> Parse<Block> {
-        let at = self.peek().span;
         self.enter()?;
         let nested = self.atom();
         self.leave();
         let nested = nested?;
         let span = nested.span;
-        let diagnostic = self
-            .syntax(at, "`else` takes a block, not another `if`.", "expected `{`")
-            .context("expected", "`{`")
-            .context("found", "if")
-            .fix(Fix::suggest(
-                "Wrap the nested `if` in braces, or use `match`.",
-                vec![
-                    Edit::new(self.file, Span::new(span.start, span.start), "{ "),
-                    Edit::new(self.file, Span::new(span.end, span.end), " }"),
-                ],
-            ));
-        self.report(diagnostic);
         Ok(Block { lets: Vec::new(), result: Box::new(nested), span })
     }
 

@@ -114,3 +114,34 @@ fn long_code_stays_within_the_margin() {
 fn syntax_errors_are_not_formatted() {
     assert!(format_source(&SourceFile::new("a.omn", "let x = ;")).is_err());
 }
+
+#[test]
+fn a_whole_else_block_of_one_if_chains() {
+    let chained = "fn f(n: Int) -> Int {\n    if n > 2 {\n        2\n    } else if n > 1 {\n        1\n    } else {\n        0\n    }\n}\n";
+    let braced = "fn f(n: Int) -> Int { if n > 2 { 2 } else { if n > 1 { 1 } else { 0 } } }";
+    let written = "fn f(n: Int) -> Int { if n > 2 { 2 } else if n > 1 { 1 } else { 0 } }";
+    for text in [chained, braced, written] {
+        assert_eq!(check_format("m.omn", text), chained, "{text}");
+    }
+}
+
+#[test]
+fn braces_around_a_comment_stay() {
+    for text in [
+        "report r = if a { 1 } else { // why\n if b { 2 } else { 3 } };",
+        "report r = if a { 1 } else // why\n { if b { 2 } else { 3 } };",
+        "report r = if a { 1 } else { if b { 2 } else { 3 } // why\n };",
+    ] {
+        let formatted = check_format("m.omn", text);
+        assert!(formatted.contains("// why") && !formatted.contains("else if"), "{formatted}");
+    }
+    let outside = "report r = if a { 1 } else { if b { 2 } else { 3 } }; // why";
+    assert!(check_format("m.omn", outside).contains("else if"));
+}
+
+#[test]
+fn comments_in_a_chain_survive() {
+    let text = "report r = if a { 1 } else // one\n if b { // two\n 2 } else { 3 };";
+    let formatted = check_format("m.omn", text);
+    assert!(formatted.contains("// one") && formatted.contains("// two"), "{formatted}");
+}

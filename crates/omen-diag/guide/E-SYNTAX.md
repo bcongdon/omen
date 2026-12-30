@@ -5,18 +5,20 @@ expected and the smallest enclosing item. Fix the first one and check again.
 
 ```omn-fragment
 fn grade(n: Int) -> Int {
-    if n > 2 { 2 } else if n > 1 { 1 } else { 0 };
+    if n > 2 { 2 } else if n > 1 { 1 };
 }
 ```
 
-Two errors: there is no `else if`, and the final expression of a block takes no `;`.
+Two errors: the chain has no final `else`, and the final expression of a block takes no `;`.
 
 ```omn
 fn grade(n: Int) -> Int {
     if n > 2 {
         2
+    } else if n > 1 {
+        1
     } else {
-        if n > 1 { 1 } else { 0 }
+        0
     }
 }
 ```

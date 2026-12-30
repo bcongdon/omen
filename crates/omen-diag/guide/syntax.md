@@ -62,6 +62,7 @@ fn total(items: List<Int>) -> Int {
 a.field   f(a, b)   -a   !a   { let x = 1; x }
 |x| x + 1        |acc, _| { acc + 1 }
 if c { a } else { b }
+if c { a } else if d { b } else { e }     // same as else { if d { .. } }
 match s { Dot => 0, Box(w, h) => w * h }
 decide @ now P(())      decide @ (expr) P(view)
 update prior from Trials using Bernoulli
@@ -78,7 +79,7 @@ Matches must be exhaustive and disjoint. All branches return a value.
 
 ## Not in the language
 
-- No `else if`: write `else { if c { a } else { b } }`. `else` is never optional.
+- `else` is never optional, also at the end of an `else if` chain.
 - No loops, recursion, `return`, assignment or mutation. Use `fold`.
 - No exponents (`1e6`), no `%`, no negative literals (use unary `-`).
 - Decimals need digits on both sides: `0.5` and `5.0`, never `.5` or `5.`.

@@ -81,12 +81,10 @@ fn body(s: S) -> Int {
     let w = { x };
     let y = if a <= b {
         1
+    } else if a >= b {
+        2
     } else {
-        if a >= b {
-            2
-        } else {
-            { 3 }
-        }
+        { 3 }
     } +
         1;
     let type = data;
@@ -103,3 +101,14 @@ check possible three {
 }
 check estimate four { within(mean(x), fact(0.5, "t"), fact(0.1, "tol")) }
 reject "E-UNIT" { 1.USD + 1.Share }
+
+fn graded(n: Int) -> Int {
+    if n > 2 {
+        2
+    } else if n > 1 {
+        1
+    } else {
+        let zero = 0;
+        zero
+    }
+}
