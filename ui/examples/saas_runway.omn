@@ -66,9 +66,12 @@ report no_odds = compare_actions(MinimaxRegret, Plan, outcome());
 // Regret needs no odds. A hunch about them also prices what is worth finding out first.
 let odds = guess(simplex([0.35, 0.45, 0.2]), "a founder's hunch: soft, base, boom");
 report hunch = compare_actions(EU, Plan, assume_prior(Demand, odds, outcome()));
-report lean_cash = by_scenario(Demand, map(path(Bootstrap), |b| (b.month, b.cash)));
-report hired_cash = by_scenario(Demand, map(path(HireEarly), |b| (b.month, b.cash)));
-report hired_profit = by_scenario(Demand, profitable(HireEarly, last));
+// Both plans in each kind of demand, in the same worlds.
+report cash = by_scenario(
+    Demand,
+    by_policy(Plan, map(path(decide @ now Plan(())), |b| (b.month, b.cash)))
+);
+report profit = by_scenario(Demand, by_policy(Plan, profitable(decide @ now Plan(()), last)));
 xray no_odds;
 
 // A seat nets 50 - 8 = 42 a month, so the founders alone need 30000 / 42 = 5000 / 7 seats.

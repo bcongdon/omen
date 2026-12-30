@@ -83,7 +83,7 @@ await Promise.all([
     const rho = (await t.page.locator('.sweep').allInnerTexts()).find(s => s.includes('rho'))?.replace(/\s+/g, ' ') ?? '';
     t.ok('a persistence is swept only below 1', /no flip from ×0\.5 to ×1\.25$/.test(rho.trim()), rho);
     t.ok('a flip gives the value now', /At 1\.39–1\.41 \(now 1\.5\) the choice moves/.test(await t.text('.sweep[data-status=flips]')), (await t.text('.sweep[data-status=flips]')).slice(0, 130));
-    t.ok('an input with no value says why', /1 input not valued: information value needs expected utility/.test(await t.text('.untold')), await t.text('.untold summary'));
+    t.ok('regret values the hidden outage rate', /Ignore would not change the choice[^⌕]*outage_rate/.test(await t.text('#panel')) && await t.page.locator('.untold').count() === 0, (await t.text('#panel')).slice(0, 200));
     t.ok('sliders say so too', /Choice: no flip from ×0\.5 to ×2/.test(await t.text('.whatif')));
     await t.panel('sources'); t.ok('ledger', await t.page.locator('.panel tbody tr').count() >= 19, await t.text('.counts'));
     await t.panel('tests'); t.ok('tests pass', /1 pass/.test(await t.text('.tally')), await t.text('.tally'));
@@ -467,17 +467,39 @@ report r = (price + toll + pair + sum) * order * share * third;
     await t.page.click('.revert'); await t.page.waitForTimeout(900); t.ok('reverting removes the old median', await count('.fan .was') === 0);
     await stray(t);
   }),
+  session('no information value', async t => {
+    await t.open('power_contract_composed'); await t.edit(s => s.replace('MinimaxRegret', 'Maximin')); await t.rerun(); await t.panel('leverage');
+    t.ok('an input with no value says why', /1 input not valued: information value needs EU, CVaR or MinimaxRegret/.test((await t.text('.untold')).replaceAll('`', '')), await t.text('.untold summary'));
+    await stray(t);
+  }),
   session('saas_runway', async t => {
     await t.open('saas_runway');
     const count = sel => t.page.locator(sel).count();
     t.ok('two plans in three scenarios, each a fan', await count('.fan figure') === 6, await t.text('.fan h4'));
+    const fans = await t.page.locator('.fan figure').evaluateAll(all => all.map(f => [f.dataset.stratum, f.dataset.policy, f.querySelectorAll('.paths path').length].join(' ')));
+    t.ok('one report gives every plan in every scenario', new Set(fans).size === 6 && ['Bootstrap', 'HireEarly'].every(p => fans.filter(f => f.includes(` ${p} 25`)).length === 3), fans.join(', '));
     t.ok('cash is in dollars over 24 months', /2030.*2031/.test(await t.text('.fan .times')) && /USD/.test(await t.text('.fan')));
     await t.page.locator('.fan').first().scrollIntoViewIfNeeded(); await t.shot('saas-fan');
     t.ok('a slider keeps the unit of its bounds', await t.page.locator('.knob .unit', { hasText: 'Seat' }).count() > 0, await t.text('.knob .unit'));
     await t.panel('decisions'); const verdict = await t.text('.verdict');
     t.ok('regret and the hunch pick different plans', /HireEarly CDT \/ MinimaxRegret/.test(verdict) && /Bootstrap CDT \/ EU/.test(verdict), verdict); await t.shot('saas-decisions');
-    await t.panel('leverage'); t.ok('the hunch prices what to learn', /signups/.test(await t.text('#panel'))); await t.shot('saas-leverage');
+    await t.panel('leverage'); t.ok('the hunch prices what to learn', /signups/.test(await t.text('#panel')));
+    t.ok('regret prices it too', /(lift|signups) no_odds Value of perfect information [\d,.]+ USD/.test(await t.text('#panel')), await t.text('#panel').then(a => a.slice(0, 300))); await t.shot('saas-leverage');
     await t.panel('tests'); t.ok('tests pass', /5 pass/.test(await t.text('.tally')), await t.text('.tally'));
+    await stray(t);
+  }),
+  session('portfolio_glidepath', async t => {
+    await listen(t.page); await t.open('portfolio_glidepath');
+    const figures = t.page.locator('.fan figure');
+    t.ok('a fan for each fund', (await figures.evaluateAll(all => all.map(f => f.dataset.policy).join())) === 'Cautious,Balanced,Growth', await t.text('.fan h4'));
+    await t.page.locator('.fan').first().scrollIntoViewIfNeeded(); await t.shot('glidepath-fan');
+    // One world is the same months of returns in every fund.
+    const plot = figures.first().locator('.fanplot'), box = await plot.boundingBox();
+    const spot = await plot.evaluate(p => { const d = p.querySelector('[data-world="3"]').getAttribute('d').slice(1).split('L').at(-3).split(',').map(Number); return [d[0] / 1000 * p.clientWidth, d[1] / 100 * p.clientHeight]; });
+    await t.page.mouse.move(box.x + spot[0] - 1, box.y + spot[1]); await t.page.mouse.move(box.x + spot[0], box.y + spot[1]);
+    const lit = await figures.evaluateAll(all => all.map(f => { const d = f.querySelector('.lit').getAttribute('d'); return d && [...f.querySelectorAll('.paths path')].find(p => p.getAttribute('d') === d)?.dataset.world; }));
+    t.ok('one world lights in all three', lit.length === 3 && lit[0] != null && new Set(lit).size === 1, lit.join()); await t.page.mouse.move(5, 5);
+    await t.panel('leverage'); t.ok('the tail prices what to learn', /shortfall/.test(await t.text('#panel')), (await t.text('#panel')).slice(0, 200)); await t.shot('glidepath-leverage');
     await stray(t);
   }),
   session('port_buffer', async t => {

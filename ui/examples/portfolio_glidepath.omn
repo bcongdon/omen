@@ -81,8 +81,11 @@ fn outcome() -> Spendable { final_worth(decide @ now Allocation(())) }
 // tenth of them, where stocks did the damage.
 report average = compare_actions(EU, Allocation, outcome());
 report bad_decades = compare_actions(CVaR(tail), Allocation, outcome());
-report growth_fan = map(path(Growth), |a| (a.year, net_worth(a)));
-report cautious_fan = map(path(Cautious), |a| (a.year, net_worth(a)));
+// One fan for each mix, in the same decades.
+report fan = by_policy(
+    Allocation,
+    map(path(decide @ now Allocation(())), |a| (a.year, net_worth(a)))
+);
 xray average;
 
 // 180,000 taxed at 25% leaves 135,000, plus 60,000 already taxed.
