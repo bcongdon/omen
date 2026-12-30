@@ -347,7 +347,7 @@ fn nearest_flip(all: &[Leverage], ranking: &Ranking, names: &Names) -> String {
             "{lead} {} if {} goes {side} about {}{}{rest}",
             said(&flip.b),
             names.get(source),
-            number(at),
+            number(rough(at)),
             unit(&flip.unit),
         );
     }
@@ -835,6 +835,12 @@ fn percent(share: f64) -> String {
     format!("{:.1}%", share * 100.0)
 }
 
+/// Two significant digits. A sweep runs few worlds and stops at a bracket, so a
+/// flip point is not known any better.
+fn rough(value: f64) -> f64 {
+    format!("{value:.1e}").parse().unwrap_or(value)
+}
+
 /// Four significant digits below a thousand, whole units with separators above.
 fn number(value: f64) -> String {
     let size = value.abs();
@@ -1115,7 +1121,7 @@ mod tests {
         let say = |rows: &[Leverage]| {
             nearest_flip(rows, &ranking("EU", &["a"], &[]), &Names(BTreeMap::new()))
         };
-        let near = row("flips", None, &[(0.9, 1.0)]);
+        let near = row("flips", None, &[(0.9012, 1.0)]);
         let far = row("flips", None, &[(20.0, 10.0)]);
         assert_eq!(say(&[far, near]), "Flips to b if m.flips goes below about 0.9");
         assert_eq!(say(&[row("stable", None, &[])]), "No flip found within ×0.5 to ×2");

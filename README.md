@@ -45,7 +45,7 @@ omen run  as of 2030-06-01  seed 0  10,000 worlds  model 68821b01
 used_van.van
   Best: Walk if true else Buy, beats always Buy by 670.9 USD (win 27.1%)
   Worth learning first: faulty (worth about 240.2 USD)
-  Flips to always Walk if sound_value goes below about 6,325 USD
+  Flips to always Walk if sound_value goes below about 6,300 USD
 ```
 
 So walk away if the mechanic warns you (`true` is a warning), and buy otherwise. Even after the
