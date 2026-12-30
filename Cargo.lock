@@ -600,9 +600,11 @@ dependencies = [
 name = "omen-types"
 version = "0.1.0"
 dependencies = [
+ "num-bigint",
  "omen-diag",
  "omen-hir",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -4,12 +4,32 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::fmt;
 
-/// Always reduced, with a positive denominator. Operations return `None` on
-/// overflow, which callers report or treat as an unknown value.
+/// Always reduced, with a positive denominator. Operations return `None` only
+/// when the reduced result does not fit, which callers report or treat as an
+/// unknown value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "Parts")]
 pub struct Rational {
     num: i128,
     den: i128,
+}
+
+/// The encoding of a [`Rational`], before its invariants are checked. A module
+/// or a graph may come from elsewhere.
+#[derive(Deserialize)]
+struct Parts {
+    num: i128,
+    den: i128,
+}
+
+impl TryFrom<Parts> for Rational {
+    type Error = &'static str;
+
+    fn try_from(Parts { num, den }: Parts) -> Result<Self, Self::Error> {
+        Rational::new(num, den)
+            .filter(|r| (r.num, r.den) == (num, den))
+            .ok_or("a rational is not in lowest terms with a positive denominator")
+    }
 }
 
 fn gcd(a: u128, b: u128) -> u128 {
@@ -74,22 +94,97 @@ impl Rational {
         Rational { num: self.num.abs(), den: self.den }
     }
 
+    /// Cancels what the denominators share before multiplying. A term may
+    /// still outgrow `i128` when the reduced sum does not, so the sum is wide.
     pub fn add(self, other: Self) -> Option<Self> {
-        let left = self.num.checked_mul(other.den)?;
-        let right = other.num.checked_mul(self.den)?;
-        Self::new(left.checked_add(right)?, self.den.checked_mul(other.den)?)
+        let shared = gcd(self.den as u128, other.den as u128);
+        let (left, right) = (self.den / shared as i128, other.den / shared as i128);
+        let sum = Wide::product(self.num, right).add(Wide::product(other.num, left));
+        // The sum and the unshared parts of the denominators have no factor in
+        // common, so only the shared part can still cancel.
+        let divisor = gcd(sum.div_rem(shared).1, shared);
+        let (num, _) = sum.div_rem(divisor);
+        let den = left.checked_mul(other.den / divisor as i128)?;
+        Some(Rational { num: num.narrow()?, den })
     }
 
     pub fn sub(self, other: Self) -> Option<Self> {
         self.add(other.neg())
     }
 
+    /// Cancels crosswise first, so that only the result itself can overflow.
     pub fn mul(self, other: Self) -> Option<Self> {
-        Self::new(self.num.checked_mul(other.num)?, self.den.checked_mul(other.den)?)
+        let first = gcd(self.num.unsigned_abs(), other.den as u128) as i128;
+        let second = gcd(other.num.unsigned_abs(), self.den as u128) as i128;
+        let num = (self.num / first).checked_mul(other.num / second)?;
+        let den = (self.den / second).checked_mul(other.den / first)?;
+        (num != i128::MIN).then_some(Rational { num, den })
     }
 
     pub fn div(self, other: Self) -> Option<Self> {
-        Self::new(self.num.checked_mul(other.den)?, self.den.checked_mul(other.num)?)
+        let sign = other.num.signum();
+        if sign == 0 {
+            return None;
+        }
+        self.mul(Rational { num: sign * other.den, den: sign * other.num })
+    }
+}
+
+/// A sign and a magnitude of up to 256 bits.
+#[derive(Clone, Copy)]
+struct Wide {
+    negative: bool,
+    high: u128,
+    low: u128,
+}
+
+impl Wide {
+    fn product(a: i128, b: i128) -> Wide {
+        let negative = (a < 0) != (b < 0);
+        let (a, b) = (a.unsigned_abs(), b.unsigned_abs());
+        let split = |v: u128| (v >> 64, v & u128::from(u64::MAX));
+        let ((ah, al), (bh, bl)) = (split(a), split(b));
+        let (middle, carried) = (ah * bl).overflowing_add(al * bh);
+        let (low, over) = (al * bl).overflowing_add(middle << 64);
+        let high = ah * bh + (middle >> 64) + (u128::from(carried) << 64) + u128::from(over);
+        Wide { negative, high, low }
+    }
+
+    /// Products of two `i128` magnitudes are below `2^254`, so their sum fits.
+    fn add(self, other: Wide) -> Wide {
+        if self.negative == other.negative {
+            let (low, over) = self.low.overflowing_add(other.low);
+            let high = self.high + other.high + u128::from(over);
+            return Wide { high, low, ..self };
+        }
+        let flipped = (self.high, self.low) < (other.high, other.low);
+        let (big, small) = if flipped { (other, self) } else { (self, other) };
+        let (low, under) = big.low.overflowing_sub(small.low);
+        let high = big.high - small.high - u128::from(under);
+        Wide { high, low, ..big }
+    }
+
+    /// The quotient, which keeps the sign, and the remainder of the magnitude.
+    /// The divisor is positive and below `2^127`.
+    fn div_rem(self, divisor: u128) -> (Wide, u128) {
+        if self.high == 0 {
+            return (Wide { low: self.low / divisor, ..self }, self.low % divisor);
+        }
+        let high = self.high / divisor;
+        let (mut remainder, mut low) = (self.high % divisor, 0);
+        for bit in (0..128).rev() {
+            remainder = remainder << 1 | (self.low >> bit & 1);
+            if remainder >= divisor {
+                remainder -= divisor;
+                low |= 1 << bit;
+            }
+        }
+        (Wide { high, low, ..self }, remainder)
+    }
+
+    fn narrow(self) -> Option<i128> {
+        let magnitude = i128::try_from(self.low).ok().filter(|_| self.high == 0)?;
+        Some(if self.negative { -magnitude } else { magnitude })
     }
 }
 
@@ -148,6 +243,7 @@ impl fmt::Display for Rational {
 #[cfg(test)]
 mod tests {
     use super::Rational;
+    use num_bigint::BigInt;
 
     fn r(num: i128, den: i128) -> Rational {
         Rational::new(num, den).unwrap()
@@ -172,6 +268,79 @@ mod tests {
         let mut values = [r(1, 2), r(-7, 2), r(1, 3), r(-3, 1), Rational::ZERO];
         values.sort();
         assert_eq!(values, [r(-7, 2), r(-3, 1), Rational::ZERO, r(1, 3), r(1, 2)]);
+    }
+
+    #[test]
+    fn decoding_refuses_what_new_never_builds() {
+        let decode = |num: i128, den: i128| {
+            serde_json::from_str::<Rational>(&format!(r#"{{"num":{num},"den":{den}}}"#))
+        };
+        assert_eq!(decode(-1, 2).unwrap(), r(-1, 2));
+        assert_eq!(decode(0, 1).unwrap(), Rational::ZERO);
+        for (num, den) in [(1, 0), (1, -2), (2, 4), (0, 5), (i128::MIN, 1), (1, i128::MIN)] {
+            assert!(decode(num, den).is_err(), "{num}/{den}");
+        }
+    }
+
+    /// `num / den` in lowest terms, as `new` would give it without a limit.
+    fn reference(num: BigInt, den: BigInt) -> Option<Rational> {
+        if den == BigInt::from(0) {
+            return None;
+        }
+        let (mut a, mut b) = (num.clone(), den.clone());
+        while b != BigInt::from(0) {
+            (a, b) = (b.clone(), a % b);
+        }
+        let divisor = if den < BigInt::from(0) { -abs(a) } else { abs(a) };
+        let (num, den) = (num / &divisor, den / divisor);
+        let fits = |v: &BigInt| i128::try_from(v).ok().filter(|v| *v != i128::MIN);
+        Some(Rational { num: fits(&num)?, den: fits(&den)? })
+    }
+
+    fn abs(value: BigInt) -> BigInt {
+        if value < BigInt::from(0) { -value } else { value }
+    }
+
+    /// Random integers of every size, leaning on the extremes and on shared factors.
+    fn operand(next: &mut impl FnMut() -> u64) -> Rational {
+        let mut integer = || {
+            let wide = i128::from(next()) << 64 | i128::from(next());
+            let near = i128::from(next() % 4);
+            match next() % 6 {
+                0 => near,
+                1 => i128::MAX - near,
+                2 => -i128::MAX + near,
+                3 => 1 << (next() % 127),
+                4 => 720_720i128.pow(1 + (next() % 6) as u32),
+                _ => wide >> (next() % 127),
+            }
+        };
+        loop {
+            if let Some(value) = Rational::new(integer(), integer()) {
+                return value;
+            }
+        }
+    }
+
+    #[test]
+    fn arithmetic_agrees_with_wide_integers() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..5_000 {
+            let (a, b) = (operand(&mut next), operand(&mut next));
+            let (an, ad) = (BigInt::from(a.num), BigInt::from(a.den));
+            let (bn, bd) = (BigInt::from(b.num), BigInt::from(b.den));
+            let both = &ad * &bd;
+            assert_eq!(a.add(b), reference(&an * &bd + &bn * &ad, both.clone()), "{a:?} + {b:?}");
+            assert_eq!(a.sub(b), reference(&an * &bd - &bn * &ad, both.clone()), "{a:?} - {b:?}");
+            assert_eq!(a.mul(b), reference(&an * &bn, both), "{a:?} * {b:?}");
+            assert_eq!(a.div(b), reference(an * bd, ad * bn), "{a:?} / {b:?}");
+        }
     }
 
     #[test]

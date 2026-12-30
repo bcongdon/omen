@@ -9,3 +9,7 @@ rust-version.workspace = true
 omen-diag.workspace = true
 omen-hir.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+num-bigint = "0.4"
+serde_json.workspace = true
