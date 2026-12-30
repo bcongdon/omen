@@ -8,6 +8,9 @@ use crate::memory::Memory;
 
 static MEMORY: Memory = Memory::new();
 
+// SAFETY (`no_mangle` below): these three names are the module's whole ABI, and
+// nothing else in the `wasm32` link defines them.
+
 /// Zero refuses the length or reports exhausted memory.
 #[unsafe(no_mangle)]
 pub extern "C" fn alloc(len: u32) -> u32 {
