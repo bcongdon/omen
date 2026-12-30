@@ -749,7 +749,10 @@ impl<'t> Lower<'t> {
                 let usage = self.usage(&Ty::Nominal(*ty));
                 self.emit(Op::Product { count: order.len() as u32, usage });
             }
-            ExprKind::CheckedNarrow(_) | ExprKind::Lambda { .. } | ExprKind::Error => {
+            ExprKind::CheckedNarrow(_)
+            | ExprKind::Lambda { .. }
+            | ExprKind::Hole
+            | ExprKind::Error => {
                 self.bug(self.home, expr.span, "this is not a value");
             }
         }

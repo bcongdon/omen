@@ -1305,6 +1305,10 @@ impl Parser<'_> {
                 ExprKind::List(self.list(T::RBracket, Self::expr)?)
             }
             T::LBrace => ExprKind::Block(self.block()?),
+            T::Question => {
+                self.bump();
+                ExprKind::Hole
+            }
             T::Pipe | T::OrOr => self.lambda()?,
             T::Ident => match self.text() {
                 "true" => {

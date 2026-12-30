@@ -630,6 +630,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     }
                 }
             }
+            ast::ExprKind::Hole => ExprKind::Hole,
             ast::ExprKind::Error => ExprKind::Error,
         };
         Expr { kind, site, span }

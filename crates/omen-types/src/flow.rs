@@ -9,6 +9,7 @@ use crate::constant::Const;
 use crate::env::{Env, Sig};
 use crate::graph::{EdgeKind, Graph, Input, Node, NodeId, NodeKind};
 use crate::infer::Table;
+use crate::repair::Need;
 use crate::rows::{credal_of, policy_of, rule_name};
 use crate::sources::{Ledger, Owner, marker, uncertain};
 use crate::time::{Base, Clock, Order, Origin, Symbol, Term, Time};
@@ -16,7 +17,7 @@ use crate::ty::{Dom, Ty};
 use omen_diag::{Code, Diagnostic, Span};
 use omen_hir::hir::{
     self, Definition, Expr, ExprKind, LocalId, ModuleId, Param, Pattern, PatternKind, Prim, Scope,
-    SymbolId,
+    SiteId, SymbolId,
 };
 use omen_hir::{Builtin, Standing};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -286,6 +287,10 @@ pub(crate) struct Flow<'c, 'a> {
     observed: BTreeSet<NodeId>,
     /// Laws and events already drawn at each closed address.
     drawn: BTreeMap<String, (Const, String, ModuleId, Span)>,
+    /// What each hole met here has to satisfy.
+    pub needs: BTreeMap<(Owner, SiteId), Need>,
+    /// The key and the two unknown dates of each hole, by index.
+    holes: Vec<((Owner, SiteId), [Term; 2])>,
     /// An exact check, where everything must stay rational and finite.
     exact: bool,
     depth: u32,
@@ -324,6 +329,8 @@ impl<'c, 'a> Flow<'c, 'a> {
             priors: Vec::new(),
             observed: BTreeSet::new(),
             drawn: BTreeMap::new(),
+            needs: BTreeMap::new(),
+            holes: Vec::new(),
             exact,
             depth: 0,
             steps: 0,
@@ -360,6 +367,15 @@ impl<'c, 'a> Flow<'c, 'a> {
         message: &str,
         help: &[&str],
     ) -> bool {
+        for atom in &coordinate.atoms {
+            if let (Some((hole, public)), false) =
+                (self.clock.hole(*atom), self.clock.no_later(*atom, limit))
+            {
+                let need = self.needs.entry(self.holes[hole as usize].0).or_default();
+                let limits = if public { &mut need.public } else { &mut need.happened };
+                limits.insert(self.clock.show_term(limit));
+            }
+        }
         if self.clock.by(coordinate, limit) != Order::Unproved {
             return true;
         }
@@ -651,6 +667,13 @@ impl<'c, 'a> Flow<'c, 'a> {
             }
         }
         if let Some(allowed) = &ty.standing {
+            let atoms = grade.public.atoms.iter();
+            let holes: BTreeSet<u32> =
+                atoms.filter_map(|t| self.clock.hole(*t)).map(|(hole, _)| hole).collect();
+            for hole in holes {
+                let key = self.holes[hole as usize].0;
+                self.needs.entry(key).or_default().only(allowed);
+            }
             let source = grade
                 .sources
                 .iter()
@@ -927,8 +950,30 @@ impl<'c, 'a> Flow<'c, 'a> {
                 let empty = || Val::leaf(Grade::default());
                 Val::Product(values.into_iter().map(|v| v.unwrap_or_else(empty)).collect())
             }
+            ExprKind::Hole => self.hole(expr),
             _ => Val::leaf(Grade::default()),
         }
+    }
+
+    /// A value with unknown dates. Each limit they meet is what the hole needs.
+    fn hole(&mut self, expr: &Expr) -> Val {
+        let key = (self.frame.owner, expr.site);
+        let known = self.holes.iter().find(|(k, _)| *k == key).map(|(_, dates)| *dates);
+        let [happened, public] = known.unwrap_or_else(|| {
+            let index = self.holes.len() as u32;
+            let mut date = |public| {
+                let origin = Origin::Hole { index, public };
+                self.clock.symbol(Symbol { name: "the hole".into(), origin, lo: None, hi: None })
+            };
+            let dates = [date(false), date(true)];
+            self.holes.push((key, dates));
+            self.needs.entry(key).or_default();
+            dates
+        });
+        let grade = Grade { open: true, ..Grade::default() };
+        let grade = grade.at(Time::at(happened), Time::at(public));
+        let term = (self.frame.table.ty(expr).base() == Ty::Date).then_some(public);
+        Val::Leaf { grade, term }
     }
 
     /// Gives a computed scalar a node of its own, so the graph shows its name.
@@ -1374,9 +1419,12 @@ impl<'c, 'a> Flow<'c, 'a> {
         let past = self.clock.opaque();
         let ticks = [day, earlier].map(|t| t.map(|t| t.base));
         let first = self.clock.symbols.len() as u32;
-        let shift = |value: &mut Val, to: Option<Term>| {
+        let shift = |value: &mut Val, to: Option<Term>, clock: &Clock| {
             let tick = |base: Base| ticks.contains(&Some(base));
-            let made = |base: Base| matches!(base, Base::Sym(id) if id >= first);
+            let made = |base: Base| {
+                matches!(base, Base::Sym(id) if id >= first)
+                    && clock.hole(Term { base, days: 0 }).is_none()
+            };
             let map = |t: Term| match t.base {
                 base if tick(base) => to.and_then(|to| to.shift(t.days)),
                 base if made(base) => Some(past),
@@ -1396,7 +1444,7 @@ impl<'c, 'a> Flow<'c, 'a> {
             self.frame.locals[params[1].0 as usize] = Some(item.clone());
             result = self.eval(body, &inner);
             let mut next = result.clone();
-            shift(&mut next, earlier);
+            shift(&mut next, earlier, &self.clock);
             let next = Val::join(state.clone(), through(next));
             if next == state {
                 break;
@@ -1408,7 +1456,7 @@ impl<'c, 'a> Flow<'c, 'a> {
                 break;
             }
         }
-        shift(&mut result, range.map(|(_, hi)| hi));
+        shift(&mut result, range.map(|(_, hi)| hi), &self.clock);
         let after = Val::join(start, result);
         let mut total = after.total().with(&length);
         total.deps.insert(entry);
@@ -1490,7 +1538,7 @@ impl<'c, 'a> Flow<'c, 'a> {
                         if matches!(&callee.kind, ExprKind::Builtin(b) if b.name() == "Categorical"))
             }
             _ => false,
-        };
+        } && !matches!(law.kind, ExprKind::Hole);
         if continuous && self.exact {
             self.simulated(law.span, "a draw from this law has infinitely many outcomes");
         }

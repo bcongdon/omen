@@ -90,6 +90,7 @@ fn body(s: S) -> Int {
     } +
         1;
     let type = data;
+    let hole: USD = ?;
     x
 }
 report first = body(1);

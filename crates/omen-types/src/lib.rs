@@ -9,6 +9,7 @@
 //!    introduced sources, effect rows, how often a policy acts, use-once values.
 //! 3. `flow` evaluates each root abstractly. It tracks sources, two-coordinate
 //!    epochs and policy links, and builds the dependency graph.
+//! 4. `repair` describes holes and tries names that could fill them.
 
 mod check;
 mod constant;
@@ -21,12 +22,13 @@ mod graph;
 mod infer;
 mod linear;
 mod rational;
+mod repair;
 mod rows;
 mod sources;
 mod time;
 mod ty;
 
-pub use check::{Checked, Typed, check, typed};
+pub use check::{Checked, Typed, check};
 pub use constant::{Const, parse_date, show_date};
 pub use credal::CredalSet;
 pub use feasible::{Constraint, Overflow, feasible};

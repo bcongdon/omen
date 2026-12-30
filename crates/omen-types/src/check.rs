@@ -7,14 +7,15 @@ use crate::flow::{Flow, Tables, guard_bounds};
 use crate::graph::Graph;
 use crate::infer::{Body, Table};
 use crate::linear::Linear;
+use crate::repair::{Bodies, Gap, Needs, suggest};
 use crate::rows::{Row, Rows};
 use crate::sources::{Introductions, Ledger, Owner, Source, magnitudes, uncertain};
 use crate::ty::Ty;
 use omen_diag::{Code, Diagnostic, Phase, SourceMap, Span, sort_diagnostics};
 use omen_hir::Standing;
 use omen_hir::hir::{
-    Definition, Expr, ExprKind, LocalId, ModuleId, Param, Program, Root, RootKind, Scope, SymbolId,
-    Usage,
+    Definition, Expr, ExprKind, LocalId, ModuleId, Param, Program, Root, RootKind, Scope, SiteId,
+    SymbolId, Usage,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -72,13 +73,21 @@ impl Typed {
 
 /// Runs the full static checker over a resolved program.
 pub fn check(entry: &str, files: &BTreeMap<String, String>) -> Checked {
-    typed(omen_hir::check(entry, files))
+    let (mut checked, gaps, graded) = examine(omen_hir::check(entry, files));
+    if graded {
+        suggest(entry, files, &mut checked, &gaps);
+    }
+    checked
 }
 
-pub fn typed(front: omen_hir::Checked) -> Checked {
+/// Checks without suggesting names. Also returns the places where a name could
+/// help, and whether timing was checked, which needs well-typed bodies.
+pub(crate) fn examine(front: omen_hir::Checked) -> (Checked, Vec<Gap>, bool) {
     let omen_hir::Checked { program, mut diagnostics, sources } = front;
-    let Some(program) = program else { return Checked { typed: None, diagnostics, sources } };
-    let (parts, mut found) = run(&program, &sources);
+    let Some(program) = program else {
+        return (Checked { typed: None, diagnostics, sources }, Vec::new(), false);
+    };
+    let Ran { parts, diagnostics: mut found, gaps, graded } = run(&program, &sources);
     diagnostics.append(&mut found);
     let mut seen: Vec<Diagnostic> = Vec::new();
     for d in diagnostics {
@@ -89,7 +98,7 @@ pub fn typed(front: omen_hir::Checked) -> Checked {
     sort_diagnostics(&mut seen);
     let failed = seen.iter().any(Diagnostic::is_error);
     let typed = parts.filter(|_| !failed).map(|parts| parts(program));
-    Checked { typed, diagnostics: seen, sources }
+    (Checked { typed, diagnostics: seen, sources }, gaps, graded)
 }
 
 fn failed(diagnostics: &[Diagnostic]) -> bool {
@@ -104,7 +113,14 @@ struct Driver<'a> {
     diagnostics: Vec<Diagnostic>,
 }
 
-fn run(program: &Program, sources: &SourceMap) -> (Option<Assemble>, Vec<Diagnostic>) {
+struct Ran {
+    parts: Option<Assemble>,
+    diagnostics: Vec<Diagnostic>,
+    gaps: Vec<Gap>,
+    graded: bool,
+}
+
+fn run(program: &Program, sources: &SourceMap) -> Ran {
     let count = program.symbols.len();
     let env = Env { hir: program, sources, sigs: vec![Sig::Unknown; count] };
     let mut driver = Driver { env, tables: BTreeMap::new(), diagnostics: Vec::new() };
@@ -167,6 +183,7 @@ fn run(program: &Program, sources: &SourceMap) -> (Option<Assemble>, Vec<Diagnos
     ledger.declarations(&env);
     let mut introductions = Introductions::new(count);
     let mut rows = Rows::new(&env);
+    let mut needs = Needs::new();
     for id in &program.order {
         let symbol = program.symbol(*id);
         let body = body_of(&symbol.def);
@@ -185,7 +202,8 @@ fn run(program: &Program, sources: &SourceMap) -> (Option<Assemble>, Vec<Diagnos
         }
         rows.define(*id);
         if let Some(body) = body {
-            linear_body(&env, &tables[&Owner::Symbol(*id)], *id, body, &mut diagnostics);
+            let held = linear_body(&env, &tables[&Owner::Symbol(*id)], *id, body, &mut diagnostics);
+            owed(&mut needs, Owner::Symbol(*id), held);
         }
     }
     for provide in &program.provides {
@@ -226,16 +244,19 @@ fn run(program: &Program, sources: &SourceMap) -> (Option<Assemble>, Vec<Diagnos
         };
         linear.unrestricted(tables[&owner].ty(&root.value), root.value.span, what);
         inside.append(&mut linear.diagnostics);
+        owed(&mut needs, owner, linear.held);
     }
     diagnostics.append(&mut rows.diagnostics);
 
     // Grading needs well-typed definitions.
     let mut graphs: Vec<Option<Graph>> = Vec::new();
-    if !failed(&diagnostics) {
+    let graded = !failed(&diagnostics);
+    let bodies = Bodies { env: &env, tables: &tables, rows: &rows };
+    if graded {
         let cx = Tables { env: &env, ledger: &ledger, tables: &tables, now_lo, now_hi };
         let mut alone = Vec::new();
         for id in &program.order {
-            isolated(&cx, *id, &mut alone);
+            isolated(&cx, *id, &mut alone, &mut needs);
         }
         let (errors, warnings): (Vec<_>, Vec<_>) =
             alone.into_iter().partition(Diagnostic::is_error);
@@ -251,10 +272,12 @@ fn run(program: &Program, sources: &SourceMap) -> (Option<Assemble>, Vec<Diagnos
             let mut flow = Flow::new(&cx, owner, root.module, &root.scope, exact);
             flow.root(&root.value, &root.id);
             inside.append(&mut flow.diagnostics);
+            merge(&mut needs, flow.needs);
             let kept = !matches!(root.kind, RootKind::Reject { .. });
             graphs.push(kept.then_some(flow.graph));
         }
         diagnostics.extend(errors);
+        bodies.report(&needs, graded, &mut diagnostics, &mut inside);
         let sound = !failed(&diagnostics);
         for (root, inside) in program.roots.iter().zip(inside) {
             match root.kind {
@@ -269,6 +292,7 @@ fn run(program: &Program, sources: &SourceMap) -> (Option<Assemble>, Vec<Diagnos
         }
         diagnostics.extend(warnings);
     } else {
+        bodies.report(&needs, graded, &mut diagnostics, &mut inside);
         for (root, inside) in program.roots.iter().zip(inside) {
             if !matches!(root.kind, RootKind::Reject { .. }) {
                 diagnostics.extend(inside);
@@ -302,6 +326,7 @@ fn run(program: &Program, sources: &SourceMap) -> (Option<Assemble>, Vec<Diagnos
             _ => {}
         }
     }
+    let gaps = bodies.gaps(&diagnostics);
     let rows = rows.rows;
     let introductions = introductions.0.into_iter().map(|set| set.into_keys().collect()).collect();
     let assemble: Assemble = Box::new(move |program| Typed {
@@ -320,7 +345,19 @@ fn run(program: &Program, sources: &SourceMap) -> (Option<Assemble>, Vec<Diagnos
         usages,
         graphs,
     });
-    (Some(assemble), diagnostics)
+    Ran { parts: Some(assemble), diagnostics, gaps, graded }
+}
+
+fn merge(needs: &mut Needs, more: Needs) {
+    for (key, need) in more {
+        needs.entry(key).or_default().merge(need);
+    }
+}
+
+fn owed(needs: &mut Needs, owner: Owner, held: BTreeMap<SiteId, Vec<String>>) {
+    for (site, held) in held {
+        needs.entry((owner, site)).or_default().held = held;
+    }
 }
 
 fn unsourced(env: &Env<'_>, module: ModuleId, span: Span, message: &str) -> Diagnostic {
@@ -337,7 +374,7 @@ fn result_type(sig: &Sig) -> Option<Ty> {
     })
 }
 
-fn body_of(def: &Definition) -> Option<&Expr> {
+pub(crate) fn body_of(def: &Definition) -> Option<&Expr> {
     match def {
         Definition::Const { value, .. } => Some(value),
         Definition::Fn(f) => Some(&f.body),
@@ -362,7 +399,7 @@ fn linear_body(
     id: SymbolId,
     body: &Expr,
     diagnostics: &mut Vec<Diagnostic>,
-) {
+) -> BTreeMap<SiteId, Vec<String>> {
     let symbol = env.hir.symbol(id);
     let mut linear = Linear::new(env, table, &symbol.scope, symbol.module);
     let params: Vec<LocalId> = params_of(&symbol.def).iter().map(|p| p.local).collect();
@@ -381,9 +418,10 @@ fn linear_body(
         }
     }
     diagnostics.append(&mut linear.diagnostics);
+    linear.held
 }
 
-fn isolated(cx: &Tables<'_, '_>, id: SymbolId, out: &mut Vec<Diagnostic>) {
+fn isolated(cx: &Tables<'_, '_>, id: SymbolId, out: &mut Vec<Diagnostic>, needs: &mut Needs) {
     let symbol = cx.env.hir.symbol(id);
     let Some(body) = body_of(&symbol.def) else { return };
     let ret = match &symbol.def {
@@ -396,6 +434,7 @@ fn isolated(cx: &Tables<'_, '_>, id: SymbolId, out: &mut Vec<Diagnostic>) {
     let mut flow = Flow::new(cx, owner, symbol.module, &symbol.scope, false);
     flow.isolated(params_of(&symbol.def), body, ret);
     out.append(&mut flow.diagnostics);
+    merge(needs, flow.needs);
 }
 
 /// Compares the errors inside a reject block with the one it expects.

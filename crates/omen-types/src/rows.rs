@@ -149,7 +149,7 @@ impl<'c, 'a> Rows<'c, 'a> {
     }
 
     /// Labels a written row allows, with `DataOf` expanded.
-    fn allowed(&self, needs: &[Effect]) -> Row {
+    pub fn allowed(&self, needs: &[Effect]) -> Row {
         let mut row = Row::new();
         for effect in needs {
             let label = match (effect.label, effect.index) {

@@ -53,6 +53,7 @@ fn body(s: S) -> Int {
     let w = { x };
     let y = if a <= b { 1 } else { if a >= b { 2 } else { { 3 } } } + 1;
     let type = data;
+    let hole: USD = ?;
     x
 }
 report first = body(1);

@@ -528,6 +528,7 @@ impl Formatter<'_> {
                 Doc::Concat((0..parts).map(|_| self.token()).collect())
             }
             ExprKind::Str(_) | ExprKind::Bool(_) => self.token(),
+            ExprKind::Hole => docs![self.token()],
             ExprKind::Unit => docs![self.token(), self.token()],
             ExprKind::Paren(inner) if hugs(inner) => {
                 docs![self.token(), self.expr(inner), self.token()]

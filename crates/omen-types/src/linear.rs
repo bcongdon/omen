@@ -5,7 +5,8 @@ use crate::infer::Table;
 use crate::ty::Ty;
 use omen_diag::{Code, Diagnostic, Span};
 use omen_hir::hir::{
-    Definition, Expr, ExprKind, LocalId, ModuleId, Pattern, PatternKind, Scope, SymbolId, Usage,
+    Definition, Expr, ExprKind, LocalId, ModuleId, Pattern, PatternKind, Scope, SiteId, SymbolId,
+    Usage,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 enum State {
     Live,
     Moved(Span),
+    /// Live when this hole was reached, which may use it up or leave it.
+    Open(SiteId),
 }
 
 pub(crate) struct Linear<'c, 'a> {
@@ -25,6 +28,8 @@ pub(crate) struct Linear<'c, 'a> {
     outside: BTreeMap<LocalId, &'static str>,
     /// One report per resource.
     reported: BTreeSet<LocalId>,
+    /// What only this hole is left to use up.
+    pub held: BTreeMap<SiteId, Vec<String>>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -42,6 +47,7 @@ impl<'c, 'a> Linear<'c, 'a> {
             live: BTreeMap::new(),
             outside: BTreeMap::new(),
             reported: BTreeSet::new(),
+            held: BTreeMap::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -101,6 +107,9 @@ impl<'c, 'a> Linear<'c, 'a> {
     fn close(&mut self, locals: &[LocalId]) {
         for id in locals {
             let state = self.live.remove(id);
+            if let Some(State::Open(hole)) = state {
+                self.owe(hole, *id);
+            }
             if state == Some(State::Live)
                 && self.usage(*id) == Usage::Linear
                 && self.reported.insert(*id)
@@ -120,6 +129,13 @@ impl<'c, 'a> Linear<'c, 'a> {
                     },
                 );
             }
+        }
+    }
+
+    fn owe(&mut self, hole: SiteId, id: LocalId) {
+        if self.usage(id) == Usage::Linear {
+            let owed = format!("{}: {}", self.name(id), self.env.show(self.table.local(id)));
+            self.held.entry(hole).or_default().push(owed);
         }
     }
 
@@ -161,7 +177,7 @@ impl<'c, 'a> Linear<'c, 'a> {
                     );
                 }
             }
-            Some(State::Live) if moves => {
+            Some(State::Live | State::Open(_)) if moves => {
                 self.live.insert(id, State::Moved(span));
             }
             _ => {}
@@ -230,6 +246,10 @@ impl<'c, 'a> Linear<'c, 'a> {
     fn expr(&mut self, expr: &Expr) {
         match &expr.kind {
             ExprKind::Local(id) => self.access(*id, expr.span, true),
+            ExprKind::Hole => {
+                let unused = self.live.values_mut().filter(|s| !matches!(s, State::Moved(_)));
+                unused.for_each(|state| *state = State::Open(expr.site));
+            }
             ExprKind::Field { base, name } => {
                 self.read(base);
                 if self.env.usage(self.table.ty(expr)) != Usage::Unrestricted {
@@ -328,7 +348,20 @@ impl<'c, 'a> Linear<'c, 'a> {
                 Some(State::Moved(span)) => Some(*span),
                 _ => None,
             });
-            let Some(moved) = moved else { continue };
+            let open: Vec<SiteId> = ends
+                .iter()
+                .filter_map(|(end, _)| match end.get(&id) {
+                    Some(State::Open(hole)) => Some(*hole),
+                    _ => None,
+                })
+                .collect();
+            let Some(moved) = moved else {
+                if let Some(hole) = open.last() {
+                    self.live.insert(id, State::Open(*hole));
+                }
+                continue;
+            };
+            open.into_iter().for_each(|hole| self.owe(hole, id));
             let kept = ends.iter().find(|(end, _)| end.get(&id) == Some(&State::Live));
             if let Some((_, branch)) = kept {
                 if self.usage(id) == Usage::Linear && self.reported.insert(id) {

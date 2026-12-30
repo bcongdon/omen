@@ -421,6 +421,8 @@ pub enum ExprKind {
         lhs: Box<Expr>,
         rhs: Box<Expr>,
     },
+    /// `?`, an expression still to be written.
+    Hole,
     /// Placeholder for text that did not parse. Always accompanied by a diagnostic.
     Error,
 }
@@ -504,7 +506,7 @@ impl ExprKind {
         use ExprKind::*;
         let list = |items: &[Expr]| items.iter().map(|e| e.depth).max().unwrap_or(0);
         match self {
-            Path(_) | Number(_) | Str(_) | Bool(_) | Unit | Error => 0,
+            Path(_) | Number(_) | Str(_) | Bool(_) | Unit | Hole | Error => 0,
             Update { variance, .. } => variance.as_ref().map_or(0, |v| v.depth),
             Paren(e)
             | Lambda { body: e, .. }

@@ -75,6 +75,11 @@ pub(crate) enum Origin {
     Loop,
     /// A date this analysis cannot follow.
     Opaque,
+    /// When the hole with this index has happened, or is public.
+    Hole {
+        index: u32,
+        public: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -116,6 +121,15 @@ impl Clock {
             lo: None,
             hi: None,
         })
+    }
+
+    /// The hole a date belongs to, and whether it is about being public.
+    pub fn hole(&self, term: Term) -> Option<(u32, bool)> {
+        let Base::Sym(id) = term.base else { return None };
+        match self.symbols[id as usize].origin {
+            Origin::Hole { index, public } => Some((index, public)),
+            _ => None,
+        }
     }
 
     fn bounds(&self, base: Base) -> (Option<Term>, Option<Term>) {
@@ -160,7 +174,9 @@ impl Clock {
             return Order::Unproved;
         }
         let is_param = |t: Term| match t.base {
-            Base::Sym(id) => self.symbols[id as usize].origin == Origin::Param,
+            Base::Sym(id) => {
+                matches!(self.symbols[id as usize].origin, Origin::Param | Origin::Hole { .. })
+            }
             _ => false,
         };
         let mut result = Order::Proved;

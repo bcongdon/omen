@@ -258,6 +258,7 @@ impl Lexer<'_> {
             b';' => Semi,
             b':' => Colon,
             b'.' => Dot,
+            b'?' => Question,
             _ => return self.invalid(start),
         };
         self.pos += 1;

@@ -374,6 +374,7 @@ impl Expr {
             | Builtin(_)
             | ReadData(_)
             | CheckedNarrow(_)
+            | Hole
             | Error => Vec::new(),
             Field { base, .. } => vec![base],
             Call { callee, args } => std::iter::once(&**callee).chain(args).collect(),
@@ -476,6 +477,8 @@ pub enum ExprKind {
         ty: SymbolId,
         fields: Vec<(String, Expr)>,
     },
+    /// `?`. Its type, timing and other limits come from its place.
+    Hole,
     /// Already reported.
     Error,
 }

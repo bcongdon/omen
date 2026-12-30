@@ -14,7 +14,7 @@ use omen_hir::hir::{
     self, Arm, CaseOrigin, Definition, Expr, ExprKind, LocalId, ModuleId, Pattern, PatternKind,
     Prim, Scope, SiteId, SymbolId, TypeHead, Usage,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Types of every expression site and local in one scope.
 #[derive(Clone, Debug, Default)]
@@ -25,6 +25,8 @@ pub struct Table {
     pub consts: Vec<Option<Const>>,
     /// Updates whose posterior has no closed form.
     pub sampled: BTreeSet<SiteId>,
+    /// Holes, with the type their place asks for.
+    pub holes: BTreeMap<SiteId, Option<Ty>>,
 }
 
 impl Table {
@@ -51,6 +53,7 @@ pub(crate) struct Body<'e, 'a> {
     /// Bounds implied by the branches around the current expression.
     facts: Vec<(Place, Interval)>,
     sampled: BTreeSet<SiteId>,
+    holes: BTreeMap<SiteId, Option<Ty>>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -82,12 +85,36 @@ fn place(expr: &Expr) -> Option<Place> {
     }
 }
 
+/// Whether a value of type `from` can be used as `to` without a proof.
+pub(crate) fn fits(from: &Ty, to: &Ty) -> bool {
+    match (from, to) {
+        (Ty::Error | Ty::Hole, _) | (_, Ty::Error | Ty::Hole) => true,
+        (a, b) if a == b => true,
+        (Ty::Date, Ty::Event) => true,
+        (Ty::Prob(a), Ty::Prob(b)) => a.join(*b).is_some(),
+        (_, Ty::Prob(_) | Ty::Refined(..) | Ty::Int) => false,
+        (_, Ty::Num(b, dim)) => {
+            from.number().is_some_and(|(a, d)| d == *dim && a.join(*b).is_some())
+        }
+        (Ty::List(a), Ty::List(b))
+        | (Ty::Option(a), Ty::Option(b))
+        | (Ty::Dist(a), Ty::Dist(b))
+        | (Ty::Record(a), Ty::Record(b)) => fits(a, b),
+        (Ty::Vec(a, n), Ty::Vec(b, m)) => n == m && fits(a, b),
+        (Ty::By(a, b), Ty::By(c, d)) | (Ty::Map(a, b), Ty::Map(c, d)) => fits(a, c) && fits(b, d),
+        (Ty::Tuple(a), Ty::Tuple(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| fits(a, b))
+        }
+        _ => false,
+    }
+}
+
 /// Whether an expression is a closed constant payload: literals, arithmetic
 /// and constructors. The error is the first part that is not.
 pub(crate) fn closed(expr: &Expr) -> Result<(), &Expr> {
     match &expr.kind {
         ExprKind::Unit | ExprKind::Bool(_) | ExprKind::Number { .. } | ExprKind::Str(_) => Ok(()),
-        ExprKind::Error => Ok(()),
+        ExprKind::Error | ExprKind::Hole => Ok(()),
         ExprKind::Builtin(b) if matches!(b.kind(), omen_hir::BuiltinKind::Constructor { .. }) => {
             Ok(())
         }
@@ -122,6 +149,7 @@ impl<'e, 'a> Body<'e, 'a> {
             locals: vec![None; scope.locals.len()],
             facts: Vec::new(),
             sampled: BTreeSet::new(),
+            holes: BTreeMap::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -129,8 +157,12 @@ impl<'e, 'a> Body<'e, 'a> {
     pub fn finish(self) -> (Table, Vec<Diagnostic>) {
         let consts = self.infos.iter().map(|i| i.as_ref().and_then(|i| i.konst.clone())).collect();
         let types = |infos: Vec<Option<Info>>| infos.into_iter().map(|i| i.map(|i| i.ty)).collect();
-        let (exprs, locals) = (types(self.infos), types(self.locals));
-        let table = Table { exprs, locals, consts, sampled: self.sampled };
+        let mut exprs: Vec<Option<Ty>> = types(self.infos);
+        let locals = types(self.locals);
+        for (site, want) in &self.holes {
+            exprs[site.0 as usize] = want.clone().or(Some(Ty::Error));
+        }
+        let table = Table { exprs, locals, consts, sampled: self.sampled, holes: self.holes };
         (table, self.diagnostics)
     }
 
@@ -279,36 +311,10 @@ impl<'e, 'a> Body<'e, 'a> {
                 return Info { ty: want.clone(), ..info };
             }
         }
-        if self.fits(&info.ty, want) {
+        if fits(&info.ty, want) {
             return info;
         }
         self.mismatch(want, &info.ty, expr.span)
-    }
-
-    /// Whether a value of type `from` can be used as `to` without a proof.
-    fn fits(&self, from: &Ty, to: &Ty) -> bool {
-        match (from, to) {
-            (Ty::Error | Ty::Hole, _) | (_, Ty::Error | Ty::Hole) => true,
-            (a, b) if a == b => true,
-            (Ty::Date, Ty::Event) => true,
-            (Ty::Prob(a), Ty::Prob(b)) => a.join(*b).is_some(),
-            (_, Ty::Prob(_) | Ty::Refined(..) | Ty::Int) => false,
-            (_, Ty::Num(b, dim)) => {
-                from.number().is_some_and(|(a, d)| d == *dim && a.join(*b).is_some())
-            }
-            (Ty::List(a), Ty::List(b))
-            | (Ty::Option(a), Ty::Option(b))
-            | (Ty::Dist(a), Ty::Dist(b))
-            | (Ty::Record(a), Ty::Record(b)) => self.fits(a, b),
-            (Ty::Vec(a, n), Ty::Vec(b, m)) => n == m && self.fits(a, b),
-            (Ty::By(a, b), Ty::By(c, d)) | (Ty::Map(a, b), Ty::Map(c, d)) => {
-                self.fits(a, c) && self.fits(b, d)
-            }
-            (Ty::Tuple(a), Ty::Tuple(b)) => {
-                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.fits(a, b))
-            }
-            _ => false,
-        }
     }
 
     /// The least type both sides fit, if any.
@@ -336,6 +342,18 @@ impl<'e, 'a> Body<'e, 'a> {
                 Ty::Num(a.join(b)?, dim)
             }
         })
+    }
+
+    /// Tells a hole, or a branch that ends in one, what its place asks for.
+    fn wanted(&mut self, expr: &Expr, want: &Ty) {
+        match &expr.kind {
+            ExprKind::Hole if !want.is_error() && !want.has(&|t| *t == Ty::Hole) => {
+                self.holes.entry(expr.site).or_default().get_or_insert_with(|| want.clone());
+            }
+            ExprKind::Block { result, .. } => self.wanted(result, want),
+            ExprKind::Case { arms, .. } => arms.iter().for_each(|a| self.wanted(&a.body, want)),
+            _ => {}
+        }
     }
 
     /// Joins the types of two alternatives, letting a literal zero take a unit.
@@ -386,6 +404,11 @@ impl<'e, 'a> Body<'e, 'a> {
     fn infer_inner(&mut self, expr: &Expr, hint: Option<&Ty>) -> Info {
         let span = expr.span;
         match &expr.kind {
+            ExprKind::Hole => {
+                self.holes.entry(expr.site).or_insert(None);
+                hint.into_iter().for_each(|want| self.wanted(expr, want));
+                self.env.info(Ty::Error)
+            }
             ExprKind::Error => self.env.info(Ty::Error),
             ExprKind::Unit => self.constant(Ty::Unit, Const::Unit),
             ExprKind::Bool(value) => self.constant(Ty::Bool, Const::Bool(*value)),
@@ -750,6 +773,13 @@ impl<'e, 'a> Body<'e, 'a> {
     fn arithmetic(&mut self, op: Prim, args: &[Expr], span: Span) -> Info {
         let a = self.infer(&args[0], None);
         let b = self.infer(&args[1], None);
+        if matches!(op, Prim::Add | Prim::Sub) {
+            // A date moves by days. Everything else adds to its own kind.
+            let days = Ty::quantity(Unit::Days);
+            let other = |ty: &Ty| if ty.base() == Ty::Date { days.clone() } else { ty.base() };
+            self.wanted(&args[0], &if op == Prim::Sub { b.ty.base() } else { other(&b.ty) });
+            self.wanted(&args[1], &other(&a.ty));
+        }
         if a.ty.is_error() || b.ty.is_error() {
             return self.env.info(Ty::Error);
         }
@@ -848,6 +878,7 @@ impl<'e, 'a> Body<'e, 'a> {
     fn compare(&mut self, op: Prim, args: &[Expr], _span: Span) -> Info {
         let a = self.infer(&args[0], None);
         let b = self.infer(&args[1], Some(&a.ty.base()));
+        self.wanted(&args[0], &b.ty.base());
         if a.ty.is_error() || b.ty.is_error() {
             return self.env.info(Ty::Error);
         }
@@ -944,6 +975,10 @@ impl<'e, 'a> Body<'e, 'a> {
         let Some((ty, _)) = joined else {
             return self.fail(Code::EType, span, "This `match` has no arms.", "no result");
         };
+        if let Some(known) = infos.iter().map(|i| &i.ty).find(|ty| !ty.is_error()) {
+            let known = known.base();
+            arms.iter().for_each(|a| self.wanted(&a.body, &known));
+        }
         let iv = infos.iter().map(|i| i.iv).reduce(Interval::hull).unwrap_or_default();
         let konst = match (&on.konst, origin) {
             // Constant conditions keep refinements provable, for example `if 1 > 0`.
@@ -1308,7 +1343,7 @@ impl<'e, 'a> Body<'e, 'a> {
                 return Some(id);
             }
         }
-        if !matches!(expr.kind, ExprKind::Error) {
+        if !matches!(expr.kind, ExprKind::Error | ExprKind::Hole) {
             let what = kind.describe();
             let message = format!("This must name {what} directly.");
             self.fail(Code::EType, expr.span, message, &format!("expected {what}"));
@@ -1502,7 +1537,7 @@ impl<'e, 'a> Body<'e, 'a> {
                 return self.report(Code::EType, log.span, message, "not a log", |d| d.help(help));
             }
         };
-        if !self.fits(&item, &observed) {
+        if !fits(&item, &observed) {
             return self.mismatch(&Ty::list(observed), &log_info.ty, log.span);
         }
         let dom = item.number().map_or(Dom::Any, |(dom, _)| dom);
@@ -2189,9 +2224,9 @@ impl<'e, 'a> Body<'e, 'a> {
             }
         }
         if let Some(Sig::Cell { param, ret: action }) = policy.map(|p| self.env.sig(p).clone()) {
-            if !self.fits(&param, &params[1]) {
+            if !fits(&param, &params[1]) {
                 self.mismatch(&param, &params[1], args[2].span);
-            } else if !self.fits(&ret, &action) {
+            } else if !fits(&ret, &action) {
                 self.mismatch(&action, &ret, args[2].span);
             }
         }
@@ -2240,7 +2275,7 @@ impl<'e, 'a> Body<'e, 'a> {
                 // A start such as `None` takes its element type from the step.
                 let open = acc.has(&|t| *t == Ty::Hole)
                     && self.join(&acc, &result.ty).is_some_and(|joined| joined.base() != acc);
-                if start.ty.is_error() || !open && self.fits(&result.ty, &acc) {
+                if start.ty.is_error() || !open && fits(&result.ty, &acc) {
                     self.infos[args[2].site.0 as usize] = Some(self.env.info(acc.clone()));
                     return self.env.info(acc);
                 }
