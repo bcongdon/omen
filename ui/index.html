@@ -12,15 +12,15 @@
 <body>
 <header>
   <h1><img src="icon.svg" alt="" width="22" height="22">Omen</h1>
-  <label class="field model"><span>Model</span><select id="model"></select></label>
-  <label class="field"><span>As of</span><input id="asof" type="date" value="2030-01-01" required></label>
+  <label class="field model" title="Model"><span>Model</span><select id="model"></select></label>
+  <label class="field asof" title="As of"><span>As of</span><input id="asof" type="date" value="2030-01-01" required></label>
   <fieldset class="field" id="worlds"><legend>Worlds</legend>
     <label><input type="radio" name="worlds" value="1000"><span>1k</span></label>
     <label><input type="radio" name="worlds" value="5000" checked><span>5k</span></label>
     <label><input type="radio" name="worlds" value="10000"><span>10k</span></label>
   </fieldset>
   <label class="field seed"><span>Seed</span><input id="seed" inputmode="numeric" pattern="[0-9]+" value="0"></label>
-  <div class="field data" id="data" role="group" aria-label="Data JSON"><span>Data JSON</span>
+  <div class="field data" id="data" role="group" aria-label="Data JSON"><span>Data<i> JSON</i></span>
     <button id="data-pick" title="Use a snapshot file, as `omen run --data` does">Choose…</button>
     <input id="data-file" type="file" accept=".json,application/json" aria-label="Data JSON file" hidden>
   </div>

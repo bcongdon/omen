@@ -45,7 +45,7 @@ h1 { display: flex; align-items: center; gap: 7px; font-size: 17px; font-weight:
 #worlds label { cursor: pointer; } #worlds input { position: absolute; opacity: 0; } #worlds span { display: block; padding: 3px 10px; border: 1px solid var(--line2); margin-left: -1px; }
 #worlds { gap: 0; } #worlds legend { margin-right: 8px; display: contents; } #worlds label:first-of-type span { border-radius: 7px 0 0 7px; margin-left: 7px; } #worlds label:last-child span { border-radius: 0 7px 7px 0; }
 #worlds :checked + span { background: var(--ink); color: var(--surface); border-color: var(--ink); } #worlds :focus-visible + span { outline: 2px solid var(--accent); }
-#data-row { order: 1; flex-basis: 100%; display: flex; align-items: center; gap: 8px; min-width: 0; } .loaded { overflow: hidden; text-overflow: ellipsis; color: color-mix(in srgb, var(--fact) 75%, var(--ink)); } #data-clear { height: 24px; min-height: 0; padding: 0 7px; } #data-row label { margin-left: 8px; white-space: nowrap; display: flex; align-items: center; gap: 5px; color: var(--ink2); cursor: pointer; } #data-row input { height: auto; accent-color: var(--accent); }
+.data i { font-style: normal; } #data-row { order: 1; flex-basis: 100%; display: flex; align-items: center; gap: 8px; min-width: 0; } .loaded { overflow: hidden; text-overflow: ellipsis; color: color-mix(in srgb, var(--fact) 75%, var(--ink)); } #data-clear { height: 24px; min-height: 0; padding: 0 7px; } #data-row label { margin-left: 8px; white-space: nowrap; display: flex; align-items: center; gap: 5px; color: var(--ink2); cursor: pointer; } #data-row input { height: auto; accent-color: var(--accent); }
 .actions { display: flex; gap: 6px; }
 /* The status changes ten times a second, so its text must not decide where the bar wraps. */
 .end { flex: 1 1 310px; min-width: 0; display: flex; align-items: center; gap: 6px; }
@@ -56,6 +56,7 @@ h1 { display: flex; align-items: center; gap: 7px; font-size: 17px; font-weight:
 @keyframes beat { to { opacity: .25; } }
 
 @media (max-width: 1600px) { body > header { column-gap: 9px; } .model > span { position: absolute; clip-path: inset(50%); } .model select { max-width: 180px; } }
+@media (max-width: 1439px) { body > header { column-gap: 7px; padding-inline: 10px; } .asof > span { position: absolute; clip-path: inset(50%); } .model select { max-width: 130px; } .data i { display: none; } .seed input { width: 44px; } .end { flex-basis: 296px; } }
 
 /* Frame */
 main { display: grid; grid-template-columns: var(--left) 7px minmax(0, 1fr); min-height: 0; }

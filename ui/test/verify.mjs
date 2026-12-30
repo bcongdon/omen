@@ -245,10 +245,12 @@ await Promise.all([
         await new Promise(ok => { const wait = () => { look(); /worlds in/.test(box.textContent) && texts.size > 2 ? ok() : setTimeout(wait, 20); }; wait(); });
         watch.disconnect();
         const was = box.textContent;
+        box.textContent = 'Simulating 10,000 worlds 12.3 s';
+        const whole = box.scrollWidth <= box.clientWidth;
         for (const text of ['Ready', 'Simulating 10,000 worlds 12.3 s', 'Edited since the last run', 'x'.repeat(300), was]) { box.textContent = text; look(); }
-        return { heights: [...heights], texts: texts.size };
+        return { heights: [...heights], texts: texts.size, whole };
       });
-      t.ok(`keeps its height at ${width}`, seen.heights.length === 1 && (width < 1440 || seen.heights[0] < 60), JSON.stringify(seen));
+      t.ok(`is one steady row at ${width}`, seen.heights.length === 1 && seen.heights[0] < 60 && seen.whole, JSON.stringify(seen));
     }
   }),
   session('a slider inside a node', async t => {
