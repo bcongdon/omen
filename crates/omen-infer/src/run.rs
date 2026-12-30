@@ -3,7 +3,9 @@
 use crate::analysis;
 use crate::calc::mean_error;
 use crate::compare::{Study, theory_name};
-use crate::engine::{Beliefs, Engine, Scenario, Setup, Shared, Watched, lock, parallel};
+use crate::engine::{
+    Beliefs, Engine, REPLICATE_GRAIN, Scenario, Setup, Shared, Watched, lock, parallel,
+};
 use crate::report::*;
 use crate::session::Session;
 use omen_diag::{Code, Diagnostic, Phase};
@@ -314,7 +316,9 @@ impl Reporter<'_> {
             let (value, _) = engine.once(code, cell, &no_scales()).ok()?;
             Some(self.inner(value, cell)?.number()?.to_f64())
         };
-        let parts = parallel(REPLICATES, |from, to| (from..to).map(one).collect::<Vec<_>>());
+        let parts = parallel(REPLICATES, REPLICATE_GRAIN, |from, to| {
+            (from..to).map(one).collect::<Vec<_>>()
+        });
         let all: Option<Vec<f64>> = parts.into_iter().flatten().collect();
         let all = all?;
         let mean = all.iter().sum::<f64>() / all.len() as f64;

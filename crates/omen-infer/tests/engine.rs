@@ -2,7 +2,7 @@
 
 use omen_diag::Response;
 use omen_infer::report::RunReport;
-use omen_infer::{Options, respond_run, respond_test, respond_xray};
+use omen_infer::{Options, Schedule, respond_run, respond_test, respond_xray, with_schedule};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -611,4 +611,171 @@ report happens = event();
     assert!(edge(&believe, &sample)["method"].is_string());
     let still = respond_xray("m.omn", &files(source), &Options::default(), &[]).graph.unwrap();
     assert_eq!((&still["worlds"], &still["asOf"]), (&json!(0), &Value::Null));
+}
+
+// ---- addresses, strata and budgets ------------------------------------------
+
+#[test]
+fn a_certain_sensor_still_records_its_release() {
+    let response = test(
+        r#"
+sensor tell(x: Bool) -> Bool because "a posted notice" { Bernoulli(if x { 1 } else { 0 }) }
+fn read(day: Date) -> Bool { measure(tell, "notice", true, day) }
+check exact clash { read(date("2030-01-02")) && read(date("2030-01-03")) }
+check exact fine { read(date("2030-01-02")) && read(date("2030-01-02")) }
+"#,
+    );
+    assert_eq!(statuses(&response), ["fail", "pass"], "{:#?}", response.diagnostics);
+    assert!(codes(&response).contains(&"E-KEY".to_string()), "{:#?}", response.diagnostics);
+}
+
+/// Cells once hashed to `member + 1` in base 31, so (0, 31) and (1, 0) met.
+#[test]
+fn scenario_cells_never_collide() {
+    let members: Vec<String> = (0..32).map(|i| format!("M{i}")).collect();
+    let arms = |wanted: usize| {
+        let arm = |i: usize| format!("M{i} => {}", i == wanted);
+        (0..32).map(arm).collect::<Vec<_>>().join(", ")
+    };
+    let source = format!(
+        r#"
+enum Pair {{ First, Second }}
+enum Wide {{ {} }}
+fn draw() -> Bool {{
+    let first = match scenario(Pair) {{ First => true, Second => false }};
+    let last = match scenario(Wide) {{ {} }};
+    let zeroth = match scenario(Wide) {{ {} }};
+    let p = if first {{
+        if last {{ guess(0.2, "a") }} else {{ guess(0.5, "b") }}
+    }} else {{
+        if zeroth {{ guess(0.8, "c") }} else {{ guess(0.5, "b") }}
+    }};
+    sample("same", Bernoulli(p), now)
+}}
+report all = by_scenario(Pair, by_scenario(Wide, draw()));
+"#,
+        members.join(", "),
+        arms(31),
+        arms(0)
+    );
+    let options = Options { worlds: Some(10), ..day() };
+    let response = run_with(&source, &options, &[]);
+    assert_eq!(response.exit as u8, 0, "{:#?}", response.diagnostics);
+}
+
+#[test]
+fn a_revisited_cell_still_sees_its_conflict() {
+    let response = test(
+        r#"
+enum Side { Left, Right }
+fn draw(p: Prob) -> Bool { sample("same", Bernoulli(p), now) }
+fn low() -> Prob {
+    match scenario(Side) { Left => guess(0.2, "l"), Right => guess(0.4, "r") }
+}
+check possible clash {
+    let _ = by_scenario(Side, draw(low()));
+    let _ = by_scenario(Side, draw(guess(0.7, "after")));
+    true
+}
+"#,
+    );
+    assert_eq!(codes(&response)[0], "E-KEY", "{:#?}", response.diagnostics);
+}
+
+#[test]
+fn scores_in_one_stratum_leave_the_others_as_evidence() {
+    let (report, _) = run(r#"
+enum Kind { Scored, Seen }
+fn wet() -> Bool { sample("wet", Bernoulli(guess(0.5, "habit")), latent) }
+fn look() -> Bool {
+    let _ = match scenario(Kind) { Scored => observe(guess(3, "score")), Seen => observe(wet()) };
+    wet()
+}
+report seen = by_scenario(Kind, look());
+"#);
+    let [scored, seen] = report.inference.as_slice() else { panic!("{:?}", report.inference) };
+    assert_eq!((scored.log_evidence, seen.log_normalizer), (None, None));
+    near(seen.log_evidence.unwrap(), 0.5f64.ln(), 0.02);
+}
+
+#[test]
+fn the_leaf_budget_covers_all_cells_of_a_root() {
+    let response = test(
+        r#"
+enum Side { Left, Right }
+let sides = guess(40000, "a big die");
+check exact both {
+    let _ = scenario(Side);
+    sample("roll", UniformInt(1, sides), now) > 0
+}
+"#,
+    );
+    assert_eq!(codes(&response), ["E-BUDGET"], "{:#?}", response.diagnostics);
+}
+
+#[test]
+fn every_distinct_fit_is_reported_in_its_stratum() {
+    let (report, _) = run(r#"
+enum Camp { A, B }
+data Log: List<Bool>;
+provide Log = [true, false, true];
+fn rate() -> Prob {
+    let prior = match scenario(Camp) {
+        A => Beta(guess(1, "a"), guess(1, "b")),
+        B => Beta(guess(2, "c"), guess(5, "d"))
+    };
+    let posterior = update prior from Log using Bernoulli;
+    believe("rate", posterior)
+}
+report chance = by_scenario(Camp, probability(sample("x", Bernoulli(rate()), now)));
+"#);
+    let strata: Vec<_> = report.inference.iter().map(|i| i.stratum.join(",")).collect();
+    assert_eq!(strata, ["Camp=A", "Camp=B"], "{:?}", report.inference);
+}
+
+#[test]
+fn the_division_of_work_never_shows() {
+    // Each world picks one of two priors, so fits race to be noted.
+    let source = r#"
+enum Camp { A, B }
+data Log: List<Bool>;
+provide Log = [true, false, true, true];
+fn rate() -> Prob {
+    let prior = if sample("which", Bernoulli(guess(0.5, "w")), latent) {
+        Beta(guess(1, "a"), guess(1, "b"))
+    } else {
+        Beta(guess(2, "c"), guess(3, "d"))
+    };
+    let posterior = update prior from Log using Bernoulli;
+    let flat = Uniform01();
+    let free = update flat from Log using Bernoulli;
+    let _ = believe("free", free);
+    believe("rate", posterior)
+}
+fn seen() -> Bool {
+    let _ = observe(sample("rare", Bernoulli(guess(0.0005, "rare")), latent));
+    sample("x", Bernoulli(rate()), now)
+}
+policy Go(view: Unit) -> Bool { false }
+fn gain() -> Real { if decide @ now Go(()) { if seen() { 1 } else { -1 } } else { 0 } }
+report chance = by_scenario(Camp, probability(seen()));
+report choice = compare_actions(EU, Go, gain());
+"#;
+    let options = Options { worlds: Some(4_000), ..day() };
+    let under = |workers, reversed| {
+        let schedule = Schedule { workers, reversed };
+        let response = with_schedule(schedule, || run_with(source, &options, &[]));
+        serde_json::to_string(&response).unwrap()
+    };
+    let one = under(1, false);
+    for _ in 0..3 {
+        for (workers, reversed) in [(4, false), (4, true), (7, false), (64, true)] {
+            assert!(under(workers, reversed) == one, "{workers} {reversed}");
+        }
+    }
+    let wire: Value = serde_json::from_str(&one).unwrap();
+    assert!(wire["report"].is_object(), "{one}");
+    let report: RunReport = serde_json::from_value(wire["report"].clone()).unwrap();
+    let conjugate = report.inference.iter().filter(|i| i.method == "conjugate");
+    assert!(conjugate.count() >= 2, "{:?}", report.inference);
 }

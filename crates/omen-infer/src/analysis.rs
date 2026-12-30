@@ -5,7 +5,7 @@
 
 use crate::calc::mean_error;
 use crate::compare::Study;
-use crate::engine::{Beliefs, Engine, Scenario, Shared, parallel};
+use crate::engine::{Beliefs, Engine, REPLICATE_GRAIN, Scenario, Shared, parallel};
 use crate::report::{Flip, Leverage, Variance};
 use crate::run::{Reporter, counts, no_scales};
 use omen_mir::{Op, Rank, SourceId, SourceKind, Theory};
@@ -275,11 +275,12 @@ pub fn study(
             let counts = counts(seed, &name, index, worlds);
             known.iter().map(|b| gain(b, &weights, &scores, Some(&counts))).collect::<Vec<_>>()
         };
-        let draws: Vec<Vec<f64>> =
-            parallel(REPLICATES, |from, to| (from..to).map(replicate).collect::<Vec<_>>())
-                .into_iter()
-                .flatten()
-                .collect();
+        let draws: Vec<Vec<f64>> = parallel(REPLICATES, REPLICATE_GRAIN, |from, to| {
+            (from..to).map(replicate).collect::<Vec<_>>()
+        })
+        .into_iter()
+        .flatten()
+        .collect();
         let total: f64 = weights.iter().sum();
         let mean = mean_error(&weights, scores[best]).0;
         let square = weights.iter().zip(scores[best]).map(|(w, y)| w * (y - mean).powi(2));

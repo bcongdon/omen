@@ -4,7 +4,7 @@ use crate::calc::{Calc, Column, effective};
 use crate::compare::{Laws, Study};
 use crate::report::Inference;
 use omen_diag::{Code, Phase};
-use omen_mir::{CodeId, Law, Reducer, SiteId};
+use omen_mir::{CodeId, ComparisonId, Law, Reducer, SiteId};
 use omen_types::Rational;
 use omen_vm::{
     Belief, Closure, Dist, Fault, Fit, Inputs, LEAF_LIMIT, Machine, Mode, Num, Program, Query, Run,
@@ -12,6 +12,8 @@ use omen_vm::{
 };
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The member chosen on each axis, by axis.
@@ -24,21 +26,51 @@ pub struct Warning {
     pub stratum: Vec<String>,
 }
 
-/// Results shared by every question of one root, and by its replicates.
+/// Results shared by every question of one root, and by its replicates. The
+/// keys are the structural encodings in [`rows_key`], [`laws_key`] and
+/// [`fit_digest`].
 #[derive(Default)]
 pub struct Shared {
-    rows: Mutex<BTreeMap<String, Arc<Rows>>>,
-    laws: Mutex<BTreeMap<String, Arc<Laws>>>,
-    fits: Mutex<BTreeMap<String, Arc<Dist>>>,
+    rows: Mutex<BTreeMap<Vec<u8>, Arc<Rows>>>,
+    laws: Mutex<BTreeMap<Vec<u8>, Arc<Laws>>>,
+    fits: Mutex<BTreeMap<Digest, Arc<Fitted>>>,
     notes: Mutex<Notes>,
+    /// Leaves that the exact populations of this root have visited.
+    leaves: AtomicU64,
 }
 
+/// Tells notes about different fits apart. Zero for a note about no fit.
+type Digest = [u8; 32];
+
+/// A posterior and what there is to say about it in any stratum that uses it.
+struct Fitted {
+    posterior: Arc<Dist>,
+    row: Inference,
+    warnings: Vec<Fault>,
+}
+
+/// Workers note things in any order, so every key is complete enough, or every
+/// merge symmetric enough, that the order leaves no trace.
 #[derive(Default)]
 struct Notes {
-    /// By site, stratum and method.
-    inference: BTreeMap<(String, Vec<String>, String), Inference>,
-    /// By code, site and stratum.
-    warnings: BTreeMap<(Code, Option<SiteId>, Vec<String>), Warning>,
+    /// By site, stratum, method and fit.
+    inference: BTreeMap<(String, Vec<String>, String, Digest), Inference>,
+    /// By code, site, stratum and fit.
+    warnings: BTreeMap<(Code, Option<SiteId>, Vec<String>, Digest), Warning>,
+}
+
+/// Keeps the entry whose text sorts first.
+fn settle<K: Ord, V>(all: &mut BTreeMap<K, V>, key: K, new: V, text: impl Fn(&V) -> String) {
+    match all.entry(key) {
+        Entry::Vacant(slot) => {
+            slot.insert(new);
+        }
+        Entry::Occupied(mut slot) => {
+            if text(&new) < text(slot.get()) {
+                slot.insert(new);
+            }
+        }
+    }
 }
 
 pub struct Engine<'p> {
@@ -93,38 +125,99 @@ pub struct Setup {
     pub beliefs: bool,
 }
 
-/// Rows by cell, evidence, and watched values by world.
-type Part<T> = (Vec<Vec<T>>, Evidence, Vec<(usize, Tally)>);
+impl Evidence {
+    /// Adds what the last run of a machine observed.
+    fn meet(&mut self, machine: &Machine<'_>) {
+        self.scored |= machine.scored();
+        self.merge(machine.observed());
+    }
+
+    fn merge(&mut self, sites: &[SiteId]) {
+        for site in sites {
+            if let Err(at) = self.sites.binary_search(site) {
+                self.sites.insert(at, *site);
+            }
+        }
+    }
+}
+
+/// Rows and evidence by cell, and watched values by world.
+type Part<T> = (Vec<Vec<T>>, Vec<Evidence>, Vec<(usize, Tally)>);
+
+/// How many worlds are worth a thread. Heavier items take a smaller grain.
+pub const WORLD_GRAIN: usize = 128;
+/// The same for bootstrap replicates, each of which visits every world.
+pub const REPLICATE_GRAIN: usize = 8;
+
+/// A forced division of work, for tests that results do not depend on it.
+#[derive(Clone, Copy, Debug)]
+pub struct Schedule {
+    pub workers: usize,
+    /// Runs the chunks one after another on the calling thread, last first.
+    pub reversed: bool,
+}
 
 thread_local! {
     /// Set on worker threads, whose own questions stay on them.
     static BUSY: Cell<bool> = const { Cell::new(false) };
+    static FORCED: Cell<Option<Schedule>> = const { Cell::new(None) };
 }
 
-fn workers(worlds: usize) -> usize {
-    if cfg!(target_arch = "wasm32") || BUSY.get() {
+/// Divides the work of every run made by `run` on this thread as `schedule`
+/// says. No result may change.
+pub fn with_schedule<T>(schedule: Schedule, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Schedule>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FORCED.set(self.0);
+        }
+    }
+    let _restore = Restore(FORCED.replace(Some(schedule)));
+    run()
+}
+
+fn workers(count: usize, grain: usize) -> usize {
+    if BUSY.get() {
+        return 1;
+    }
+    if let Some(forced) = FORCED.get() {
+        let threads = forced.reversed || !cfg!(target_arch = "wasm32");
+        return if threads { forced.workers.min(count).max(1) } else { 1 };
+    }
+    if cfg!(target_arch = "wasm32") {
         return 1;
     }
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    cores.min(worlds.div_ceil(128)).max(1)
+    cores.min(count.div_ceil(grain)).max(1)
 }
 
 /// Splits work by index and joins results in order. The first error in index
 /// order wins, so scheduling never shows.
-pub fn parallel<T: Send>(count: usize, work: impl Fn(usize, usize) -> T + Sync) -> Vec<T> {
-    let workers = workers(count);
+pub fn parallel<T: Send>(
+    count: usize,
+    grain: usize,
+    work: impl Fn(usize, usize) -> T + Sync,
+) -> Vec<T> {
+    let workers = workers(count, grain);
     if workers == 1 {
         return vec![work(0, count)];
     }
     let size = count.div_ceil(workers);
+    let chunks = (0..count).step_by(size).map(|from| (from, (from + size).min(count)));
+    if FORCED.get().is_some_and(|forced| forced.reversed) {
+        BUSY.set(true);
+        let mut all: Vec<T> = chunks.rev().map(|(from, to)| work(from, to)).collect();
+        BUSY.set(false);
+        all.reverse();
+        return all;
+    }
     std::thread::scope(|scope| {
         let work = &work;
-        let threads: Vec<_> = (0..count)
-            .step_by(size)
-            .map(|from| {
+        let threads: Vec<_> = chunks
+            .map(|(from, to)| {
                 scope.spawn(move || {
                     BUSY.set(true);
-                    work(from, (from + size).min(count))
+                    work(from, to)
                 })
             })
             .collect();
@@ -214,8 +307,9 @@ impl<'p> Engine<'p> {
             for (index, cell) in cells.iter().enumerate() {
                 let mut machine = prepare();
                 let (mut mass, mut items) = (Vec::new(), Vec::new());
+                let mut evidence = Evidence::default();
                 loop {
-                    if items.len() as u64 == LEAF_LIMIT {
+                    if self.shared.leaves.fetch_add(1, Ordering::Relaxed) >= LEAF_LIMIT {
                         let message = "An exact check has too many branches.";
                         return Err(Fault::new(Code::EBudget, Phase::Infer, message)
                             .context("limit", LEAF_LIMIT)
@@ -229,29 +323,33 @@ impl<'p> Engine<'p> {
                         break;
                     }
                 }
-                all.push(Worlds { mass, items, evidence: evidence([&machine]) });
+                evidence.meet(&machine);
+                all.push(Worlds { mass, items, evidence });
             }
             return Ok(all);
         }
-        let parts = parallel(self.worlds as usize, |from, to| -> Run<Part<T>> {
+        let parts = parallel(self.worlds as usize, WORLD_GRAIN, |from, to| -> Run<Part<T>> {
             let mut machine = prepare();
             let mut items: Vec<Vec<T>> =
                 cells.iter().map(|_| Vec::with_capacity(to - from)).collect();
+            let mut evidence: Vec<Evidence> = cells.iter().map(|_| Evidence::default()).collect();
             let mut watched = Vec::new();
             for world in from..to {
                 machine.enter(world as i64);
                 for (index, cell) in cells.iter().enumerate() {
                     machine.set_scenario(cell);
                     machine.reset();
+                    machine.clear_evidence();
                     let item =
                         body(&mut machine, index).map_err(|fault| fault.context("world", world))?;
                     items[index].push(item);
+                    evidence[index].meet(&machine);
                 }
                 if self.watch.is_some() {
                     watched.extend(machine.watched().iter().map(|t| (world, *t)));
                 }
             }
-            Ok((items, evidence([&machine]), watched))
+            Ok((items, evidence, watched))
         });
         let mut all: Vec<Worlds<T>> = cells
             .iter()
@@ -260,12 +358,10 @@ impl<'p> Engine<'p> {
         for part in parts {
             let (items, met, watched) = part?;
             self.keep(watched);
-            for (worlds, items) in all.iter_mut().zip(items) {
+            for (worlds, (items, met)) in all.iter_mut().zip(items.into_iter().zip(met)) {
                 worlds.items.extend(items);
                 worlds.evidence.scored |= met.scored;
-                worlds.evidence.sites.extend(&met.sites);
-                worlds.evidence.sites.sort();
-                worlds.evidence.sites.dedup();
+                worlds.evidence.merge(&met.sites);
             }
         }
         Ok(all)
@@ -293,19 +389,30 @@ impl<'p> Engine<'p> {
     // ---- notes --------------------------------------------------------
 
     pub fn warn(&self, fault: Fault, stratum: Vec<String>) {
+        self.warn_about(fault, stratum, [0; 32]);
+    }
+
+    fn warn_about(&self, fault: Fault, stratum: Vec<String>, fit: Digest) {
         if self.counts.is_some() {
             return; // Replicates repeat what the sample already said.
         }
-        let key = (fault.code, fault.site, stratum.clone());
-        lock(&self.shared.notes).warnings.entry(key).or_insert(Warning { fault, stratum });
+        let key = (fault.code, fault.site, stratum.clone(), fit);
+        let text = |w: &Warning| format!("{} {:?}", w.fault.message, w.fault.context);
+        let warning = Warning { fault, stratum };
+        settle(&mut lock(&self.shared.notes).warnings, key, warning, text);
     }
 
     pub fn note(&self, row: Inference) {
+        self.note_about(row, [0; 32]);
+    }
+
+    fn note_about(&self, row: Inference, fit: Digest) {
         if self.counts.is_some() {
             return;
         }
-        let key = (row.site.clone(), row.stratum.clone(), row.method.clone());
-        lock(&self.shared.notes).inference.insert(key, row);
+        let key = (row.site.clone(), row.stratum.clone(), row.method.clone(), fit);
+        let text = |row: &Inference| format!("{row:?}");
+        settle(&mut lock(&self.shared.notes).inference, key, row, text);
     }
 
     pub fn site(&self, site: SiteId) -> &str {
@@ -335,27 +442,14 @@ impl<'p> Engine<'p> {
             survival: Some(alive),
             resampled: false,
         });
-        self.thin(site, "observe", n, ess, alive, stratum.clone());
+        if let Some(fault) = thin(site, "observe", n, ess, alive) {
+            self.warn(fault, stratum.clone());
+        }
         if !evidence.scored && mean < SURPRISE {
             let message = "The model gave the observed evidence a probability below 0.001.";
             let fault = Fault::new(Code::WSurprise, Phase::Infer, message)
                 .context("probability", mean)
                 .context("cutoff", SURPRISE)
-                .at(site);
-            self.warn(*fault, stratum);
-        }
-    }
-
-    fn thin(&self, site: SiteId, stage: &str, n: f64, ess: f64, alive: f64, stratum: Vec<String>) {
-        let needed = (0.1 * n).max(20.0);
-        if ess < needed {
-            let message = "Few sampled worlds carry most of the weight.";
-            let fault = Fault::new(Code::WLowEss, Phase::Infer, message)
-                .context("worlds", n)
-                .context("ess", format!("{ess:.1}"))
-                .context("needed", format!("{needed:.0}"))
-                .context("stage", stage)
-                .context("support", format!("{alive:.4}"))
                 .at(site);
             self.warn(*fault, stratum);
         }
@@ -370,9 +464,9 @@ impl<'p> Engine<'p> {
         scenario: &Scenario,
         scales: &Scales,
     ) -> Run<Arc<Rows>> {
-        let key = format!("{reducer:?} {model:?} {scenario:?} {scales:?}");
-        if let Some(rows) = lock(&self.shared.rows).get(&key) {
-            return Ok(rows.clone());
+        let key = rows_key(reducer, model, scenario, scales);
+        if let Some(rows) = key.as_ref().and_then(|k| lock(&self.shared.rows).get(k).cloned()) {
+            return Ok(rows);
         }
         let setup = Setup { scales: Some(scales.clone()), beliefs: false };
         let cells = [scenario.clone()];
@@ -403,7 +497,9 @@ impl<'p> Engine<'p> {
         }
         self.assess(&worlds.evidence, &rows.weights.real(), self.stratum(scenario));
         let rows = Arc::new(rows);
-        lock(&self.shared.rows).insert(key, rows.clone());
+        if let Some(key) = key {
+            lock(&self.shared.rows).insert(key, rows.clone());
+        }
         Ok(rows)
     }
 
@@ -488,22 +584,38 @@ impl<'p> Engine<'p> {
     // ---- learning -----------------------------------------------------
 
     fn learn(&self, fit: &Fit<'_>) -> Run<Arc<Dist>> {
-        let mut key = format!("{:?} {:?} {:?} {:?} ", fit.site, fit.family, fit.variance, fit.log);
-        let mut prior = Vec::new();
-        laws::descriptor(fit.prior, &mut prior);
-        key += &blake3::hash(&prior).to_hex();
-        if let Some(known) = lock(&self.shared.fits).get(&key) {
-            return Ok(known.clone());
+        let digest = fit_digest(fit);
+        let known = digest.and_then(|d| lock(&self.shared.fits).get(&d).cloned());
+        let fitted = match known {
+            Some(fitted) => fitted,
+            None => {
+                let fitted = Arc::new(self.fitted(fit)?);
+                if let Some(digest) = digest {
+                    lock(&self.shared.fits).insert(digest, fitted.clone());
+                }
+                fitted
+            }
+        };
+        // Said on every use, so that each stratum hears it whoever fitted first.
+        let stratum = self.stratum(fit.scenario);
+        let digest = digest.unwrap_or_default();
+        self.note_about(Inference { stratum: stratum.clone(), ..fitted.row.clone() }, digest);
+        for fault in &fitted.warnings {
+            self.warn_about(fault.clone(), stratum.clone(), digest);
         }
+        Ok(fitted.posterior.clone())
+    }
+
+    fn fitted(&self, fit: &Fit<'_>) -> Run<Fitted> {
         let mode = self.inputs.mode;
         let closed = laws::update(fit.prior, fit.family, fit.variance, fit.log, mode)?;
-        let posterior = match closed {
+        match closed {
             Some(posterior) => {
                 let method = match (&**fit.prior, fit.family) {
                     (Dist::Named(Law::Categorical, _), _) => "exact over a finite prior",
                     _ => "conjugate",
                 };
-                self.note(Inference {
+                let row = Inference {
                     site: self.site(fit.site).into(),
                     stratum: Vec::new(),
                     method: method.into(),
@@ -518,30 +630,27 @@ impl<'p> Engine<'p> {
                     log_normalizer: None,
                     survival: None,
                     resampled: false,
-                });
-                self.surprising(fit)?;
-                posterior
+                };
+                let warnings = self.surprising(fit).into_iter().collect();
+                Ok(Fitted { posterior: Arc::new(posterior), row, warnings })
             }
             None if mode == Mode::Exact => {
                 let shown = Val::Law(fit.prior.clone());
                 let message = "This prior has no exact update for that likelihood.";
-                return Err(Fault::new(Code::EType, Phase::Vm, message).context("law", shown));
+                Err(Fault::new(Code::EType, Phase::Vm, message).context("law", shown))
             }
-            None => self.particles(fit)?,
-        };
-        let posterior = Arc::new(posterior);
-        lock(&self.shared.fits).insert(key, posterior.clone());
-        Ok(posterior)
+            None => self.particles(fit),
+        }
     }
 
     /// Warns when a count was in the far tail of what the prior predicted. A
     /// long log always has a small probability, so its total is judged instead.
-    fn surprising(&self, fit: &Fit<'_>) -> Run<()> {
-        let Dist::Named(Law::Beta, shape) = &**fit.prior else { return Ok(()) };
+    fn surprising(&self, fit: &Fit<'_>) -> Option<Fault> {
+        let Dist::Named(Law::Beta, shape) = &**fit.prior else { return None };
         let shape: Vec<f64> = shape.iter().filter_map(|v| v.number()).map(Num::to_f64).collect();
-        let ([a, b], n) = (shape.as_slice(), fit.log.len()) else { return Ok(()) };
+        let ([a, b], n) = (shape.as_slice(), fit.log.len()) else { return None };
         if n == 0 || fit.family != Law::Bernoulli {
-            return Ok(());
+            return None;
         }
         let hits = fit.log.iter().filter(|v| **v == Val::Bool(true)).count();
         // Beta-binomial masses by their ratio, from zero hits up.
@@ -561,21 +670,19 @@ impl<'p> Engine<'p> {
         let low = mass[..=hits].iter().sum::<f64>() / total;
         let high = mass[hits..].iter().sum::<f64>() / total;
         let tail = (2.0 * low.min(high)).min(1.0);
-        if tail < SURPRISE {
-            let message = "The log is far from what its prior predicted.";
-            let fault = Fault::new(Code::WSurprise, Phase::Infer, message)
+        let message = "The log is far from what its prior predicted.";
+        (tail < SURPRISE).then(|| {
+            *Fault::new(Code::WSurprise, Phase::Infer, message)
                 .context("probability", tail)
                 .context("cutoff", SURPRISE)
                 .context("hits", hits)
                 .context("records", n)
-                .at(fit.site);
-            self.warn(*fault, Vec::new());
-        }
-        Ok(())
+                .at(fit.site)
+        })
     }
 
     /// Weighted prior draws, resampled and moved whenever few of them matter.
-    fn particles(&self, fit: &Fit<'_>) -> Run<Dist> {
+    fn particles(&self, fit: &Fit<'_>) -> Run<Fitted> {
         use omen_vm::rng::{self, Key, Stream};
         const COUNT: usize = 8192;
         let site = self.site(fit.site).to_string();
@@ -639,7 +746,7 @@ impl<'p> Engine<'p> {
         evidence += scale - omen_vm::math::ln(COUNT as f64);
         let n = COUNT as f64;
         let alive = weights.iter().filter(|w| **w > 0.0).count() as f64 / n;
-        self.note(Inference {
+        let row = Inference {
             site,
             stratum: Vec::new(),
             method: if moves > 0 { "sequential Monte Carlo" } else { "importance sampling" }.into(),
@@ -649,8 +756,8 @@ impl<'p> Engine<'p> {
             log_normalizer: None,
             survival: Some(alive),
             resampled: moves > 0,
-        });
-        self.thin(fit.site, "fit", n, lowest, alive, Vec::new());
+        };
+        let warnings = thin(fit.site, "fit", n, lowest, alive).into_iter().collect();
         // In order of value, a quantile is a quantile and shared noise stays monotone.
         let mut order: Vec<usize> = (0..COUNT).collect();
         order.sort_by(|a, b| values[*a].total_cmp(&values[*b]));
@@ -662,7 +769,8 @@ impl<'p> Engine<'p> {
             hash.update(&weight.to_bits().to_le_bytes());
         }
         let digest = hash.finalize().into();
-        Ok(Dist::Particles { values: values.into(), weights: weights.into(), digest })
+        let posterior = Dist::Particles { values: values.into(), weights: weights.into(), digest };
+        Ok(Fitted { posterior: Arc::new(posterior), row, warnings })
     }
 
     // ---- results ------------------------------------------------------
@@ -706,14 +814,87 @@ fn normalized(logs: &[f64]) -> (Vec<f64>, f64) {
     (raw.iter().map(|w| w / sum).collect(), top + ln(sum))
 }
 
-fn evidence<'m, 'p: 'm>(machines: impl IntoIterator<Item = &'m Machine<'p>>) -> Evidence {
-    let mut met = Evidence::default();
-    for machine in machines {
-        met.scored |= machine.scored();
-        met.sites.extend(machine.observed());
+fn thin(site: SiteId, stage: &str, n: f64, ess: f64, alive: f64) -> Option<Fault> {
+    let needed = (0.1 * n).max(20.0);
+    let message = "Few sampled worlds carry most of the weight.";
+    (ess < needed).then(|| {
+        *Fault::new(Code::WLowEss, Phase::Infer, message)
+            .context("worlds", n)
+            .context("ess", format!("{ess:.1}"))
+            .context("needed", format!("{needed:.0}"))
+            .context("stage", stage)
+            .context("support", format!("{alive:.4}"))
+            .at(site)
+    })
+}
+
+// ---- cache keys -------------------------------------------------------
+//
+// Each part is a tag, fixed in width or counted, so different questions never
+// share a key. A question that captures something without an encoding has none
+// and is asked again each time.
+
+fn put(number: usize, out: &mut Vec<u8>) {
+    out.extend_from_slice(&(number as u64).to_le_bytes());
+}
+
+fn put_closure(model: &Closure, out: &mut Vec<u8>) -> bool {
+    put(model.code.index(), out);
+    put(model.captured.len(), out);
+    model.captured.iter().fold(true, |known, value| laws::encode(value, out) && known)
+}
+
+/// Where a question is asked from.
+fn put_context(scenario: &[Option<u32>], scales: &Scales, out: &mut Vec<u8>) {
+    put(scenario.len(), out);
+    for member in scenario {
+        put(member.map_or(0, |m| m as usize + 1), out);
     }
-    met.sites.sort();
-    met
+    put(scales.len(), out);
+    for (source, factor) in scales.iter() {
+        put(source.index(), out);
+        out.extend_from_slice(&factor.numerator().to_le_bytes());
+        out.extend_from_slice(&factor.denominator().to_le_bytes());
+    }
+}
+
+fn rows_key(
+    reducer: Reducer,
+    model: &Closure,
+    scenario: &[Option<u32>],
+    scales: &Scales,
+) -> Option<Vec<u8>> {
+    let mut out = vec![reducer as u8];
+    put_context(scenario, scales, &mut out);
+    put_closure(model, &mut out).then_some(out)
+}
+
+fn laws_key(
+    id: ComparisonId,
+    model: &Closure,
+    grid: Option<&Val>,
+    scenario: &[Option<u32>],
+    scales: &Scales,
+) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    put(id.index(), &mut out);
+    put_context(scenario, scales, &mut out);
+    out.push(u8::from(grid.is_some()));
+    let grid = grid.is_none_or(|grid| laws::encode(grid, &mut out));
+    (put_closure(model, &mut out) && grid).then_some(out)
+}
+
+/// The digest of everything a posterior depends on.
+fn fit_digest(fit: &Fit<'_>) -> Option<Digest> {
+    let mut out = vec![fit.family as u8, u8::from(fit.variance.is_some())];
+    put(fit.site.index(), &mut out);
+    if let Some(variance) = fit.variance {
+        laws::encode(&Val::Num(variance), &mut out);
+    }
+    laws::descriptor(fit.prior, &mut out);
+    put(fit.log.len(), &mut out);
+    let known = fit.log.iter().fold(true, |known, x| laws::encode(x, &mut out) && known);
+    known.then(|| blake3::hash(&out).into())
 }
 
 /// Reads an outcome as a number. Events count as zero or one.
@@ -745,12 +926,15 @@ impl omen_vm::Engine for Engine<'_> {
                     .at(site));
             }
             Query::Compare(id, model, grid) => {
-                let key = format!("{id:?} {model:?} {grid:?} {scenario:?} {scales:?}");
-                if let Some(laws) = lock(&self.shared.laws).get(&key) {
-                    return Ok(Val::Opaque(laws.clone()));
+                let key = laws_key(id, &model, grid.as_ref(), &scenario, scales);
+                let known = key.as_ref().and_then(|k| lock(&self.shared.laws).get(k).cloned());
+                if let Some(laws) = known {
+                    return Ok(Val::Opaque(laws));
                 }
                 let laws = Arc::new(self.compare(id, &model, grid, &scenario, scales)?);
-                lock(&self.shared.laws).insert(key, laws.clone());
+                if let Some(key) = key {
+                    lock(&self.shared.laws).insert(key, laws.clone());
+                }
                 Val::Opaque(laws)
             }
             Query::Rank(rule, laws, share) => {
@@ -779,4 +963,48 @@ impl omen_vm::Engine for Engine<'_> {
 
 pub fn not_a_study() -> Box<Fault> {
     Fault::internal("a comparison is something else")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omen_vm::Version;
+
+    fn key(value: Val) -> Option<Vec<u8>> {
+        let model = Closure { code: CodeId(0), captured: Arc::from([value]) };
+        rows_key(Reducer::Expected, &model, &[None], &Arc::from([]))
+    }
+
+    /// Each pair printed the same text.
+    #[test]
+    fn keys_tell_apart_what_text_does_not() {
+        let number = |n| Val::Num(Num::int(n));
+        let series = |n| {
+            let id = "a".into();
+            let version = Version { id, event: 1, available: 1, revision: 0, value: Some(n) };
+            Val::Series(Arc::from([version]))
+        };
+        let bank = |last: u8| {
+            let mut digest = [0; 32];
+            digest[31] = last;
+            let (values, weights) = (Arc::from([1.0]), Arc::from([1.0]));
+            Val::Law(Arc::new(Dist::Particles { values, weights, digest }))
+        };
+        let by = |bound| Val::By(Arc::new((number(bound), None)));
+        let normal = |mean: Num| {
+            Val::Law(Arc::new(Dist::Named(Law::Normal, vec![Val::Num(mean), number(1)])))
+        };
+        let pairs = [
+            (series(number(1)), series(number(2))),
+            (bank(1), bank(2)),
+            (by(1), by(2)),
+            (normal(Num::Real(2.0)), normal(Num::int(2))),
+            (Val::List(Arc::from([number(1), number(2)])), Val::List(Arc::from([number(12)]))),
+        ];
+        for (a, b) in pairs {
+            assert!(key(a.clone()).is_some(), "{a}");
+            assert_ne!(key(a.clone()), key(b.clone()), "{a} and {b}");
+        }
+        assert_eq!(key(Val::Opaque(Arc::new(()))), None);
+    }
 }

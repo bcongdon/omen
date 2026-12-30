@@ -14,6 +14,10 @@ mod run;
 mod session;
 pub mod snapshot;
 
+/// For tests that no result depends on how work is divided.
+#[doc(hidden)]
+pub use engine::{Schedule, with_schedule};
+
 use omen_diag::{Code, Diagnostic, Op, Phase, Response};
 use omen_mir::{Compiled, RootKind};
 use replay::{Token, differs};

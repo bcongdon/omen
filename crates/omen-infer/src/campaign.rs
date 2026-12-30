@@ -1,7 +1,7 @@
 //! Runs checks: every branch of exact ones, sampled worlds of the others.
 
 use crate::analysis::interval;
-use crate::engine::{Engine, Scenario, Setup, Shared, lock, parallel};
+use crate::engine::{Engine, REPLICATE_GRAIN, Scenario, Setup, Shared, lock, parallel};
 use crate::replay::{Token, differs};
 use crate::report::{CheckRow, Inference};
 use crate::run::{counts, no_scales};
@@ -378,7 +378,10 @@ impl Trial<'_> {
         };
         let draws = || -> Run<Vec<Vec<f64>>> {
             let work = |from, to| (from..to).map(replicate).collect::<Run<Vec<_>>>();
-            Ok(parallel(REPLICATES, work).into_iter().collect::<Run<Vec<_>>>()?.concat())
+            Ok(parallel(REPLICATES, REPLICATE_GRAIN, work)
+                .into_iter()
+                .collect::<Run<Vec<_>>>()?
+                .concat())
         };
         const OUTSIDE: &str = "The whole interval lies outside the band.";
         const UNSURE: &str = "The interval crosses the edge of the band.";
