@@ -2,18 +2,18 @@
 
 use crate::analysis;
 use crate::calc::{mean_error, tied};
-use crate::compare::{Study, theory_name};
+use crate::compare::{Facets, Study, theory_name};
 use crate::engine::{
     Beliefs, Engine, Means, REPLICATE_GRAIN, Scenario, Setup, Shared, Watched, lock, parallel,
 };
 use crate::report::*;
 use crate::session::Session;
-use crate::trajectory::{self, Axis, Shape};
+use crate::trajectory::{self, Axis, Shape, Walk};
 use omen_diag::{Code, Diagnostic, Phase};
 use omen_mir::{CodeId, Layout, Root, SourceId, TypeId};
 use omen_types::show_date;
 use omen_vm::rng::{Key, diagnostic_stream};
-use omen_vm::{Dist, Fault, LANES, Machine, Mode, Num, Run, Scales, Val, each, laws};
+use omen_vm::{Dist, Fault, Machine, Mode, Num, Role, Run, Scales, Stop, Val, each, laws};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -121,90 +121,192 @@ impl Reporter<'_> {
             }
             return Ok(());
         }
-        let setup = Setup { scales: None, beliefs: true };
-        let visit = |machine: &mut Machine<'_>, index: usize| {
+        let visit = |machine: &mut Machine<'_>, index: usize, _: usize| {
             machine.set_focus(&cells[index]);
             let value = machine.call(code, &[])?;
             pick(value, &cells[index]).ok_or_else(lost)
         };
-        let chosen = |value: Val, index: usize| pick(value, &cells[index]).ok_or_else(lost);
-        let together = |machine: &mut Machine<'_>, index: usize, live: u64| {
+        let together = |machine: &mut Machine<'_>, index: usize, _: usize, live: u64| {
             machine.set_focus(&cells[index]);
-            machine.call_lanes(code, &[], live)
+            let values = machine.call_lanes(code, &[], live)?;
+            let chosen = |lane| pick(values.lane(lane), &cells[index]).ok_or_else(lost);
+            Ok(each(live).map(chosen).collect::<Run<Vec<Val>>>()?)
         };
-        if let Some(shape) = trajectory::shape(module, ty) {
-            // A path is long, so each world keeps only its numbers.
-            let axes: Vec<Axis> = cells.iter().map(|_| Axis::default()).collect();
-            let count = self.engine.worlds.saturating_mul(cells.len() as u64);
-            let body = |machine: &mut Machine<'_>, index: usize| {
-                let value = visit(machine, index)?;
-                let weight = machine.weight().to_f64();
-                let walk = if weight > 0.0 { axes[index].read(&value, count)? } else { None };
-                Ok(((weight, walk), machine.beliefs().to_vec()))
-            };
-            let wide = |machine: &mut Machine<'_>, index: usize, live: u64| {
-                let values = together(machine, index, live)?;
-                let mut rows = Vec::with_capacity(LANES);
-                for lane in each(live) {
-                    let row = machine.on(lane, |machine| {
-                        let weight = machine.weight().to_f64();
-                        let walk = if weight > 0.0 {
-                            axes[index].read(&chosen(values.lane(lane), index)?, count)?
-                        } else {
-                            None
-                        };
-                        Ok::<_, Box<Fault>>(((weight, walk), machine.beliefs().to_vec()))
-                    });
-                    rows.push(row?);
-                }
-                Ok(rows)
-            };
-            let found = self.engine.population(&cells, &setup, body, wide);
-            let found = found.map_err(|fault| (fault, Vec::new()))?;
-            for ((cell, axis), worlds) in cells.iter().zip(&axes).zip(found) {
-                let stratum = self.engine.stratum(cell);
-                let (walks, beliefs): (Vec<_>, Vec<_>) = worlds.items.into_iter().unzip();
-                let weights: Vec<f64> = walks.iter().map(|(weight, _)| *weight).collect();
-                self.engine.assess(&worlds.evidence, &weights, stratum.clone());
-                if weights.iter().sum::<f64>() <= 0.0 {
-                    return Err((self.engine.calc().no_support(), stratum));
-                }
-                let drawn = trajectory::summarize(module, shape, axis, &walks, true);
-                self.trajectory(ty, drawn, stratum.clone());
-                analysis::unresolved(self, &stratum, &beliefs);
-            }
-            return Ok(());
+        self.populate(ty, &cells, &[None], visit, together)
+    }
+
+    /// Simulates every cell and shows each run of its worlds: the model as it is
+    /// written, or once for each candidate of a policy. All runs of a world share
+    /// its draws. `visit` and `together` give the value of one run, for one world
+    /// or for the lanes of a mask.
+    fn populate(
+        &mut self,
+        ty: TypeId,
+        cells: &[Scenario],
+        policies: &[Option<String>],
+        visit: impl Fn(&mut Machine<'_>, usize, usize) -> Run<Val> + Sync,
+        together: impl Fn(&mut Machine<'_>, usize, usize, u64) -> Result<Vec<Val>, Stop> + Sync,
+    ) -> Result<(), Stopped> {
+        /// What a report keeps of one run of a world.
+        enum Kept {
+            Value(Val),
+            /// A path is long, so only its numbers stay.
+            Walk(Option<Walk>),
         }
+        let module = &self.session.program.module;
+        let shape = trajectory::shape(module, ty);
+        let runs = policies.len();
+        let axes: Vec<Vec<Axis>> =
+            cells.iter().map(|_| policies.iter().map(|_| Axis::default()).collect()).collect();
+        let count = self.engine.worlds.saturating_mul((cells.len() * runs) as u64);
+        let keep = |machine: &Machine<'_>, value: Val, axis: &Axis| -> Run<(f64, Kept)> {
+            let weight = machine.weight().to_f64();
+            Ok((
+                weight,
+                match shape {
+                    None => Kept::Value(value),
+                    Some(_) if weight > 0.0 => Kept::Walk(axis.read(&value, count)?),
+                    Some(_) => Kept::Walk(None),
+                },
+            ))
+        };
         let body = |machine: &mut Machine<'_>, index: usize| {
-            let value = visit(machine, index)?;
-            Ok((machine.weight().to_f64(), value, machine.beliefs().to_vec()))
+            let (mut kept, mut beliefs) = (Vec::with_capacity(runs), Vec::new());
+            for run in 0..runs {
+                if runs > 1 {
+                    machine.reset();
+                }
+                let value = visit(machine, index, run)?;
+                kept.push(keep(machine, value, &axes[index][run])?);
+                beliefs.extend_from_slice(machine.beliefs());
+            }
+            Ok((kept, beliefs))
         };
         let wide = |machine: &mut Machine<'_>, index: usize, live: u64| {
-            let values = together(machine, index, live)?;
-            let mut rows = Vec::with_capacity(LANES);
-            for lane in each(live) {
-                let value = chosen(values.lane(lane), index)?;
-                let row = |machine: &mut Machine<'_>| {
-                    (machine.weight().to_f64(), value, machine.beliefs().to_vec())
-                };
-                rows.push(machine.on(lane, row));
+            let row = |_| (Vec::with_capacity(runs), Vec::new());
+            let mut rows: Vec<(Vec<(f64, Kept)>, Beliefs)> = each(live).map(row).collect();
+            for run in 0..runs {
+                if runs > 1 {
+                    machine.reset_lanes(live);
+                }
+                let values = together(machine, index, run, live)?;
+                for ((lane, value), row) in each(live).zip(values).zip(&mut rows) {
+                    machine.on(lane, |machine| {
+                        row.0.push(keep(machine, value, &axes[index][run])?);
+                        row.1.extend_from_slice(machine.beliefs());
+                        Ok::<_, Box<Fault>>(())
+                    })?;
+                }
             }
             Ok(rows)
         };
-        let found = self.engine.population(&cells, &setup, body, wide);
-        for (cell, worlds) in cells.iter().zip(found.map_err(|fault| (fault, Vec::new()))?) {
+        let setup = Setup { scales: None, beliefs: true };
+        let found = self.engine.population(cells, &setup, body, wide);
+        let found = found.map_err(|fault| (fault, Vec::new()))?;
+        for ((cell, axes), worlds) in cells.iter().zip(&axes).zip(found) {
             let stratum = self.engine.stratum(cell);
-            let mut sample = Sample { weights: Vec::new(), values: Vec::new() };
-            let mut beliefs = Vec::new();
-            for (weight, value, own) in worlds.items {
-                sample.weights.push(weight);
-                sample.values.push(value);
+            let mut columns: Vec<Vec<(f64, Kept)>> =
+                policies.iter().map(|_| Vec::with_capacity(worlds.items.len())).collect();
+            let mut beliefs = Vec::with_capacity(worlds.items.len());
+            for (kept, mut own) in worlds.items {
+                columns.iter_mut().zip(kept).for_each(|(column, kept)| column.push(kept));
+                if runs > 1 {
+                    // Candidates that read one draw count it once.
+                    own.sort_by_key(|b| (b.group, b.address));
+                    own.dedup();
+                }
                 beliefs.push(own);
             }
-            self.engine.assess(&worlds.evidence, &sample.weights, stratum.clone());
-            self.sampled(ty, &sample, &beliefs, stratum.clone(), cells.len() == 1)
-                .map_err(|fault| (fault, stratum))?;
+            let weights: Vec<Vec<f64>> =
+                columns.iter().map(|c| c.iter().map(|(weight, _)| *weight).collect()).collect();
+            let common = weights.windows(2).all(|w| w[0] == w[1]);
+            let named = |policy: &Option<String>| {
+                let policy = policy.as_ref().filter(|_| !common);
+                stratum.iter().cloned().chain(policy.map(|p| format!("policy={p}"))).collect()
+            };
+            for (weights, policy) in
+                weights.iter().zip(policies).take(if common { 1 } else { runs })
+            {
+                self.engine.assess(&worlds.evidence, weights, named(policy));
+            }
+            let all = columns.into_iter().zip(weights).zip(policies.iter().zip(axes));
+            for ((column, weights), (policy, axis)) in all {
+                if weights.iter().sum::<f64>() <= 0.0 {
+                    return Err((self.engine.calc().no_support(), named(policy)));
+                }
+                if let Some(shape) = shape {
+                    let walk = |(weight, kept)| match kept {
+                        Kept::Walk(walk) => (weight, walk),
+                        Kept::Value(_) => (weight, None),
+                    };
+                    let walks: Vec<(f64, Option<Walk>)> = column.into_iter().map(walk).collect();
+                    let drawn = trajectory::summarize(module, shape, axis, &walks, true);
+                    self.trajectory(ty, drawn, stratum.clone(), policy.clone());
+                    continue;
+                }
+                let value = |(_, kept)| match kept {
+                    Kept::Value(value) => Some(value),
+                    Kept::Walk(_) => None,
+                };
+                let values = column.into_iter().filter_map(value).collect();
+                let sample = Sample { weights, values };
+                let single = cells.len() == 1 && runs == 1;
+                self.sampled(ty, &sample, &beliefs, stratum.clone(), policy.clone(), single);
+            }
+            analysis::unresolved(self, &stratum, &beliefs);
         }
+        Ok(())
+    }
+
+    /// One result per candidate of `by_policy`, all in the same worlds.
+    fn facets(
+        &mut self,
+        facets: &Facets,
+        ty: TypeId,
+        cell: &Scenario,
+        stratum: &[String],
+    ) -> Run<()> {
+        let module = &self.session.program.module;
+        let policy = module.comparisons[facets.comparison.index()].policy;
+        let model = &facets.model;
+        let role = |run: usize| Role::Act(facets.candidates[run].plan.clone());
+        if self.session.program.facts[model.code.index()].random {
+            let labels: Vec<Option<String>> =
+                facets.candidates.iter().map(|c| Some(c.label.clone())).collect();
+            let visit = |machine: &mut Machine<'_>, _: usize, run: usize| {
+                machine.set_role(policy, role(run));
+                let value = machine.run(model, &[]);
+                machine.set_role(policy, Role::Natural);
+                value
+            };
+            let together = |machine: &mut Machine<'_>, _: usize, run: usize, live: u64| {
+                machine.set_role(policy, role(run));
+                let values = machine.run_lanes(model, &[], live);
+                machine.set_role(policy, Role::Natural);
+                let values = values?;
+                Ok(each(live).map(|lane| values.lane(lane)).collect())
+            };
+            let cells = std::slice::from_ref(cell);
+            return self.populate(ty, cells, &labels, visit, together).map_err(|(fault, _)| fault);
+        }
+        // Nothing is drawn, so one world tells all.
+        for (run, candidate) in facets.candidates.iter().enumerate() {
+            let mut machine = self.engine.machine();
+            machine.enter(0);
+            machine.set_scenario(cell);
+            machine.set_role(policy, role(run));
+            let value = machine.run(model, &[])?;
+            let label = Some(candidate.label.clone());
+            if let Some(shape) = trajectory::shape(module, ty) {
+                self.fixed(ty, shape, &value, stratum, label)?;
+                continue;
+            }
+            let sample = Sample { weights: vec![1.0], values: vec![value] };
+            let mut outcome = self.summarize(ty, &sample, stratum.to_vec(), label);
+            outcome.se = outcome.mean.map(|_| 0.0);
+            self.found.outcomes.push(outcome);
+        }
+        analysis::unresolved(self, stratum, &[]);
         Ok(())
     }
 
@@ -214,14 +316,15 @@ impl Reporter<'_> {
         ty: TypeId,
         drawn: Result<Trajectory, &'static str>,
         stratum: Vec<String>,
+        policy: Option<String>,
     ) {
         match drawn {
             Ok(drawn) => {
                 let root = self.root.id.clone();
-                self.found.trajectories.push(Trajectory { root, stratum, ..drawn });
+                self.found.trajectories.push(Trajectory { root, stratum, policy, ..drawn });
             }
             Err(why) => {
-                self.found.outcomes.push(self.blank(ty, stratum.clone(), None));
+                self.found.outcomes.push(self.blank(ty, stratum.clone(), policy));
                 let schema = &self.session.program.module.types[ty.index()].schema;
                 let fault =
                     Fault::new(Code::WInconclusive, Phase::Infer, why).context("type", schema);
@@ -231,12 +334,19 @@ impl Reporter<'_> {
     }
 
     /// A path that is the same in every world, and so has nothing to sample.
-    fn fixed(&mut self, ty: TypeId, shape: Shape, value: &Val, stratum: &[String]) -> Run<()> {
+    fn fixed(
+        &mut self,
+        ty: TypeId,
+        shape: Shape,
+        value: &Val,
+        stratum: &[String],
+        policy: Option<String>,
+    ) -> Run<()> {
         let axis = Axis::default();
         let only = [(1.0, axis.read(value, 1)?)];
         let module = &self.session.program.module;
         let drawn = trajectory::summarize(module, shape, &axis, &only, false);
-        self.trajectory(ty, drawn, stratum.to_vec());
+        self.trajectory(ty, drawn, stratum.to_vec(), policy);
         Ok(())
     }
 
@@ -247,24 +357,20 @@ impl Reporter<'_> {
         sample: &Sample,
         beliefs: &[Beliefs],
         stratum: Vec<String>,
+        policy: Option<String>,
         single: bool,
-    ) -> Run<()> {
-        if sample.weights.iter().sum::<f64>() <= 0.0 {
-            return Err(self.engine.calc().no_support());
-        }
-        let outcome = self.summarize(ty, sample, stratum.clone(), None);
+    ) {
+        let outcome = self.summarize(ty, sample, stratum.clone(), policy.clone());
         let scores: Option<Vec<f64>> = sample.values.iter().map(measure).collect();
         self.found.outcomes.push(outcome);
         if let Some(scores) = scores {
             let rows = analysis::Rows { weights: &sample.weights, scores: &[&scores], best: 0 };
             let bounded = sample.values.iter().any(|v| matches!(v, Val::By(_)));
-            analysis::outcome(self, &rows, beliefs, &stratum, None, bounded);
+            analysis::outcome(self, &rows, beliefs, &stratum, policy, bounded);
             if single {
                 self.found.rows = Some((sample.weights.clone(), scores));
             }
         }
-        analysis::unresolved(self, &stratum, beliefs);
-        Ok(())
     }
 
     /// Mean, spread and quantiles of a simulated value.
@@ -392,6 +498,9 @@ impl Reporter<'_> {
         value: Val,
         stratum: Vec<String>,
     ) -> Run<()> {
+        if let Layout::ByPolicy(_, item) = self.session.program.module.types[ty.index()].layout {
+            return self.facets(&*Facets::read(&value)?, item, cell, &stratum);
+        }
         if let Val::Opaque(_) = value {
             let study = Study::read(&value)?;
             return self.study(&study, code, cell, stratum);
@@ -402,7 +511,7 @@ impl Reporter<'_> {
             return Ok(());
         }
         if let Some(shape) = trajectory::shape(&self.session.program.module, ty) {
-            self.fixed(ty, shape, &value, &stratum)?;
+            self.fixed(ty, shape, &value, &stratum, None)?;
             analysis::unresolved(self, &stratum, &[]);
             return Ok(());
         }
@@ -469,7 +578,7 @@ impl Reporter<'_> {
         if matches!(layout, Layout::Bool | Layout::Int | Layout::Number(_) | Layout::Prob(_)) {
             outcome.mean = Some(laws::mean(law, Mode::Sampled)?.to_f64());
         }
-        if !matches!(layout, Layout::Bool) {
+        if !matches!(layout, Layout::Bool | Layout::Tuple(_)) {
             for p in POINTS {
                 if let Some(place) = place(&laws::quantile(law, p)?) {
                     let value = shown(module, item, place);

@@ -152,6 +152,7 @@ fn law(name: &str) -> Option<Law> {
         "uniform" => Law::Uniform,
         "lognormal90" => Law::LogNormal90,
         "WindowStart" => Law::WindowStart,
+        "GaussianCopula" => Law::GaussianCopula,
         _ => return None,
     })
 }
@@ -416,6 +417,10 @@ impl<'t> Lower<'t> {
             }
             Ty::Study(study) => Layout::Study(self.policies[&study.policy]),
             Ty::Table(policy) => Layout::Table(self.policies[policy]),
+            Ty::ByPolicy(policy, item) => {
+                let item = self.ty(item);
+                Layout::ByPolicy(self.policies[policy], item)
+            }
         };
         let id = TypeId(self.module.types.len() as u32);
         let entry =
@@ -889,8 +894,11 @@ impl<'t> Lower<'t> {
     }
 
     fn prim(&mut self, op: Prim, args: &[Expr], site: hir::SiteId) {
-        if op == Prim::Index {
-            return self.pure(args, Pure::At);
+        match op {
+            Prim::Index => return self.pure(args, Pure::At),
+            Prim::Blocks => return self.pure(args, Pure::Blocks),
+            Prim::Joined => return self.pure(args, Pure::Joined),
+            _ => {}
         }
         self.operands(args, site);
         let base = |l: &Self, i: usize| l.table.ty(&args[i]).base();
@@ -1185,6 +1193,12 @@ impl<'t> Lower<'t> {
                 self.under(theory, &args[1..], site, expr.span);
             }
             ("compare_actions", _) => self.under(Theory::Cdt, args, site, expr.span),
+            ("by_policy", _) => {
+                if let Some(id) = self.comparison(Theory::Cdt, &args[0], &args[1], site, expr.span)
+                {
+                    self.emit(Op::ByPolicy(id));
+                }
+            }
             _ => self.bug(self.home, expr.span, "an unknown handler"),
         }
     }
@@ -1213,7 +1227,22 @@ impl<'t> Lower<'t> {
             },
             _ => return self.bug(self.home, args[0].span, "an unknown rule"),
         };
-        let (policy, search) = match &args[1].kind {
+        if let Some(id) = self.comparison(theory, &args[1], &args[2], site, span) {
+            self.emit(Op::Compare(id));
+            self.emit(Op::Rank(rank));
+        }
+    }
+
+    /// Leaves a grid on the stack, if there is one.
+    fn comparison(
+        &mut self,
+        theory: Theory,
+        search: &Expr,
+        model: &Expr,
+        site: SiteId,
+        span: Span,
+    ) -> Option<ComparisonId> {
+        let (policy, found) = match &search.kind {
             ExprKind::Call { args: grid, .. } => {
                 self.expr(&grid[1]);
                 let param = match self.table.ty(&grid[1]).clone() {
@@ -1222,24 +1251,26 @@ impl<'t> Lower<'t> {
                 };
                 let code = self.named(&grid[2]).and_then(|c| self.codes.get(&c).copied());
                 let Some(candidate) = code else {
-                    return self.bug(self.home, args[1].span, "a grid has no candidate");
+                    self.bug(self.home, search.span, "a grid has no candidate");
+                    return None;
                 };
                 (self.named(&grid[0]), Search::Grid { candidate, param })
             }
-            _ => (self.named(&args[1]), Search::Tables),
+            _ => (self.named(search), Search::Tables),
         };
         let Some(policy) = policy.and_then(|p| self.policies.get(&p).copied()) else {
-            return self.bug(self.home, span, "a comparison has no policy");
+            self.bug(self.home, span, "a comparison has no policy");
+            return None;
         };
-        let model = self.block(&[], &args[2]);
+        let outcome = self.table.ty(model).clone();
+        let model = self.block(&[], model);
         let (acts, shadows) = crate::verify::policy_sites(&self.module, model, policy);
-        let outcome = self.table.ty(&args[2]).clone();
         let outcome = self.ty(&outcome);
-        let comparison = Comparison { site, theory, policy, search, model, outcome, acts, shadows };
+        let comparison =
+            Comparison { site, theory, policy, search: found, model, outcome, acts, shadows };
         let id = ComparisonId(self.module.comparisons.len() as u32);
         self.module.comparisons.push(comparison);
-        self.emit(Op::Compare(id));
-        self.emit(Op::Rank(rank));
+        Some(id)
     }
 
     // ---- checks -------------------------------------------------------

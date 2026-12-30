@@ -39,6 +39,9 @@ pub struct Rows<'a> {
 struct Factor {
     name: String,
     sources: Vec<SourceId>,
+    /// One part of a joint draw. The parts share their sources, so no source
+    /// names one of them.
+    part: bool,
     /// Or why no world can be sorted by it.
     bins: Result<Bins, &'static str>,
 }
@@ -94,6 +97,10 @@ fn factors(reporter: &Reporter<'_>, beliefs: &[Beliefs]) -> Vec<Factor> {
                 let site = module.sites[site.index()].clone();
                 (site.clone(), site)
             }
+            Group::Part(site, part) => {
+                let site = module.sites[site.index()].clone();
+                (format!("{site}.{part}"), site)
+            }
             Group::Prior(axis) => {
                 let ops = module.codes.iter().flat_map(|c| &c.ops);
                 let site = ops.filter_map(|op| match op {
@@ -115,7 +122,7 @@ fn factors(reporter: &Reporter<'_>, beliefs: &[Beliefs]) -> Vec<Factor> {
             Some(values) => Ok(bins(&values)),
             None => Err(ABSENT),
         };
-        Factor { name, sources, bins }
+        Factor { name, sources, part: matches!(group, Group::Part(..)), bins }
     };
     found.into_iter().map(describe).collect()
 }
@@ -382,7 +389,7 @@ fn ledger(reporter: &Reporter<'_>, id: SourceId) -> String {
 /// An input with one source goes by that source.
 fn factor_name(reporter: &Reporter<'_>, factor: &Factor) -> String {
     match factor.sources.as_slice() {
-        [only] => ledger(reporter, *only),
+        [only] if !factor.part => ledger(reporter, *only),
         _ => factor.name.clone(),
     }
 }
@@ -408,7 +415,7 @@ fn blank(reporter: &Reporter<'_>, stratum: &[String], source: String, unit: &str
 fn constants(reporter: &Reporter<'_>, factors: &[Factor]) -> Vec<SourceId> {
     let sources = &reporter.session.program.module.sources;
     let trace = reporter.session.compiled.trace(&reporter.root.id);
-    let covered = |id: &SourceId| factors.iter().any(|f| f.sources.as_slice() == [*id]);
+    let covered = |id: &SourceId| factors.iter().any(|f| !f.part && f.sources.as_slice() == [*id]);
     let judged = |id: &SourceId| {
         matches!(sources[id.index()].kind, SourceKind::Guess | SourceKind::Preference)
     };

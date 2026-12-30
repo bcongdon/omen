@@ -211,7 +211,7 @@ impl Gen {
         }
         let mut when = self.when(scope);
         // A history is resampled with a date, never from a belief.
-        if matches!(law, Law::Window(..)) && when == When::Believe {
+        if matches!(law, Law::Window(..) | Law::Blocks { .. }) && when == When::Believe {
             when = When::Latent;
         }
         Some(self.new_site(law, when, scope))
@@ -484,7 +484,7 @@ impl Gen {
         }
         self.budget -= 1;
         let d = depth - 1;
-        match self.rng.below(9) {
+        match self.rng.below(12) {
             0 => {
                 let items = (0..n).map(|_| self.expr(item, d, scope)).collect();
                 bx(ty, Kind::ListLit(items))
@@ -509,10 +509,23 @@ impl Gen {
                 let body = self.expr(item, d, &inner);
                 bx(ty, Kind::Scan(list, init, acc, name, body))
             }
+            // Blocks of one or two items, from a history of any length that has them.
+            9 => {
+                let size = 1 + self.rng.below(n.min(2));
+                let from = size + self.rng.below(2);
+                let list = self.shelf(item, from);
+                match self.site(Law::Blocks { list, size, count: n }, scope) {
+                    Some(site) => bx(ty, Kind::Bootstrap(site)),
+                    None => {
+                        let list = self.shelf(item, n);
+                        bx(ty, Kind::Shelf(list, false))
+                    }
+                }
+            }
             // A longer list, from a place where `n` items fit.
-            5..=7 if n <= 2 => {
+            5..=8 if n <= 2 => {
                 let from = n + 1 + self.rng.below(2);
-                if self.rng.chance(70) {
+                if self.rng.chance(80) {
                     let list = self.shelf(item, from);
                     if let Some(site) = self.site(Law::Window(list, n), scope) {
                         return bx(ty, Kind::Bootstrap(site));

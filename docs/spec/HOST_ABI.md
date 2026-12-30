@@ -206,11 +206,11 @@ The standalone JSON Schema below defines the report field. Every key is required
 
 ## Trajectories [v0-core]
 
-A report of type `List<(Date, T)>` or `List<(Int, T)>`, where `T` is a number or `By<H,T>`, gives one entry of `trajectories` per stratum and no outcome. `at` is an ISO date or an integer and increases. `unit` is the unit of `T`.
+A report of type `List<(Date, T)>` or `List<(Int, T)>`, where `T` is a number or `By<H,T>`, gives one entry of `trajectories` per stratum and no outcome. Under `by_policy(P, …)` it gives one per stratum and candidate, in declaration order, and `policy` is the label that rankings use. Otherwise `policy` is null. Any other result under `by_policy` gives outcomes with `policy` in the same way. `at` is an ISO date or an integer and increases. `unit` is the unit of `T`.
 
-`steps` summarizes all worlds by weight. A quantile that falls among pending worlds is null, `mean` is null while any world is pending, and `pending` is always a number. `paths` holds worlds 0 to 24 whole, without those of weight zero, and with null for a pending step. One `world` number names one world in every trajectory of a report, whatever the stratum, policy, root or number of worlds. A path that no draw affects has `paths` empty. `policy` is null in this version.
+`steps` summarizes all worlds by weight. A quantile that falls among pending worlds is null, `mean` is null while any world is pending, and `pending` is always a number. `paths` holds worlds 0 to 24 whole, without those of weight zero, and with null for a pending step. One `world` number names one world in every trajectory of a report, whatever the stratum, policy, root or number of worlds. A path that no draw affects has `paths` empty.
 
-If the times are empty, do not increase or differ between worlds, the report has a blank outcome and W-INCONCLUSIVE instead. One report keeps at most 50000000 numbers over all worlds, steps and strata, and more is E-BUDGET.
+If the times are empty, do not increase or differ between worlds, the report has a blank outcome and W-INCONCLUSIVE instead. One report keeps at most 50000000 numbers over all worlds, steps, strata and candidates, and more is E-BUDGET.
 
 ## XRay.schema.json [v0-core]
 

@@ -488,9 +488,13 @@ fn flatten(row: &Row, fits: &mut Vec<Arc<FitUse>>, module: &Module) -> Option<(V
             Group::Latent(id) => (0, &module.latents[id.index()].id),
             Group::Believe(site) => (1, &module.sites[site.index()]),
             Group::Prior(axis) => (2, &module.axes[axis.index()].id),
+            Group::Part(site, _) => (3, &module.sites[site.index()]),
         };
         shape.push(kind);
         put_text(name, &mut shape);
+        if let Group::Part(_, part) = belief.group {
+            put_count(part as usize, &mut shape);
+        }
         leaves.extend([belief.address, belief.value.to_bits()]);
     }
     put_count(row.fits.len(), &mut shape);
@@ -520,6 +524,7 @@ fn unflatten(
             0 => Group::Latent(*names.latents.get(name)?),
             1 => Group::Believe(*names.sites.get(name)?),
             2 => Group::Prior(*names.axes.get(name)?),
+            3 => Group::Part(*names.sites.get(name)?, shape.u32()?),
             _ => return None,
         };
         beliefs.push(Belief { group, address: leaves.next()?, value: finite(leaves.next()?)? });

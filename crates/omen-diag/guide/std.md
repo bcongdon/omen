@@ -60,6 +60,7 @@ WindowStart(xs: List<T>, count: Int) -> Dist<Int>     where count consecutive it
 Normal(m, v)                      v is variance
 Gamma(a, b)                       b is rate
 Poisson(theta)                    counts
+GaussianCopula((d1, d2, ...), matrix) -> Dist<(T1, T2, ...)>     laws that move together
 uniform(l: T, h: T)               only inside guess: flat on [l, h]
 lognormal90(l: T, h: T)           only inside guess: 5th and 95th percentiles, 0 < l < h
 simplex(ps: List<Prob>) -> Simplex<N>      literal list summing to one
@@ -120,6 +121,7 @@ a negative base to a fraction) is E-NUMERIC. Results match bit for bit on every 
 sample(key, dist: Dist<T>, event) -> T      keyed draw; event is a date, hidden_at or latent
 believe(key, dist: Dist<T>) -> T            hidden keyed draw from a belief
 bootstrap_window(key, xs: List<T>, count: Int, event) -> List<T>     one random window of a history
+bootstrap_blocks(key, xs: List<T>, block: Int, count: Int, event) -> List<T>    a path of such windows
 ar1(key, start: Date, day: Date, rho) -> Real     daily Gaussian AR(1), |rho|<1, day>=start
 scenario(Enum) -> Enum             unweighted alternative
 observe(w)                         Bool or nonnegative likelihood factor
@@ -162,6 +164,34 @@ fn path() -> List<Pot> {
 report cash = map(path(), |p| (p.month, p.cash));
 ```
 
+For one fan per action put `by_policy(P, ...)` around the list (`omen guide policies`).
+
+`GaussianCopula` draws several values at once. The matrix is symmetric with ones on its
+diagonal and has a row per law. It correlates the normal scores, so each value keeps its own law:
+
+```omn
+let link = guess(0.6, "slow months cost more");
+fn margin() -> Real {
+    let (sales, cost) = sample("month", GaussianCopula(
+        (Normal(guess(10, "sales"), guess(4, "spread")), Gamma(guess(9, "shape"), guess(2, "rate"))),
+        [[1, -link], [-link, 1]]), latent);
+    sales - cost
+}
+report month = margin();
+```
+
+A matrix that no joint law has is E-REFINEMENT where it is known and E-NUMERIC otherwise.
+
+`bootstrap_blocks` makes a path as long as you like from a short history. Block `b` is drawn at
+`(key, b)`, so a longer path begins like a shorter one:
+
+```omn
+let past = fact([0.02, -0.03, 0.01, 0.04, -0.01], "made-up returns");
+let year = fact(12, "months");
+fn grown() -> Real { fold(bootstrap_blocks("path", past, 2, year, latent), 1, |w, r| w * (1 + r)) }
+report wealth = grown();
+```
+
 ## Learning
 ```text
 update prior from log using Bernoulli    prior over probabilities: Beta, Categorical, Uniform01
@@ -179,6 +209,7 @@ expected(x)  probability(b)  mean(dist)          integrate; mean is analytic
 variance(x)  stddev(x)             weighted population moments over worlds; stddev is Real
 by_scenario(S, x)                                table with one entry per variant
 assume_prior(S, weights: Simplex<N>, x)          sourced prior over S
+by_policy(Policy, x)                             one entry per action, in the same worlds
 under(Theory, Rule, Policy, x)                   compare policy tables
 under(Theory, Rule, Grid(Policy, params, candidate), x)    candidate: (param, view) -> action
 natural(Policy, x)                 evaluate x with shadows of Policy reading its baseline
@@ -203,5 +234,5 @@ fn coin() -> Bool { sample("coin", Categorical([true, false], weights), now) }
 check exact even { assert_eq(probability(coin()), 1 / 2) }
 ```
 
-A local, parameter or declaration may reuse any name here and hides it. No `split`, `merge`, `sort_by`
-or `copula` yet. Processes are `ar1` and `bootstrap_window`.
+A local, parameter or declaration may reuse any name here and hides it. No `split`, `merge` or
+`sort_by` yet. Processes are `ar1`, `bootstrap_window` and `bootstrap_blocks`.

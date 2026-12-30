@@ -1,7 +1,7 @@
 //! Schedules worlds and answers questions about all of them.
 
 use crate::calc::{Calc, Column, effective};
-use crate::compare::{Laws, Study};
+use crate::compare::{Facets, Laws, Study};
 use crate::report::Inference;
 use omen_diag::{Code, Phase};
 use omen_mir::{CodeId, ComparisonId, Law, Reducer, SiteId};
@@ -1143,6 +1143,11 @@ impl omen_vm::Engine for Engine<'_> {
                     lock(&self.shared.laws).insert(key, laws.clone());
                 }
                 Val::Opaque(laws)
+            }
+            Query::ByPolicy(id, model, grid) => {
+                let comparison = &self.program.module.comparisons[id.index()];
+                let candidates = self.candidates(comparison, grid, scales)?;
+                Val::Opaque(Arc::new(Facets { comparison: id, model, candidates }))
             }
             Query::Rank(rule, laws, share) => {
                 let Val::Opaque(laws) = laws else { return Err(not_a_study()) };

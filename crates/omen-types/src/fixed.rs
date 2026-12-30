@@ -237,7 +237,7 @@ impl<'c, 'a> Fixed<'c, 'a> {
         let Some(model) = args.last() else { return Taint::default() };
         match name {
             "expected" | "probability" | "never" => self.captured(model, walk),
-            "under" | "compare_actions" if args.len() >= 3 => {
+            "by_policy" | "under" | "compare_actions" if args.len() >= 2 => {
                 let [rule @ .., policy, model] = args else { return Taint::default() };
                 let mut all = self.captured(model, walk);
                 all = all.with(self.all(rule, walk));

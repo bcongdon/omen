@@ -39,6 +39,8 @@ pub enum Query<'a> {
     Monotone(Closure, Val),
     Belief(Closure, i64, SiteId),
     Compare(ComparisonId, Closure, Option<Val>),
+    /// The same model unranked, which a report runs once per candidate.
+    ByPolicy(ComparisonId, Closure, Option<Val>),
     Rank(Rank, &'a Val, Option<Num>),
     Best(&'a Val),
     Score(&'a Val),
@@ -131,6 +133,8 @@ pub enum Group {
     Latent(LatentId),
     Believe(SiteId),
     Prior(AxisId),
+    /// One component of a joint belief.
+    Part(SiteId, u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1639,14 +1643,17 @@ impl<'p> Machine<'p> {
                 let model = self.close(*model, base);
                 self.ask(Query::Belief(model, day, *site))?
             }
-            Op::Compare(id) => {
+            Op::Compare(id) | Op::ByPolicy(id) => {
                 let comparison = &module.comparisons[id.index()];
                 let grid = match comparison.search {
                     Search::Tables => None,
                     Search::Grid { .. } => Some(self.pop()?),
                 };
                 let model = self.close(comparison.model, base);
-                self.ask(Query::Compare(*id, model, grid))?
+                self.ask(match op {
+                    Op::Compare(_) => Query::Compare(*id, model, grid),
+                    _ => Query::ByPolicy(*id, model, grid),
+                })?
             }
             Op::Rank(rank) => {
                 let laws = self.pop()?;
@@ -1830,14 +1837,19 @@ impl<'p> Machine<'p> {
 
     fn believed(&mut self, group: Option<Group>, address: &[u8; 32], result: &Val) {
         let (Some(kept), Some(group)) = (&mut self.lane.beliefs, group) else { return };
-        let value = match result {
+        let scalar = |value: &Val| match value {
             Val::Num(value) => Some(value.to_f64()),
             Val::Bool(value) => Some(f64::from(u8::from(*value))),
             Val::Variant(tag, None) => Some(f64::from(*tag)),
             _ => None,
         };
         let address = word(address);
-        kept.extend(value.map(|value| Belief { group, address, value }));
+        if let (Val::Product(parts), Group::Believe(site)) = (result, group) {
+            let parts = parts.iter().zip(0..).filter_map(|(part, n)| Some((scalar(part)?, n)));
+            let part = |(value, n)| Belief { group: Group::Part(site, n), address, value };
+            return kept.extend(parts.map(part));
+        }
+        kept.extend(scalar(result).map(|value| Belief { group, address, value }));
     }
 
     fn note(&mut self, address: &[u8; 32], law: &Dist, result: &Val) {
@@ -2189,7 +2201,9 @@ impl<'p> Machine<'p> {
             | Pure::At
             | Pure::Window
             | Pure::UniformIndex
-            | Pure::WeightedIndex => {
+            | Pure::WeightedIndex
+            | Pure::Blocks
+            | Pure::Joined => {
                 let at = self
                     .stack
                     .len()

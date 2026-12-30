@@ -633,15 +633,20 @@ impl<'c, 'a> Lower<'c, 'a> {
                     let kind = ExprKind::Call { callee: boxed(callee), args };
                     return Expr { kind, site, span };
                 }
-                // `compare_actions(R, P, e)` names its sites as `under(CDT, R, P, e)` does.
+                // `compare_actions(R, P, e)` and `by_policy(P, e)` name their sites as
+                // `under(CDT, R, P, e)` does.
                 let first = match callee.kind {
                     ExprKind::Builtin(b) if b.name() == "compare_actions" => 1,
+                    ExprKind::Builtin(b) if b.name() == "by_policy" => 2,
                     _ => 0,
                 };
                 let args = self.exprs_from("arg", first, args);
                 match callee.kind {
                     ExprKind::Builtin(b) if b.name() == "bootstrap_window" && args.len() == 4 => {
                         self.resample(args, callee.span, expr.span)
+                    }
+                    ExprKind::Builtin(b) if b.name() == "bootstrap_blocks" && args.len() == 5 => {
+                        self.resample_blocks(args, callee.span, expr.span)
                     }
                     ExprKind::Builtin(op) if op.kind() == BuiltinKind::Operation => {
                         ExprKind::Perform { op, args }
@@ -754,37 +759,93 @@ impl<'c, 'a> Lower<'c, 'a> {
     fn resample(&mut self, args: Vec<Expr>, name: Span, span: Span) -> ExprKind {
         let [key, list, count, event] = <[Expr; 4]>::try_from(args).expect("four arguments");
         let mut lets = Vec::new();
-        let mut hold = |l: &mut Self, name: &str, value: Expr| {
-            let local = LocalId(l.scope.locals.len() as u32);
-            l.scope.locals.push(Local { name: name.into(), span: value.span });
-            let at = value.span;
-            let pattern = Pattern { kind: PatternKind::Bind(local), span: at };
-            lets.push(Let { pattern, ty: None, value });
-            (local, at)
-        };
-        let (list, count) = (hold(self, "rows", list), hold(self, "count", count));
-        let read = |l: &mut Self, role: &str, (local, at): (LocalId, Span)| {
-            let site = l.step(role, |l| l.site(at));
-            Expr { kind: ExprKind::Local(local), site, span: at }
-        };
-        let call = |l: &mut Self, role: &str, function: &str, args: Vec<Expr>| {
-            let builtin = Builtin::lookup(function).expect("a prelude name");
-            let at = l.step(format!("{role}/callee"), |l| l.site(name));
-            let callee = Expr { kind: ExprKind::Builtin(builtin), site: at, span: name };
+        let list = self.hold(&mut lets, "rows", list);
+        let count = self.hold(&mut lets, "count", count);
+        let result = Box::new(self.one_block(key, list, count, event, name, span));
+        ExprKind::Block { lets, result }
+    }
+
+    /// `bootstrap_blocks(key, xs, size, count, event)` lays blocks end to end:
+    /// `{ let rows = xs; let size = size; let count = count;
+    /// joined(map(blocks(count, size), |block|
+    ///     bootstrap_window((key, block), rows, size, event)), count) }`.
+    fn resample_blocks(&mut self, args: Vec<Expr>, name: Span, span: Span) -> ExprKind {
+        let [key, list, size, count, event] = <[Expr; 5]>::try_from(args).expect("five arguments");
+        let mut lets = Vec::new();
+        let list = self.hold(&mut lets, "rows", list);
+        let size = self.hold(&mut lets, "block", size);
+        let count = self.hold(&mut lets, "count", count);
+        let block = LocalId(self.scope.locals.len() as u32);
+        self.scope.locals.push(Local { name: "block".into(), span: key.span });
+        let at = key.span;
+        let number = self.read("key/block", (block, at));
+        let site = self.step("key", |l| l.site(at));
+        let key = Expr { kind: ExprKind::Tuple(vec![key, number]), site, span: at };
+        let body = Box::new(self.one_block(key, list, size, event, name, span));
+        let site = self.step("step", |l| l.site(span));
+        let step = Expr { kind: ExprKind::Lambda { params: vec![block], body }, site, span };
+        let numbers = vec![self.read("blocks/count", count), self.read("blocks/size", size)];
+        let prim = |l: &mut Self, role: &str, op: Prim, args: Vec<Expr>| {
             let site = l.step(role, |l| l.site(span));
-            Expr { kind: ExprKind::Call { callee: Box::new(callee), args }, site, span }
+            Expr { kind: ExprKind::Prim { op, args }, site, span }
         };
-        let law = vec![read(self, "law/list", list), read(self, "law/count", count)];
-        let law = call(self, "law", "WindowStart", law);
+        let numbers = prim(self, "blocks", Prim::Blocks, numbers);
+        let drawn = self.prelude_call("map", "map", vec![numbers, step], name, span);
+        let joined = vec![drawn, self.read("joined/count", count)];
+        let result = Box::new(prim(self, "joined", Prim::Joined, joined));
+        ExprKind::Block { lets, result }
+    }
+
+    /// Binds a value, so that sugar can read it more than once.
+    fn hold(&mut self, lets: &mut Vec<Let>, name: &str, value: Expr) -> (LocalId, Span) {
+        let local = LocalId(self.scope.locals.len() as u32);
+        self.scope.locals.push(Local { name: name.into(), span: value.span });
+        let at = value.span;
+        let pattern = Pattern { kind: PatternKind::Bind(local), span: at };
+        lets.push(Let { pattern, ty: None, value });
+        (local, at)
+    }
+
+    fn read(&mut self, role: &str, (local, at): (LocalId, Span)) -> Expr {
+        let site = self.step(role, |l| l.site(at));
+        Expr { kind: ExprKind::Local(local), site, span: at }
+    }
+
+    fn prelude_call(
+        &mut self,
+        role: &str,
+        function: &str,
+        args: Vec<Expr>,
+        name: Span,
+        span: Span,
+    ) -> Expr {
+        let builtin = Builtin::lookup(function).expect("a prelude name");
+        let at = self.step(format!("{role}/callee"), |l| l.site(name));
+        let callee = Expr { kind: ExprKind::Builtin(builtin), site: at, span: name };
+        let site = self.step(role, |l| l.site(span));
+        Expr { kind: ExprKind::Call { callee: Box::new(callee), args }, site, span }
+    }
+
+    /// `window(list, sample(key, WindowStart(list, count), event), count)`.
+    fn one_block(
+        &mut self,
+        key: Expr,
+        list: (LocalId, Span),
+        count: (LocalId, Span),
+        event: Expr,
+        name: Span,
+        span: Span,
+    ) -> Expr {
+        let law = vec![self.read("law/list", list), self.read("law/count", count)];
+        let law = self.prelude_call("law", "WindowStart", law, name, span);
         let op = Builtin::lookup("sample").expect("a prelude name");
         let start = Expr {
             kind: ExprKind::Perform { op, args: vec![key, law, event] },
             site: self.step("start", |l| l.site(span)),
             span,
         };
-        let taken = vec![read(self, "list", list), start, read(self, "count", count)];
-        let result = Box::new(call(self, "window", "window", taken));
-        ExprKind::Block { lets, result }
+        let taken = vec![self.read("list", list), start, self.read("count", count)];
+        self.prelude_call("window", "window", taken, name, span)
     }
 
     fn exprs(&mut self, role: &str, items: &[ast::Expr]) -> Vec<Expr> {

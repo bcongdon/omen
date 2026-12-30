@@ -696,7 +696,7 @@ impl Machine<'_> {
             Op::Monotone(model) | Op::Belief(model, _) => {
                 return self.asking(op, (own, base), *model, 1, live);
             }
-            Op::Compare(id) => {
+            Op::Compare(id) | Op::ByPolicy(id) => {
                 let comparison = &module.comparisons[id.index()];
                 let count = usize::from(comparison.search != Search::Tables);
                 return self.asking(op, (own, base), comparison.model, count, live);
@@ -832,6 +832,20 @@ fn columns(
                 None => pick(items, |lane| index[lane] as usize, found),
             };
             Some(if op == Pure::At { value } else { wide::option(value, found, live) })
+        }
+        (Pure::Joined, [lists, Wide::Same(Val::Num(count))]) => {
+            let count = count.to_i64().and_then(|count| usize::try_from(count).ok());
+            let (Some(blocks), Some(count)) = (lists.length(), count) else { return Ok(None) };
+            let mut all = Vec::with_capacity(count);
+            for block in 0..blocks {
+                let block = lists.part(block);
+                let Some(length) = block.length() else { return Ok(None) };
+                all.extend((0..length.min(count - all.len())).map(|at| block.part(at)));
+            }
+            if all.len() < count {
+                return Err(Stop::Fault);
+            }
+            Some(Wide::list(all))
         }
         (Pure::Window, [items, start, count]) => {
             let Wide::Same(Val::Num(count)) = count else { return Ok(None) };

@@ -284,3 +284,64 @@ fn faults_are_found_in_order() {
         assert!(found[1] > 0, "{value}: {found:?}");
     }
 }
+
+/// Joint draws, resampled blocks and a table by candidate, whose worlds part.
+const JOINT: &str = r#"
+unit USD;
+enum Plan { Hold, Half, Full }
+enum Mood { Calm, Wild }
+let link = guess(0.6, "they move together");
+let rate = fact(0.3, "made up");
+let one = fact(1, "a unit");
+let moods = guess(simplex([rate, 1 - rate]), "either");
+let past = fact([(3, -1), (-2, 4), (5, 0), (1, 2), (-4, -3), (2, 6), (0, -5)], "made up");
+policy Bet(view: Bool) -> Plan { Hold }
+fn pair(k: Int) -> Real {
+    let (a, b, up) = sample(("pair", k),
+        GaussianCopula((Normal(0, one), Gamma(one, one), Bernoulli(rate)),
+            [[1, link, 0], [link, 1, -link], [0, -link, 1]]), latent);
+    if up { a * b } else { a - b }
+}
+fn level() -> Real {
+    let (a, b) = believe("level", GaussianCopula((Normal(0, one), Uniform01()), [[1, link], [link, 1]]));
+    a + b
+}
+fn blocks(size: Int) -> Real {
+    let rows = bootstrap_blocks("rows", past, size, fact(8, "steps"), latent);
+    fold(rows, 0, |all, row| match row { (x, y) => all / 2 + x * y })
+}
+fn gain() -> Real {
+    let seen = sample("seen", Bernoulli(rate), now);
+    let size = if scenario(Mood) == Wild { 1 } else { fact(3, "steps") };
+    match decide @ now Bet(seen) {
+        Hold => 0,
+        Half => (pair(1) + level()) / 2,
+        Full => pair(2) + blocks(size) + level(),
+    }
+}
+report joint = pair(0) + level();
+report resampled = blocks(fact(3, "steps"));
+report short = blocks(2);
+report table = by_scenario(Mood, by_policy(Bet, gain()));
+report tail = compare_actions(CVaR(rate), Bet, assume_prior(Mood, moods, gain()));
+report regret = compare_actions(MinimaxRegret, Bet, gain());
+"#;
+
+#[test]
+fn joint_draws_blocks_and_candidates_agree_in_lanes() {
+    let source = JOINT;
+    response(source, 1);
+    let found = std::thread::scope(|scope| {
+        let widths = [1, 63, 64, 65, 129, 1_100];
+        let work = widths.map(|worlds| {
+            scope.spawn(move || {
+                agree(Op::Run, ENTRY, &files(source), worlds).unwrap_or_else(|why| panic!("{why}"))
+            })
+        });
+        work.map(|w| w.join().expect("a worker finished"))
+    });
+    let [together, faults, unfit, _] = found[found.len() - 1];
+    // A sweep of `link` leaves the matrices that a copula can have.
+    assert!(faults > 0 && faults * 50 < together, "{found:?}");
+    assert_eq!(unfit, 0, "joint draws have a wide form");
+}

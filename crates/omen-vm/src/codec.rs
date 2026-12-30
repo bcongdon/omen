@@ -99,11 +99,12 @@ pub fn law_code(law: Law) -> u8 {
         Law::Uniform => 8,
         Law::LogNormal90 => 9,
         Law::WindowStart => 10,
+        Law::GaussianCopula => 11,
     }
 }
 
 pub fn law_of(code: u8) -> Option<Law> {
-    const ALL: [Law; 11] = [
+    const ALL: [Law; 12] = [
         Law::Bernoulli,
         Law::Categorical,
         Law::Beta,
@@ -115,6 +116,7 @@ pub fn law_of(code: u8) -> Option<Law> {
         Law::Uniform,
         Law::LogNormal90,
         Law::WindowStart,
+        Law::GaussianCopula,
     ];
     ALL.get(code as usize).copied()
 }

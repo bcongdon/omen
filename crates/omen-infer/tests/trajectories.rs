@@ -139,3 +139,148 @@ fn only_times_and_numbers_make_a_trajectory() {
         assert_eq!(report["outcomes"].as_array().unwrap().len(), 1, "{list}");
     }
 }
+
+const CHOICE: &str = r#"
+enum Demand { Low, High } enum Plan { Hold, Double, Quit } struct State { at: Int, x: Real }
+policy Pick(view: Unit) -> Plan { Hold }
+policy Seen(rich: Bool) -> Plan { Hold }
+let steps = fact([1, 2, 3], "steps");
+let size = guess(uniform(1, 2), "size of a step");
+fn factor(p: Plan) -> Real { match p { Hold => 1, Double => 2, Quit => 0 } }
+fn up(k: Int, p: Plan) -> Bool { p != Quit && sample(("up", k), Bernoulli(guess(0.5, "fair")), latent) }
+fn walk(p: Plan) -> List<State> {
+    scan(steps, State { at: 0, x: 0 }, |s, k| {
+        State { at: k, x: s.x + (if up(k, p) { size } else { 0 }) * factor(p) }
+    })
+}
+"#;
+
+fn choice(reports: &str) -> String {
+    format!("{CHOICE}{reports}")
+}
+
+/// Each fan is the one of a report with that action written in place.
+#[test]
+fn each_policy_has_the_fan_of_its_action() {
+    let report = run(&choice(
+        r#"
+report all = by_policy(Pick, map(walk(decide @ now Pick(())), |s| (s.at, s.x)));
+report hold = map(walk(Hold), |s| (s.at, s.x));
+report double = map(walk(Double), |s| (s.at, s.x));
+report quit = map(walk(Quit), |s| (s.at, s.x));
+"#,
+    ));
+    let fans = report["trajectories"].as_array().unwrap();
+    let policies: Vec<&Value> = fans.iter().map(|t| &t["policy"]).collect();
+    let null = &Value::Null;
+    assert_eq!(policies, [&json!("Hold"), &json!("Double"), &json!("Quit"), null, null, null]);
+    for (all, alone) in fans[..3].iter().zip(&fans[3..]) {
+        assert_eq!((&all["steps"], &all["unit"]), (&alone["steps"], &alone["unit"]));
+        assert_eq!(all["paths"], alone["paths"]);
+    }
+    // The same worlds, so doubling doubles each one.
+    let paths = |n: usize| fans[n]["paths"].as_array().unwrap();
+    for (one, two) in paths(0).iter().zip(paths(1)) {
+        assert_eq!(one["world"], two["world"]);
+        let (one, two) = (one["values"][2].as_f64().unwrap(), two["values"][2].as_f64().unwrap());
+        assert!((2.0 * one - two).abs() < 1e-12);
+    }
+    // One hidden input, once, however many candidates read it.
+    let rows = report["leverage"].as_array().unwrap();
+    let of = |r: &&Value| r["root"] == "report:m.all" && r["source"] == "m.size#value";
+    assert_eq!(rows.iter().filter(of).count(), 1, "{rows:#?}");
+}
+
+#[test]
+fn a_policy_table_lies_inside_a_scenario_table() {
+    let report = run(&choice(
+        r#"
+fn due() -> Real { match scenario(Demand) { Low => 0, High => 1 } }
+report both = by_scenario(Demand, by_policy(Pick, map(walk(decide @ now Pick(())), |s| (s.at, s.x - due()))));
+report end = by_scenario(Demand, by_policy(Pick, fold(walk(decide @ now Pick(())), due(), |_, s| s.x)));
+report ranked = by_scenario(Demand, compare_actions(EU, Pick, fold(walk(decide @ now Pick(())), due(), |_, s| s.x)));
+"#,
+    ));
+    let labels = |rows: &Value| -> Vec<String> {
+        let rows = rows.as_array().unwrap().iter();
+        rows.map(|t| format!("{} {}", t["stratum"][0], t["policy"]).replace('"', "")).collect()
+    };
+    let wanted = [
+        "Demand=Low Hold",
+        "Demand=Low Double",
+        "Demand=Low Quit",
+        "Demand=High Hold",
+        "Demand=High Double",
+        "Demand=High Quit",
+    ];
+    assert_eq!(labels(&report["trajectories"]), wanted);
+    // A single number per world is an outcome per action, as a ranking has.
+    let outcomes = report["outcomes"].as_array().unwrap();
+    assert_eq!(labels(&json!(outcomes[..6])), wanted);
+    for (own, ranked) in outcomes[..6].iter().zip(&outcomes[6..]) {
+        for field in ["mean", "se", "quantiles", "policy", "stratum"] {
+            assert_eq!(own[field], ranked[field], "{field}");
+        }
+    }
+}
+
+#[test]
+fn grids_views_dates_and_fixed_paths_have_policies_too() {
+    let report = run(&choice(
+        r#"
+fn scaled(level: Real, view: Unit) -> Plan { if level > 1 { Double } else { Hold } }
+report grid = by_policy(Grid(Pick, [1, 2], scaled), map(walk(decide @ now Pick(())), |s| (s.at, s.x)));
+report plain = by_policy(Pick, { let p = decide @ now Pick(()); map(steps, |k| (k, k * factor(p))) });
+report one = by_policy(Pick, factor(decide @ now Pick(())));
+report late = by_policy(Pick, by(now, if up(1, decide @ now Pick(())) { Some(now) } else { None }));
+report table = by_policy(Seen, map(walk(decide @ now Seen(sample("rich", Bernoulli(guess(0.5, "even")), now))), |s| (s.at, s.x)));
+"#,
+    ));
+    let of = |kind: &str, root: &str| -> Vec<Value> {
+        let rows = report[kind].as_array().unwrap().iter();
+        rows.filter(|t| t["root"] == format!("report:m.{root}")).cloned().collect()
+    };
+    let names = |rows: &[Value]| -> Vec<String> {
+        rows.iter().map(|r| r["policy"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(names(&of("trajectories", "grid")), ["1", "2"]);
+    let plain = of("trajectories", "plain");
+    assert_eq!(names(&plain), ["Hold", "Double", "Quit"]);
+    assert_eq!((&plain[1]["steps"][2]["p05"], &plain[1]["paths"]), (&json!(6.0), &json!([])));
+    let one = of("outcomes", "one");
+    assert_eq!((names(&one).len(), &one[1]["mean"], &one[1]["se"]), (3, &json!(2.0), &json!(0.0)));
+    let late = of("outcomes", "late");
+    assert_eq!(late[2]["pending"], 1.0);
+    assert!((late[0]["pending"].as_f64().unwrap() - 0.5).abs() < 0.1);
+    let table = of("trajectories", "table");
+    assert_eq!(table.len(), 9);
+    assert_eq!(table[1]["policy"], "false: Hold, true: Double");
+}
+
+#[test]
+fn a_policy_table_is_only_for_reports_where_theories_agree() {
+    let first = |body: &str| {
+        let response = run_with(&choice(body), 50, 0);
+        let error = response.diagnostics.iter().find(|d| d.is_error());
+        error.map(|d| d.code.as_str().to_string()).unwrap_or_default()
+    };
+    let act = "factor(decide @ now Pick(()))";
+    assert_eq!(first(&format!("report r = by_policy(Pick, {act});")), "");
+    // No act, two acts, a prediction of the policy, and a scenario left open.
+    assert_eq!(first("report r = by_policy(Pick, factor(Hold));"), "E-POLICY");
+    assert_eq!(first(&format!("report r = by_policy(Pick, {act} + {act});")), "E-POLICY");
+    let linked = format!("report r = by_policy(Pick, {act} + factor(shadow(Pick, ())));");
+    assert_eq!(first(&linked), "E-POLICY");
+    let open = format!(
+        "report r = by_policy(Pick, {act} + (if scenario(Demand) == Low {{ 1 }} else {{ 0 }}));"
+    );
+    assert_eq!(first(&open), "E-SCENARIO");
+    // Tables do not nest the other way, and have no value of their own.
+    let inside = format!("report r = by_policy(Pick, by_scenario(Demand, {act}));");
+    assert_eq!(first(&inside), "E-TYPE");
+    assert_eq!(first(&format!("report r = expected(by_policy(Pick, {act}));")), "E-TYPE");
+    assert_eq!(
+        first(&format!("check always c {{ by_policy(Pick, {act}) == by_policy(Pick, {act}) }}")),
+        "E-TYPE"
+    );
+}

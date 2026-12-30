@@ -5,7 +5,7 @@ use omen_testgen::{cases, first_seed, r#gen, par_map};
 use std::collections::BTreeMap;
 
 /// What the generator must keep writing.
-const FORMS: [&str; 9] = [
+const FORMS: [&str; 10] = [
     "record update",
     "xs[i]",
     "get",
@@ -15,6 +15,7 @@ const FORMS: [&str; 9] = [
     "WeightedIndex",
     "window",
     "bootstrap_window",
+    "bootstrap_blocks",
 ];
 
 #[test]

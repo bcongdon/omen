@@ -878,6 +878,13 @@ impl<'c, 'a> Flow<'c, 'a> {
                 let values = self.eval_all(args, pc);
                 Self::picked(&values[0], &values[1].total())
             }
+            ExprKind::Prim { op: Prim::Joined, args } => {
+                let values = self.eval_all(args, pc);
+                let (lists, list) = Self::rows(&values[0]);
+                let (each, item) = Self::rows(&list);
+                let length = lists.with(&each).with(&values[1].total());
+                Val::List { length, item: Box::new(item), range: None }
+            }
             ExprKind::Prim { op, args } => {
                 let values = self.eval_all(args, pc);
                 let mut grade = Grade::default();
@@ -1406,6 +1413,18 @@ impl<'c, 'a> Flow<'c, 'a> {
                 let values = self.eval_all(args, pc);
                 let (length, _) = Self::rows(&values[0]);
                 Val::leaf(values[1..].iter().fold(length, |g, v| g.with(&v.total())))
+            }
+            "GaussianCopula" => {
+                if self.exact {
+                    self.simulated(
+                        expr.span,
+                        "`GaussianCopula` links its parts through normal scores",
+                    );
+                }
+                let values = self.eval_all(args, pc);
+                let mut grade = Grade { real: true, ..Grade::default() };
+                values.iter().for_each(|v| grade.join(&v.total()));
+                Val::leaf(grade)
             }
             "peek" => self.eval(&args[0], pc),
             "simplex" => match &args[0].kind {
@@ -2216,9 +2235,10 @@ impl<'c, 'a> Flow<'c, 'a> {
                     ExprKind::Builtin(b) => b.name(),
                     _ => "",
                 };
-                self.under(theory, &args[1..], expr, pc)
+                self.under(theory, Some(&args[1]), &args[2], &args[3], expr, pc)
             }
-            "compare_actions" => self.under("CDT", args, expr, pc),
+            "compare_actions" => self.under("CDT", Some(&args[0]), &args[1], &args[2], expr, pc),
+            "by_policy" => self.under("CDT", None, &args[0], &args[1], expr, pc),
             _ => Val::leaf(pc.as_control()),
         }
     }
@@ -2264,17 +2284,28 @@ impl<'c, 'a> Flow<'c, 'a> {
         value
     }
 
-    /// `args` are the rule, policy and model.
-    fn under(&mut self, theory: &str, args: &[Expr], expr: &Expr, pc: &Grade) -> Val {
-        let Some(policy) = policy_of(&args[1]) else { return Val::leaf(pc.as_control()) };
+    /// The parts of a comparison. `by_policy` has no rule.
+    fn under(
+        &mut self,
+        theory: &str,
+        rule: Option<&Expr>,
+        search: &Expr,
+        model: &Expr,
+        expr: &Expr,
+        pc: &Grade,
+    ) -> Val {
+        let Some(policy) = policy_of(search) else { return Val::leaf(pc.as_control()) };
         let name = self.cx.env.hir.symbol(policy).name.clone();
-        let credal = credal_of(&args[0]);
-        let rule = match credal {
-            Some(id) => format!("EAdmissible({})", self.cx.env.hir.symbol(id).name),
-            None => rule_name(&args[0]).to_string(),
+        let credal = rule.and_then(credal_of);
+        let label = match (rule, credal) {
+            (None, _) => format!("by_policy({name})"),
+            (Some(_), Some(id)) => {
+                format!("under({theory}, EAdmissible({}), {name})", self.cx.env.hir.symbol(id).name)
+            }
+            (Some(rule), None) => format!("under({theory}, {}, {name})", rule_name(rule)),
         };
-        let mut grade = self.eval(&args[2], pc).total();
-        if let ExprKind::Call { args: grid, .. } = &args[1].kind {
+        let mut grade = self.eval(model, pc).total();
+        if let ExprKind::Call { args: grid, .. } = &search.kind {
             grade.join(&self.eval(&grid[1], pc).total());
             if let ExprKind::Symbol(candidate) = grid[2].kind {
                 let theta = match self.eval(&grid[1], pc) {
@@ -2286,7 +2317,7 @@ impl<'c, 'a> Flow<'c, 'a> {
                 grade.join(&made.total());
             }
         }
-        if let ExprKind::Call { args: level, .. } = &args[0].kind {
+        if let Some(ExprKind::Call { args: level, .. }) = rule.map(|r| &r.kind) {
             for arg in level.iter().filter(|_| credal.is_none()) {
                 grade.join(&self.eval(arg, pc).total());
             }
@@ -2363,7 +2394,6 @@ impl<'c, 'a> Flow<'c, 'a> {
             inputs.extend(self.source_inputs(&BTreeSet::from([source])));
         }
         grade.public.join(&Time::hidden());
-        let label = format!("under({theory}, {rule}, {name})");
         let node = self.node(NodeKind::Reducer, expr, label, &grade, inputs, &[], Some(policy));
         Val::leaf(grade.through(node))
     }

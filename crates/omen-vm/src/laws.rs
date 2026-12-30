@@ -87,6 +87,44 @@ fn table(args: &[Val]) -> Run<(&[Val], &[Val])> {
     Ok((outcomes, weights))
 }
 
+/// The marginal laws of a copula and the factor of its correlations.
+fn joint(args: &[Val]) -> Run<(Vec<&Dist>, Vec<Vec<f64>>)> {
+    let Val::Product(laws) = &args[0] else {
+        return Err(Fault::internal("a tuple of laws was expected"));
+    };
+    let law = |value: &Val| match value {
+        Val::Law(_) => Ok(()),
+        _ => Err(Fault::internal("a law was expected")),
+    };
+    laws.iter().try_for_each(law)?;
+    let laws = laws.iter().filter_map(|value| match value {
+        Val::Law(law) => Some(&**law),
+        _ => None,
+    });
+    let laws: Vec<&Dist> = laws.collect();
+    let row = |row: &Val| items(row)?.iter().map(|v| Ok(number(v)?.to_f64())).collect();
+    let rows = items(&args[1])?.iter().map(row).collect::<Run<Vec<Vec<f64>>>>()?;
+    if rows.len() != laws.len() {
+        let message = "A correlation matrix has one row for each law.";
+        return Err(bad(message, "correlations")
+            .context("laws", laws.len())
+            .context("rows", rows.len()));
+    }
+    let lower = omen_types::cholesky(&rows).map_err(|why| bad(&why, "correlations"))?;
+    Ok((laws, lower))
+}
+
+/// The value of a law at a normal score. `false` comes before `true`, so a
+/// score raises the chance of `true` as it raises a number.
+fn at_score(law: &Dist, score: f64) -> Run<Val> {
+    // Far out in a tail the probability rounds to an end, which no law reaches.
+    let inside = |p: f64| p.clamp(f64::MIN_POSITIVE, 1.0 - f64::EPSILON / 2.0);
+    match law {
+        Dist::Named(Law::Bernoulli, _) => quantile(law, inside(math::normal_cdf(-score))),
+        _ => quantile(law, inside(math::normal_cdf(score))),
+    }
+}
+
 /// Refuses weights that are negative or do not sum to one.
 fn check_simplex(weights: &[Val]) -> Run<()> {
     let numbers = weights.iter().map(number).collect::<Run<Vec<_>>>()?;
@@ -152,6 +190,7 @@ pub fn law(law: Law, args: Vec<Val>) -> Run<Val> {
             require(a <= b, "The lower end exceeds the upper end.", "range")?;
         }
         Law::WindowStart => drop(last_start(&args)?),
+        Law::GaussianCopula => drop(joint(&args)?),
         Law::Beta => {
             positive(&args[0], "a")?;
             positive(&args[1], "b")?;
@@ -223,7 +262,8 @@ fn pick_weight(weights: &[Val], u: f64) -> Run<usize> {
 }
 
 /// The value at this address: the left quantile of its first uniform, and
-/// rejection for `UniformInt`.
+/// rejection for `UniformInt`. A copula reads one uniform for each component,
+/// in the order they are listed.
 pub fn draw(dist: &Dist, stream: &Stream) -> Run<Val> {
     match dist {
         Dist::Named(Law::UniformInt, args) => {
@@ -232,6 +272,16 @@ pub fn draw(dist: &Dist, stream: &Stream) -> Run<Val> {
         }
         Dist::Named(Law::WindowStart, args) => {
             Ok(Val::Num(Num::int(rng::uniform_int(stream, 0, last_start(args)?))))
+        }
+        Dist::Named(Law::GaussianCopula, args) => {
+            let (laws, lower) = joint(args)?;
+            let normal = |i| math::normal_quantile(stream.uniform(i as u64));
+            let normals: Vec<f64> = (0..laws.len()).map(normal).collect();
+            let parts = laws.iter().zip(&lower).map(|(law, row)| {
+                let score = row.iter().zip(&normals).fold(0.0, |sum, (l, z)| sum + l * z);
+                at_score(law, score)
+            });
+            Ok(Val::Product(parts.collect::<Run<Vec<Val>>>()?.into()))
         }
         _ => quantile(dist, stream.uniform(0)),
     }
@@ -259,6 +309,10 @@ pub fn quantile(dist: &Dist, u: f64) -> Run<Val> {
         Law::Categorical => {
             let (outcomes, weights) = table(args)?;
             Ok(outcomes[pick_weight(weights, u)?].clone())
+        }
+        Law::GaussianCopula => {
+            let message = "A joint law has no single quantile.";
+            Err(Fault::new(Code::EType, Phase::Vm, message).context("law", "GaussianCopula"))
         }
         Law::Uniform01 => real(u),
         Law::UniformInt | Law::WindowStart => {
@@ -436,6 +490,7 @@ pub fn descriptor(dist: &Dist, out: &mut Vec<u8>) {
                 Law::LogNormal90 => 10,
                 // 11 is a fit.
                 Law::WindowStart => 12,
+                Law::GaussianCopula => 13,
             };
             out.extend([family, SAMPLER]);
             args.iter().for_each(|arg| {
@@ -479,7 +534,9 @@ pub fn mean(dist: &Dist, mode: Mode) -> Run<Num> {
     let half = |a: Num, b: Num| op(Binary::Div, op(Binary::Add, a, b, mode)?, two, mode);
     let ratio = |a: Num, b: Num| op(Binary::Div, a, b, mode);
     let result = match law {
-        Law::Bernoulli => return Err(Fault::internal("a Boolean law has no mean")),
+        Law::Bernoulli | Law::GaussianCopula => {
+            return Err(Fault::internal("a law without a mean"));
+        }
         Law::Categorical => {
             let (outcomes, weights) = table(args)?;
             return dot(outcomes, weights, mode);

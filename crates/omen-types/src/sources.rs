@@ -186,7 +186,7 @@ fn fold(expr: &Expr, scales: &Scales, found: &mut Vec<(Rational, Span)>) -> Opti
     if marker(expr).is_some() {
         return None;
     }
-    if let ExprKind::Prim { op: Prim::Index, args } = &expr.kind {
+    if let ExprKind::Prim { op: Prim::Index | Prim::Blocks | Prim::Joined, args } = &expr.kind {
         // A position written in place names an item, not a magnitude.
         for arg in args.iter().filter(|a| !written_integer(a)) {
             if let Some(value) = fold(arg, scales, found) {

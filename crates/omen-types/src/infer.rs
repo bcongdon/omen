@@ -929,6 +929,8 @@ impl<'e, 'a> Body<'e, 'a> {
             }
             Prim::Add | Prim::Sub | Prim::Mul | Prim::Div => self.arithmetic(op, args, expr),
             Prim::Index => self.index(args),
+            Prim::Blocks => self.blocks(args),
+            Prim::Joined => self.joined(args),
             _ => self.compare(op, args, expr.site),
         }
     }
@@ -1073,7 +1075,15 @@ impl<'e, 'a> Body<'e, 'a> {
         let equality = matches!(op, Prim::Eq | Prim::Ne);
         let ordered = joined.number().is_some() || joined.base() == Ty::Date;
         let opaque = joined.has(&|t| {
-            matches!(t, Ty::Study(_) | Ty::Strata(..) | Ty::Series(_) | Ty::Event | Ty::Assertion)
+            matches!(
+                t,
+                Ty::Study(_)
+                    | Ty::Strata(..)
+                    | Ty::ByPolicy(..)
+                    | Ty::Series(_)
+                    | Ty::Event
+                    | Ty::Assertion
+            )
         });
         if !ordered && !equality || opaque {
             let code = if matches!(joined, Ty::By(..)) { Code::EHorizon } else { Code::EType };
@@ -1856,6 +1866,7 @@ impl<'e, 'a> Body<'e, 'a> {
             "window" | "weekdays" | "fold" | "scan" | "sample" | "calibrated" | "assume_prior"
             | "within" | "compare_actions" => 3,
             "ar1" | "bootstrap_window" | "measure" | "under" => 4,
+            "bootstrap_blocks" => 5,
             _ => 2,
         };
         if !self.arity(name, args, arity, span) {
@@ -2117,6 +2128,7 @@ impl<'e, 'a> Body<'e, 'a> {
             | "Categorical" => self.distribution(builtin, args, span, hint),
             "UniformIndex" | "WeightedIndex" => self.positions(args),
             "WindowStart" => self.starts(args),
+            "GaussianCopula" => self.copula(builtin, args),
             "fact" | "guess" | "preference" | "calibrated" => {
                 let what =
                     if name == "fact" || name == "calibrated" { "citation" } else { "rationale" };
@@ -2274,6 +2286,7 @@ impl<'e, 'a> Body<'e, 'a> {
             }
             // The theory is CDT.
             "compare_actions" => self.under(args),
+            "by_policy" => self.by_policy(args),
             "within" => {
                 let a = self.numeric(&args[0]);
                 let b = self.numeric(&args[1]);
@@ -2377,18 +2390,46 @@ impl<'e, 'a> Body<'e, 'a> {
                 d.help("Use `EU`, `CVaR(share)`, `Maximin`, `MinimaxRegret` or `EAdmissible`.")
             });
         }
-        let policy = match &args[1].kind {
-            ExprKind::Call { callee, args: grid } if matches!(&callee.kind, ExprKind::Builtin(b) if b.name() == "Grid") => {
-                self.grid(grid, args[1].span)
-            }
-            _ => {
-                self.named(&args[1], hir::SymbolKind::Policy).inspect(|p| self.tables(*p, &args[1]))
-            }
-        };
+        let policy = self.searched(&args[1]);
         let outcome = self.reduced(&args[2]);
         match (rule, policy, outcome.ty.number()) {
             (Some(rule), Some(policy), Some((dom, dim))) => {
                 self.env.info(Ty::Study(crate::ty::Study { policy, rule, outcome: dim, dom }))
+            }
+            _ => self.env.info(Ty::Error),
+        }
+    }
+
+    /// A policy, or a `Grid` of candidates for one.
+    fn searched(&mut self, arg: &Expr) -> Option<SymbolId> {
+        match &arg.kind {
+            ExprKind::Call { callee, args: grid } if matches!(&callee.kind, ExprKind::Builtin(b) if b.name() == "Grid") => {
+                self.grid(grid, arg.span)
+            }
+            _ => self.named(arg, hir::SymbolKind::Policy).inspect(|p| self.tables(*p, arg)),
+        }
+    }
+
+    /// `by_policy(P, e)`: a result that a report could show by itself.
+    fn by_policy(&mut self, args: &[Expr]) -> Info {
+        let policy = self.searched(&args[0]);
+        let info = self.infer(&args[1], None);
+        let table = |t: &Ty| {
+            matches!(
+                t,
+                Ty::Strata(..) | Ty::Study(_) | Ty::ByPolicy(..) | Ty::Dist(_) | Ty::Assertion
+            )
+        };
+        if info.ty.has(&table) {
+            let shown = tick(&self.show(&info.ty));
+            let message = format!("`by_policy` keeps one result per action, not {shown}.");
+            return self.report(Code::EType, args[1].span, message, "already a table", |d| {
+                d.help("Put `by_scenario` around it: `by_scenario(S, by_policy(P, ...))`.")
+            });
+        }
+        match policy {
+            Some(policy) if !info.ty.is_error() => {
+                self.env.info(Ty::ByPolicy(policy, Box::new(info.ty)))
             }
             _ => self.env.info(Ty::Error),
         }
@@ -2839,6 +2880,78 @@ impl<'e, 'a> Body<'e, 'a> {
         }
         let konst = Self::all_const(&infos).map(|args| Const::Law(builtin, args));
         Info { konst, iv: support, family: Some(builtin), ..self.env.info(Ty::dist(item)) }
+    }
+
+    /// `GaussianCopula((law, …), correlations)`: a law over tuples.
+    fn copula(&mut self, builtin: Builtin, args: &[Expr]) -> Info {
+        let laws = self.infer(&args[0], None);
+        let matrix = self.check(&args[1], &Ty::list(Ty::list(Ty::plain(Dom::Any))));
+        if laws.ty.is_error() || matrix.ty.is_error() {
+            return self.env.info(Ty::Error);
+        }
+        let item = |t: &Ty| match t {
+            Ty::Dist(item) if !matches!(item.base(), Ty::Tuple(_) | Ty::Nominal(_)) => {
+                Some((**item).clone())
+            }
+            Ty::Dist(item) => {
+                let ordered = matches!(item.base(), Ty::Nominal(_))
+                    && self.env.cardinality(&item.base()).is_some();
+                ordered.then(|| (**item).clone())
+            }
+            _ => None,
+        };
+        let items: Option<Vec<Ty>> = match &laws.ty {
+            Ty::Tuple(laws) => laws.iter().map(item).collect(),
+            _ => None,
+        };
+        let Some(items) = items else {
+            let shown = tick(&self.show(&laws.ty));
+            let message = "`GaussianCopula` links laws of single values, listed as a tuple.";
+            let label = format!("this is {shown}");
+            return self.report(Code::EType, args[0].span, message, &label, |d| {
+                d.help("Write `GaussianCopula((Normal(m, v), Gamma(a, b)), [[1, r], [r, 1]])`.")
+            });
+        };
+        // A sweep moves no correlation out of range.
+        let rows = match &args[1].kind {
+            ExprKind::List(rows) => rows.as_slice(),
+            _ => &[],
+        };
+        for (i, row) in rows.iter().enumerate() {
+            let ExprKind::List(row) = &row.kind else { continue };
+            for (_, entry) in row.iter().enumerate().filter(|(j, _)| *j != i) {
+                self.limit(entry, Interval::open(Rational::ONE.neg(), Rational::ONE));
+            }
+        }
+        let known = |value: &Const| match value {
+            Const::List(rows) => rows
+                .iter()
+                .map(|row| match row {
+                    Const::List(row) => {
+                        row.iter().map(|v| v.number().map(|n| n.to_f64())).collect()
+                    }
+                    _ => None,
+                })
+                .collect::<Option<Vec<Vec<f64>>>>(),
+            _ => None,
+        };
+        if let Some(rows) = matrix.konst.as_ref().and_then(known) {
+            let wrong = if rows.len() == items.len() {
+                crate::cholesky(&rows).err()
+            } else {
+                let (rows, laws) = (rows.len(), items.len());
+                Some(format!("This matrix has {rows} rows for {laws} laws."))
+            };
+            if let Some(why) = wrong {
+                let label = "not a correlation matrix of these laws";
+                return self.report(Code::ERefinement, args[1].span, why, label, |d| {
+                    d.context("predicate", "symmetric, unit diagonal, positive definite")
+                });
+            }
+        }
+        let konst = Self::all_const(&[laws, matrix]).map(|args| Const::Law(builtin, args));
+        let ty = Ty::dist(Ty::Tuple(items));
+        Info { konst, family: Some(builtin), ..self.env.info(ty) }
     }
 
     // ---- declarations -------------------------------------------------

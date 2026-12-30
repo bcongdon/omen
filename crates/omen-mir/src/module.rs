@@ -136,6 +136,8 @@ pub enum Layout {
     Strata(AxisId, TypeId),
     Study(PolicyId),
     Table(PolicyId),
+    /// One result per candidate.
+    ByPolicy(PolicyId, TypeId),
 }
 
 /// A constant. Integers and quantities are both numbers.
@@ -338,6 +340,9 @@ pub enum Law {
     /// `list, count`. A start of `count` consecutive items, each as likely. The
     /// list is part of the law, so one address never serves two histories.
     WindowStart,
+    /// `laws, correlations`. A tuple with these marginal laws, whose normal
+    /// scores have these correlations.
+    GaussianCopula,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -413,6 +418,11 @@ pub enum Pure {
     UniformIndex,
     /// `list, weights`. A law over its positions.
     WeightedIndex,
+    /// `count, size`. The numbers from 0 of the blocks of `size` items that
+    /// cover `count` of them. Fails unless `0 < size <= count`.
+    Blocks,
+    /// `lists, count`. The first `count` items of the lists laid end to end.
+    Joined,
 }
 
 impl Pure {
@@ -560,6 +570,9 @@ pub enum Op {
     Scan(CodeId),
     /// `list`. The result for each item, as a list.
     Map(CodeId),
+    /// Suspends the model of a comparison, for a report to run once per
+    /// candidate. Takes what `Compare` takes and is never followed by a rank.
+    ByPolicy(ComparisonId),
 }
 
 impl Op {

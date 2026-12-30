@@ -105,6 +105,7 @@ fn law(law: Law) -> u8 {
         Law::Uniform => 8,
         Law::LogNormal90 => 9,
         Law::WindowStart => 10,
+        Law::GaussianCopula => 11,
     }
 }
 
@@ -168,6 +169,8 @@ fn pure(op: Pure) -> Option<u8> {
         Pure::Window => 37,
         Pure::UniformIndex => 38,
         Pure::WeightedIndex => 39,
+        Pure::Blocks => 40,
+        Pure::Joined => 41,
     })
 }
 
@@ -421,6 +424,7 @@ impl Slices<'_> {
             | Op::Natural(..)
             | Op::Oracle(..)
             | Op::Compare(_)
+            | Op::ByPolicy(_)
             | Op::Rank(_)
             | Op::Monotone(_)
             | Op::Assert
@@ -540,7 +544,11 @@ impl Slices<'_> {
                     }
                 }
             }
-            Layout::Peek(_) | Layout::Strata(..) | Layout::Study(_) | Layout::Table(_) => {
+            Layout::Peek(_)
+            | Layout::Strata(..)
+            | Layout::Study(_)
+            | Layout::Table(_)
+            | Layout::ByPolicy(..) => {
                 return None;
             }
         }

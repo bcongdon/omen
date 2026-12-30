@@ -162,6 +162,7 @@ const TABLE: &[Entry] = &[
     entry("Normal", Distribution),
     entry("Gamma", Distribution),
     entry("Poisson", Distribution),
+    entry("GaussianCopula", Distribution),
     entry("fact", Marker),
     entry("guess", Marker),
     entry("calibrated", Marker),
@@ -170,6 +171,7 @@ const TABLE: &[Entry] = &[
     entry("believe", Operation),
     entry("ar1", Operation),
     entry("bootstrap_window", Operation),
+    entry("bootstrap_blocks", Operation),
     entry("scenario", Operation),
     entry("observe", Operation),
     entry("shadow", Operation),
@@ -183,6 +185,7 @@ const TABLE: &[Entry] = &[
     handler("assume_prior", &[2]),
     handler("under", &[3]),
     handler("compare_actions", &[2]),
+    handler("by_policy", &[1]),
     handler("natural", &[1]),
     handler("oracle", &[0]),
     entry("CDT", Theory),
@@ -357,10 +360,10 @@ pub(crate) fn absent_hint(name: &str) -> Option<&'static str> {
         }
         "e" => "Euler's number is `EULER`.",
         "bootstrap" => {
-            "Resample a history in blocks with `bootstrap_window(key, xs, count, latent)`."
+            "Resample a history with `bootstrap_blocks(key, xs, block, count, latent)`, or one block with `bootstrap_window(key, xs, count, latent)`."
         }
         "copula" => {
-            "There is no copula. Draw whole rows of a table: `rows[sample(key, UniformIndex(rows), latent)]`."
+            "Draw linked inputs together with `sample(key, GaussianCopula((law, law), [[1, r], [r, 1]]), latent)`."
         }
         "assert" => "The assertion is `assert_eq(actual, expected)`, at the end of a check.",
         "True" => "Write `true`.",

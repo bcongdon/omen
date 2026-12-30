@@ -184,6 +184,8 @@ pub enum Ty {
     Strata(SymbolId, Box<Ty>),
     /// A comparison of candidate policies.
     Study(Study),
+    /// One result per candidate of a policy.
+    ByPolicy(SymbolId, Box<Ty>),
     /// One candidate table of a policy whose view is not `Unit`.
     Table(SymbolId),
     /// Terminal assertions have no value.
@@ -250,7 +252,8 @@ impl Ty {
             | Ty::Dist(a)
             | Ty::Series(a)
             | Ty::Record(a)
-            | Ty::Strata(_, a) => vec![a],
+            | Ty::Strata(_, a)
+            | Ty::ByPolicy(_, a) => vec![a],
             Ty::Map(a, b) | Ty::By(a, b) => vec![a, b],
             Ty::Tuple(items) => items.iter().collect(),
             _ => Vec::new(),
@@ -314,6 +317,7 @@ impl Ty {
             Ty::Peek(id) => format!("readable fields of {}", name(id)),
             Ty::Strata(id, a) => format!("one {} per {}", p(a), name(id)),
             Ty::Study(study) => format!("comparison of {} policies", name(&study.policy)),
+            Ty::ByPolicy(id, a) => format!("one {} per action of {}", p(a), name(id)),
             Ty::Table(id) => format!("{} table", name(id)),
             Ty::Assertion => "an assertion".into(),
         }

@@ -429,6 +429,41 @@ impl Body<'_, '_> {
         Info { iv, ..self.env.info(Ty::dist(Ty::Int)) }
     }
 
+    /// The blocks of `bootstrap_blocks`, from its count and their size.
+    pub(super) fn blocks(&mut self, args: &[Expr]) -> Info {
+        let count = self.check(&args[0], &Ty::Int);
+        let size = self.check(&args[1], &Ty::Int);
+        if count.ty.is_error() || size.ty.is_error() {
+            return self.env.info(Ty::Error);
+        }
+        if count.iv.below(size.iv, false) == Some(true) {
+            let (block, count) = (size.iv.show(), count.iv.show());
+            let message = format!(
+                "These blocks are longer than the resample. They hold {block} items, and it holds {count}."
+            );
+            return self.report(Code::ERefinement, args[1].span, message, "does not fit", |d| {
+                d.context("predicate", "0 < block && block <= count")
+            });
+        }
+        let ends = exactly(count.iv).zip(exactly(size.iv).filter(|n| *n > 0));
+        let len = match ends {
+            Some((count, size)) => Interval::exactly(Rational::int((count - 1) / size + 1)),
+            None => nonnegative(),
+        };
+        Info { len, ..self.env.info(Ty::list(Ty::Int)) }
+    }
+
+    pub(super) fn joined(&mut self, args: &[Expr]) -> Info {
+        let lists = self.items(&args[0], None);
+        let count = self.check(&args[1], &Ty::Int);
+        match lists {
+            Some(Ty::List(item)) if !count.ty.is_error() => {
+                Info { len: nonnegative().meet(count.iv), ..self.env.info(Ty::list(*item)) }
+            }
+            _ => self.env.info(Ty::Error),
+        }
+    }
+
     fn sum(&mut self, arg: &Expr, hint: Option<&Ty>) -> Info {
         let want = hint.filter(|t| t.number().is_some()).map(|t| Ty::list(t.base()));
         let Some(item) = self.items(arg, want.as_ref()) else { return self.env.info(Ty::Error) };

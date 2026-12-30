@@ -68,6 +68,8 @@ impl V {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Address {
     Site(usize),
+    /// A block of a site, by its number.
+    Block(usize, usize),
     Noise(usize),
     Prior(usize),
 }
@@ -330,14 +332,26 @@ impl Run<'_> {
                 let start = self.eval(start, env);
                 window(&items, &start, *count)
             }
-            // One draw of a start, then whole consecutive items.
+            // One draw of a start, then whole consecutive items. With blocks, item
+            // `i` is the one `i mod size` after the start of block `i / size`.
             Kind::Bootstrap(site) => {
                 let program = self.program;
-                let crate::ast::Law::Window(list, count) = program.sites[*site].law else {
-                    panic!("not a window site")
-                };
-                let items = self.eval(&program.lists[list], &mut Vec::new()).items();
-                window(&items, self.world.get(Address::Site(*site)), count)
+                match program.sites[*site].law {
+                    crate::ast::Law::Window(list, count) => {
+                        let items = self.eval(&program.lists[list], &mut Vec::new()).items();
+                        window(&items, self.world.get(Address::Site(*site)), count)
+                    }
+                    crate::ast::Law::Blocks { list, size, count } => {
+                        let items = self.eval(&program.lists[list], &mut Vec::new()).items();
+                        let row = |i: usize| {
+                            let start = self.world.get(Address::Block(*site, i / size));
+                            let start = start.position(items.len()).expect("a drawn start");
+                            items[start + i % size].clone()
+                        };
+                        V::List((0..count).map(row).collect())
+                    }
+                    _ => panic!("not a resampled history"),
+                }
             }
             Kind::Pick { site, list, .. } => {
                 let mut items = self.eval(list, env).items();
@@ -474,7 +488,14 @@ fn bind(pat: &Pat, value: &V, env: &mut Vec<(String, V)>) -> bool {
 fn reach(program: &Program, e: &Expr, out: &mut BTreeSet<Address>) {
     match &*e.kind {
         Kind::Draw(i) | Kind::Bootstrap(i) | Kind::Pick { site: i, .. } => {
-            out.insert(Address::Site(*i));
+            match program.sites[*i].law {
+                crate::ast::Law::Blocks { size, count, .. } => {
+                    out.extend((0..count).step_by(size).map(|at| Address::Block(*i, at / size)));
+                }
+                _ => {
+                    out.insert(Address::Site(*i));
+                }
+            }
         }
         Kind::Measure(n, _) => {
             out.insert(Address::Noise(*n));
@@ -617,7 +638,7 @@ impl<'a> Interp<'a> {
         let mut size = 1usize;
         for address in found {
             let outcomes: Vec<(V, Rat)> = match address {
-                Address::Site(i) => match &program.sites[i].law {
+                Address::Site(i) | Address::Block(i, _) => match &program.sites[i].law {
                     crate::ast::Law::Bernoulli(p) => {
                         let p = constant(*p);
                         vec![(V::Bool(true), p.clone()), (V::Bool(false), Rat::one() - p)]
@@ -641,7 +662,8 @@ impl<'a> Interp<'a> {
                         w.map(|(i, p)| (V::Num(Rat::int(i as i64)), p.clone())).collect()
                     }
                     // The `len - count + 1` places where a window may begin.
-                    crate::ast::Law::Window(list, count) => {
+                    crate::ast::Law::Window(list, count)
+                    | crate::ast::Law::Blocks { list, size: count, .. } => {
                         let Ty::List(_, len) = program.lists[*list].ty else {
                             panic!("not a list")
                         };

@@ -641,7 +641,14 @@ impl Driver<'_> {
         };
         let odd = bare.has(&|t| {
             matches!(t, Ty::Dist(_) | Ty::Event | Ty::Series(_) | Ty::Record(_) | Ty::Peek(_))
-                || matches!(t, Ty::Strata(..) | Ty::Study(_) | Ty::Table(..) | Ty::Assertion)
+                || matches!(
+                    t,
+                    Ty::Strata(..)
+                        | Ty::Study(_)
+                        | Ty::ByPolicy(..)
+                        | Ty::Table(..)
+                        | Ty::Assertion
+                )
         });
         if odd || self.env.usage(ty) != Usage::Unrestricted {
             let shown = self.env.show(ty);

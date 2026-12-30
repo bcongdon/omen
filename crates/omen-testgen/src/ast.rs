@@ -195,7 +195,7 @@ pub enum Kind {
     Get(Expr, Expr),
     /// `window(list, start, count)`.
     Window(Expr, Expr, usize),
-    /// `bootstrap_window` at a site whose law is `Law::Window`.
+    /// `bootstrap_window` or `bootstrap_blocks`, by the law of the site.
     Bootstrap(usize),
     /// The item of `list` at a position drawn over the same name.
     Pick {
@@ -312,6 +312,12 @@ pub enum Law {
     Position(usize, Option<usize>),
     /// The start of `count` consecutive items of a module list.
     Window(usize, usize),
+    /// The starts of blocks of `size` items of a module list, `count` items in all.
+    Blocks {
+        list: usize,
+        size: usize,
+        count: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -461,7 +467,10 @@ impl Program {
                 Kind::Scan(..) => "scan",
                 Kind::Map(..) => "map",
                 Kind::Window(..) => "window",
-                Kind::Bootstrap(_) => "bootstrap_window",
+                Kind::Bootstrap(site) => match self.sites[*site].law {
+                    Law::Blocks { .. } => "bootstrap_blocks",
+                    _ => "bootstrap_window",
+                },
                 Kind::Pick { site, .. } => match self.sites[*site].law {
                     Law::Position(_, Some(_)) => "WeightedIndex",
                     _ => "UniformIndex",
@@ -828,13 +837,26 @@ impl Printer<'_> {
             Law::UniformInt(a, b) => format!("UniformInt({a}, {b})"),
             Law::Position(_, None) => format!("UniformIndex({over})"),
             Law::Position(_, Some(w)) => format!("WeightedIndex({over}, w{w})"),
-            Law::Window(list, count) => {
+            Law::Window(..) | Law::Blocks { .. } => {
                 let day = match site.when {
                     When::Later => "date(\"2030-02-01\")",
                     When::Latent => "latent",
                     _ => "now",
                 };
-                return format!("bootstrap_window({}, l{list}, {count}, {day})", site.key);
+                return match &site.law {
+                    Law::Blocks { list, size, count } => {
+                        // Larger numbers need a source.
+                        let count = match count {
+                            0..=2 => count.to_string(),
+                            _ => format!("fact({count}, \"steps\")"),
+                        };
+                        format!("bootstrap_blocks({}, l{list}, {size}, {count}, {day})", site.key)
+                    }
+                    Law::Window(list, count) => {
+                        format!("bootstrap_window({}, l{list}, {count}, {day})", site.key)
+                    }
+                    _ => unreachable!("a resampled history"),
+                };
             }
         };
         match site.when {

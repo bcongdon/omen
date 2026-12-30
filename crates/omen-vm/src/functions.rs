@@ -76,6 +76,30 @@ pub(crate) fn apply(op: Pure, args: &[Val], mode: Mode) -> Run<Val> {
                     .context("length", items.len())
             })?)
         }
+        (Blocks, [count, size]) => {
+            let (Some(count), Some(size)) = (number(count)?.to_i64(), number(size)?.to_i64())
+            else {
+                return Err(Fault::internal("a block is not counted in integers"));
+            };
+            if size < 1 || size > count {
+                let message = "A resample is made of blocks that are no longer than itself.";
+                return Err(Fault::numeric(message).context("block", size).context("count", count));
+            }
+            bounded(count, "A list is too long.")?;
+            Val::List((0..(count - 1) / size + 1).map(|n| Val::Num(Num::int(n))).collect())
+        }
+        (Joined, [lists, count]) => {
+            let count = number(count)?.to_i64().and_then(|n| usize::try_from(n).ok());
+            let mut all = Vec::with_capacity(count.unwrap_or(0).min(1 << 16));
+            for part in list(lists)?.iter() {
+                all.extend(list(part)?.iter().cloned());
+            }
+            let Some(count) = count.filter(|n| *n <= all.len()) else {
+                return Err(Fault::internal("blocks that do not cover their list"));
+            };
+            all.truncate(count);
+            Val::List(all.into())
+        }
         (UniformIndex, [items]) => {
             let last = list(items)?.len() as i64 - 1;
             if last < 0 {

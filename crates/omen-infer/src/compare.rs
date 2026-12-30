@@ -23,6 +23,22 @@ pub struct Candidate {
     pub value: Val,
 }
 
+/// What `by_policy` leaves for its report: a model to run for each candidate.
+pub struct Facets {
+    pub comparison: ComparisonId,
+    pub model: Closure,
+    pub candidates: Vec<Candidate>,
+}
+
+impl Facets {
+    pub fn read(value: &Val) -> Run<Arc<Facets>> {
+        match value {
+            Val::Opaque(any) => any.clone().downcast::<Facets>().map_err(|_| not_a_study()),
+            _ => Err(not_a_study()),
+        }
+    }
+}
+
 /// Outcome laws by scenario cell and candidate.
 pub struct Laws {
     pub comparison: ComparisonId,
@@ -137,7 +153,7 @@ impl Engine<'_> {
         machine
     }
 
-    fn candidates(
+    pub fn candidates(
         &self,
         comparison: &Comparison,
         grid: Option<Val>,

@@ -538,6 +538,10 @@ pub enum Prim {
     Ne,
     /// `list[index]`, proved to be inside the list.
     Index,
+    /// `count, size`. The numbers from 0 of the blocks that cover `count` items.
+    Blocks,
+    /// `lists, count`. The first `count` items of the lists laid end to end.
+    Joined,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

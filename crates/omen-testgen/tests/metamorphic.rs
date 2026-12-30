@@ -122,6 +122,52 @@ fn short_circuits_equal_their_ifs() {
     equivalent(short_circuits_as_ifs, "short circuit as if");
 }
 
+/// `by_policy` runs what a comparison under CDT runs, in the same worlds.
+#[test]
+fn a_table_by_candidate_has_the_scores_of_the_comparison() {
+    let compared = par_map(cases(300), |seed| {
+        let mut source = r#gen::program(seed).print(Roots::Reports);
+        let tables: String = source
+            .lines()
+            .filter_map(|line| {
+                let (name, study) =
+                    line.strip_prefix("report ")?.split_once(" = under(CDT, EU, ")?;
+                Some(format!("report by_{name} = by_policy({study}\n"))
+            })
+            .collect();
+        source.push_str(&tables);
+        let response = omen_infer::respond_run(ENTRY, &files(&source), &options(200), &[]);
+        let Some(report) = response.report else { return 0 };
+        let mut found = 0;
+        for ranking in report["rankings"].as_array().unwrap() {
+            let (root, stratum) = (ranking["root"].as_str().unwrap(), &ranking["stratum"]);
+            let table = root.replace("report:m.", "report:m.by_");
+            let means: Vec<_> = report["outcomes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|o| o["root"] == table.as_str() && o["stratum"] == *stratum)
+                .map(|o| (o["policy"].clone(), o["mean"].clone()))
+                .collect();
+            if means.is_empty() {
+                continue;
+            }
+            let scores = ranking["scores"].as_array().unwrap();
+            assert_eq!(means.len(), scores.len(), "seed {seed}\n{source}");
+            for (score, (policy, mean)) in scores.iter().zip(means) {
+                assert_eq!(score["policy"], policy, "seed {seed}\n{source}");
+                let (a, b) = (score["score"].as_f64().unwrap(), mean.as_f64().unwrap());
+                let slack = 1e-9 * a.abs().max(1.0);
+                assert!((a - b).abs() <= slack, "seed {seed}: {a} {b}\n{source}");
+                found += 1;
+            }
+        }
+        found
+    });
+    let compared: usize = compared.into_iter().sum();
+    assert!(compared > 50, "{compared} scores compared");
+}
+
 /// Units and basis of the live lots, tracked beside the ledger.
 fn totals(model: &[(Token, i64, i64)]) -> (i64, i64) {
     model.iter().fold((0, 0), |(q, b), t| (q + t.1, b + t.2))

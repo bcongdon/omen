@@ -406,8 +406,13 @@ impl<'c, 'a> Rows<'c, 'a> {
                 }
                 row
             }
-            "under" if args.len() == 4 => self.compare(name, &args[1..], span, walk),
-            "compare_actions" if args.len() == 3 => self.compare(name, args, span, walk),
+            "under" | "compare_actions" | "by_policy" => match args {
+                [.., policy, model] => {
+                    let rule = args.len().checked_sub(3).map(|at| &args[at]);
+                    self.compare(name, rule, policy, model, span, walk)
+                }
+                _ => Row::new(),
+            },
             "expected" | "probability" | "never" | "variance" | "stddev" => {
                 let row = self.row(last, walk);
                 self.reduce(row, name, span, walk)
@@ -422,23 +427,34 @@ impl<'c, 'a> Rows<'c, 'a> {
         }
     }
 
-    /// `args` are the rule, policy and model of `under` or `compare_actions`.
-    fn compare(&self, name: &str, args: &[Expr], span: Span, walk: &mut Walk<'_>) -> Row {
-        let mut row = self.row(&args[2], walk);
-        let Some(policy) = policy_of(&args[1]) else { return Row::new() };
-        if name == "compare_actions" && row.contains(&Label::Link(policy)) {
-            walk.out.push(self.linked(policy, span, walk.module));
+    /// The parts of `under` or `compare_actions`, or those of `by_policy`, which
+    /// has no rule.
+    fn compare(
+        &self,
+        name: &str,
+        rule: Option<&Expr>,
+        search: &Expr,
+        model: &Expr,
+        span: Span,
+        walk: &mut Walk<'_>,
+    ) -> Row {
+        let mut row = self.row(model, walk);
+        let Some(policy) = policy_of(search) else { return Row::new() };
+        if name != "under" && row.contains(&Label::Link(policy)) {
+            walk.out.push(self.linked(name, policy, span, walk.module));
         }
-        if let Some(credal) = credal_of(&args[0]) {
-            walk.out.extend(self.covers(credal, &row, args[0].span, walk));
+        if let Some((rule, credal)) = rule.and_then(|r| Some((r, credal_of(r)?))) {
+            walk.out.extend(self.covers(credal, &row, rule.span, walk));
         }
-        let robust = matches!(rule_name(&args[0]), "Maximin" | "MinimaxRegret" | "EAdmissible");
+        let robust = rule.is_some_and(|rule| {
+            matches!(rule_name(rule), "Maximin" | "MinimaxRegret" | "EAdmissible")
+        });
         let call = name;
         let name = &self.env.hir.symbol(policy).name;
-        let count = self.acts(&args[2], policy);
+        let count = self.acts(model, policy);
         if count != 1 {
             let mut sites = Vec::new();
-            self.act_sites(&args[2], walk.module, policy, &mut sites, &mut BTreeSet::new());
+            self.act_sites(model, walk.module, policy, &mut sites, &mut BTreeSet::new());
             let (message, label, help) = if count == 0 {
                 (
                     format!("This model never asks `{name}` to choose."),
@@ -454,7 +470,7 @@ impl<'c, 'a> Rows<'c, 'a> {
             };
             let mut d = self
                 .env
-                .error(walk.module, Code::EPolicy, args[2].span, message, label)
+                .error(walk.module, Code::EPolicy, model.span, message, label)
                 .context("policy", name.clone())
                 .context(
                     "acts",
@@ -472,10 +488,12 @@ impl<'c, 'a> Rows<'c, 'a> {
         }
         let mut row = self.reduce(row, call, span, walk);
         // A tail share is computed outside the model, so its effects stay.
-        if let (ExprKind::Call { args: level, .. }, "CVaR") = (&args[0].kind, rule_name(&args[0])) {
+        if let Some(rule) = rule
+            && let (ExprKind::Call { args: level, .. }, "CVaR") = (&rule.kind, rule_name(rule))
+        {
             row.extend(level.iter().flat_map(|a| self.row(a, walk)));
         }
-        if let ExprKind::Call { args: grid, .. } = &args[1].kind {
+        if let ExprKind::Call { args: grid, .. } = &search.kind {
             if let Some(ExprKind::Symbol(candidate)) = grid.get(2).map(|a| &a.kind) {
                 let extra = &self.rows[candidate.0 as usize];
                 if !extra.is_empty() {
@@ -542,16 +560,23 @@ impl<'c, 'a> Rows<'c, 'a> {
         Some(d)
     }
 
-    /// `compare_actions` hides the theory, so it takes only models where all agree.
-    fn linked(&self, policy: SymbolId, span: Span, module: ModuleId) -> Diagnostic {
+    /// `compare_actions` and `by_policy` hide the theory, so they take only
+    /// models where all agree.
+    fn linked(&self, call: &str, policy: SymbolId, span: Span, module: ModuleId) -> Diagnostic {
         let name = &self.env.hir.symbol(policy).name;
         let message = format!(
             "This model reads a linked prediction of `{name}`, so the decision theories differ."
         );
-        self.env
+        let d = self
+            .env
             .error(module, Code::EPolicy, span, message, "needs a named theory")
-            .context("policy", name.clone())
-            .help(format!("Choose one with `under(CDT | EDT | FDT, rule, {name}, ...)`."))
+            .context("policy", name.clone());
+        if call == "by_policy" {
+            return d.help(format!(
+                "`by_policy` names no theory. Rank with `under(CDT | EDT | FDT, rule, {name}, ...)`, or report the model with each action written in place."
+            ));
+        }
+        d.help(format!("Choose one with `under(CDT | EDT | FDT, rule, {name}, ...)`."))
     }
 
     /// Most acts of `policy` in one world.

@@ -180,7 +180,7 @@ pub fn facts(module: &Module, families: &Families) -> Vec<Facts> {
                     own.include_apart(of(*id));
                     own.special = true;
                 }
-                Op::Compare(id) => {
+                Op::Compare(id) | Op::ByPolicy(id) => {
                     let comparison = &module.comparisons[id.index()];
                     let mut inner = of(comparison.model).clone();
                     // A robust rule settles every open scenario itself.

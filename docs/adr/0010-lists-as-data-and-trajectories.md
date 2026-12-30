@@ -31,7 +31,7 @@ The law holds the list itself. Its descriptor therefore covers the items, their 
 
 Rows stay whole, so every field keeps the grade it had and gains those of the start, the count and the length. A Guess inside a history stays one, with its own source and its own sweep.
 
-Alternatives: a moving-block bootstrap over a whole horizon in one call would hide the keys that let two policies share a path. Returning only the start would work, but every caller would repeat the slice.
+`bootstrap_blocks` joins several of these for a longer path ([ADR 0012](0012-correlated-inputs.md#moving-blocks)). Returning only the start would work, but every caller would repeat the slice.
 
 ## Scan and map
 
@@ -49,9 +49,19 @@ A report of `List<(Date, T)>` or `List<(Int, T)>`, where `T` is a number or `By<
 - `paths` holds worlds 0 to 24 whole, leaving out those with weight zero. World `n` is the same world in every scenario, policy and report of a run, because draws are addressed by world and key. It does not change with the number of worlds.
 - Every world must have the same increasing times. Otherwise the report has a blank outcome and W-INCONCLUSIVE says why. Filling gaps or sorting would invent values.
 - A path without draws has the same number at every quantile and no sample worlds.
-- A report keeps at most 50 million numbers. More is E-BUDGET.
+- A report keeps at most 50 million numbers, over all its strata and candidates. More is E-BUDGET.
 
-`policy` is null for now. A report sees the policy as written, so a chart of each action is one report per action, as in `map(path(Balanced), …)`. Those share worlds, so the lines are comparable. A handler that tabulates one outcome per candidate action would fill `policy`; it is left for its own decision.
+A chart of each action was first one report per action, as in `map(path(Balanced), …)`, and `policy` was always null.
+
+**Update for M5A.** `by_policy(P, e)` evaluates `e` once per candidate of `P` and keeps every result, so one report gives one fan per action and fills `policy`. `by_scenario(S, by_policy(P, e))` adds the strata.
+
+- It means what `under(CDT, …)` means for one candidate, in the same worlds. World 7 of one fan and world 7 of another had the same luck, and an outcome's mean equals the score of the ranking.
+- It ranks nothing and names no rule, so it needs no theory either. That is safe only when no linked `shadow` reads the policy. Otherwise it is E-POLICY, as for `compare_actions`.
+- `e` may be a path or any plain result. A number gives outcomes by policy.
+- The other nesting, `by_policy(P, by_scenario(S, e))`, is E-TYPE. One order keeps one shape of table.
+- A `Grid` gives one fan per parameter.
+
+Filling `policy` from `under` itself was rejected: a study is a ranking with one criterion, and a path has no single number to rank by.
 
 ## A constructor needs its enum's payload
 

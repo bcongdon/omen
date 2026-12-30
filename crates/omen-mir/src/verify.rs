@@ -86,6 +86,7 @@ fn tables(module: &Module, problems: &mut Vec<String>) {
             Layout::Enum { variants, .. } => variants.iter().all(|(_, a)| a.iter().all(earlier)),
             Layout::Strata(axis, a) => axis.index() < module.axes.len() && earlier(a),
             Layout::Study(p) | Layout::Table(p) => policy(p),
+            Layout::ByPolicy(p, a) => policy(p) && earlier(a),
             _ => true,
         };
         need(fine, format!("type `{}` refers forward", entry.schema));
@@ -202,6 +203,24 @@ fn valid(law: Law, args: &[Value]) -> bool {
                 .is_some_and(|n| n > 0 && n <= items.len() as i64),
             _ => false,
         },
+        Law::GaussianCopula => match (&args[0], &args[1]) {
+            (Value::Product(laws), Value::List(rows)) => {
+                let marginal =
+                    |v: &Value| matches!(v, Value::Law(l, _) if *l != Law::GaussianCopula);
+                let row = |v: &Value| match v {
+                    Value::List(row) => row
+                        .iter()
+                        .map(|v| number(v).map(|n| n.to_f64()))
+                        .collect::<Option<Vec<_>>>(),
+                    _ => None,
+                };
+                let rows: Option<Vec<Vec<f64>>> = rows.iter().map(row).collect();
+                laws.iter().all(marginal)
+                    && rows
+                        .is_some_and(|r| r.len() == laws.len() && omen_types::cholesky(&r).is_ok())
+            }
+            _ => false,
+        },
         Law::Bernoulli => number(&args[0]).is_some_and(share),
         Law::Poisson => positive(&args[0]),
         Law::Beta | Law::Gamma => args.iter().all(positive),
@@ -284,7 +303,7 @@ pub(crate) fn reachable(module: &Module, from: CodeId) -> BTreeSet<CodeId> {
                     module.sensors.get(s.index()).map(|s| s.kernel).into_iter().collect()
                 }
                 Op::Latent(l) => module.latents.get(l.index()).map(|l| l.law).into_iter().collect(),
-                Op::Compare(c) => {
+                Op::Compare(c) | Op::ByPolicy(c) => {
                     module.comparisons.get(c.index()).map(|c| c.model).into_iter().collect()
                 }
                 op => op.block().map(|(code, _)| code).into_iter().collect::<Vec<_>>(),
@@ -778,7 +797,7 @@ impl Walk<'_> {
                 replayed(*model)?;
                 push(state, Use::Free);
             }
-            Op::Compare(id) => {
+            Op::Compare(id) | Op::ByPolicy(id) => {
                 exists(id.index(), module.comparisons.len(), "comparison")?;
                 let comparison = &module.comparisons[id.index()];
                 if let Search::Grid { candidate, .. } = comparison.search {
