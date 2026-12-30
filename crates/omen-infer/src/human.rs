@@ -977,6 +977,7 @@ mod tests {
                 point(0.95, json!(null), true, false),
                 point(0.5, json!("2030-02-01"), false, true),
             ],
+            distribution: None,
             sources: vec![],
         }
     }

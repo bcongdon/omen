@@ -666,6 +666,7 @@ fn report_types_match_the_schema() {
         "outcomes": [{"root": "r", "stratum": stratum, "policy": null, "unit": "1",
             "horizon": null, "completedMass": null, "pending": null, "mean": 1.0, "se": 0.0,
             "quantiles": [{"p": 0.5, "value": 1.0, "pending": false, "conditional": false}],
+            "distribution": {"atoms": [{"value": 1.0, "mass": 0.5}], "cdf": vec![json!(1.0); 101]},
             "sources": []}],
         "rankings": [{"root": "r", "stratum": stratum, "theory": "CDT", "rule": "EU", "best": ["a"],
             "scores": [{"policy": "a", "score": 1.0, "dominated": false}]}],

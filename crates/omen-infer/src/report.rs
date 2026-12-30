@@ -61,7 +61,22 @@ wire! {
         mean: Option<f64>,
         se: Option<f64>,
         quantiles: Vec<Quantile>,
+        /// Null for a truth value, whose mean says it all, and for a value without order.
+        distribution: Option<Distribution>,
         sources: Vec<String>,
+    }
+    /// The shape of an outcome, fine enough to draw and to ask for any probability.
+    Distribution {
+        /// Values that hold at least one percent of all weight, in order.
+        atoms: Vec<Atom>,
+        /// The quantiles at 0, 0.01, ... 1 over all weight, pending worlds last.
+        /// Null where one is pending, or where a law has no end.
+        cdf: Vec<Value>,
+    }
+    Atom {
+        /// A number, or text for dates and enum members.
+        value: Value,
+        mass: f64,
     }
     /// A quantity over time, in place of an outcome.
     Trajectory {

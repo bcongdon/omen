@@ -60,6 +60,8 @@ Request is an object with required abi="omen/0", op (command), entry (relative f
 
 The standalone JSON Schema below defines the report field. Every key is required. Null means unavailable or inapplicable. Empty arrays mean no rows. Use stable project-relative symbol IDs and declaration order, strata by enum order and quantiles by p. A stratum is an ordered list of qualified assignments such as Growth=Down. Report one outcome per root, stratum and policy. For By, pending mass is unconditional, completedMass supplies the conditional denominator and null unconditional quantile with pending=true denotes censoring. Dates are ISO strings. For choice tables expose every candidate and the ordered robust optimum separately. All estimates are finite, all probabilities lie in [0,1] and all counts are nonnegative. Attach diagnostic records to the envelope once. In an inference row logNormalizer is the log mean weight when arbitrary numeric `observe` scores are present; it depends on their scale and is not evidence, and logEvidence is null then.
 
+An outcome's `distribution` is its shape. `cdf` holds the quantiles at p = 0, 0.01, ... 1 over all weight, by the rule of `quantiles`: left inverse, pending worlds last, so entries past `completedMass` are null. Entry 50 is the median and every fifth of `quantiles` agrees with it. `atoms` lists in order each completed value that holds at least one percent of all weight, with its share of all weight. A sampled value counts as repeated only if two worlds share it, or if it is the only one. Read a probability from both: a jump at an atom, a line between two different quantiles. For a law that is reported whole, both come from its formula, and an entry at p = 0 or 1 is null where the law has no quantile there. `distribution` is null for a Boolean, whose mean is its probability, and for a value without order.
+
 ~~~json
 {
  "$schema":"https://json-schema.org/draft/2020-12/schema",
@@ -98,7 +100,7 @@ The standalone JSON Schema below defines the report field. Every key is required
     "value":{"type":["number","string","null"]},
     "pending":{"type":"boolean"},
     "conditional":{"type":"boolean"}}},
-  "outcome":{"type":"object","additionalProperties":false,"required":["root","stratum","policy","unit","horizon","completedMass","pending","mean","se","quantiles","sources"],
+  "outcome":{"type":"object","additionalProperties":false,"required":["root","stratum","policy","unit","horizon","completedMass","pending","mean","se","quantiles","distribution","sources"],
    "properties":{"root":{"type":"string"},
     "stratum":{"type":"array","items":{"type":"string"}},
     "policy":{"anyOf":[{"type":"string"},{"type":"null"}]},
@@ -109,7 +111,14 @@ The standalone JSON Schema below defines the report field. Every key is required
     "mean":{"anyOf":[{"type":"number"},{"type":"null"}]},
     "se":{"anyOf":[{"type":"number"},{"type":"null"}]},
     "quantiles":{"type":"array","items":{"$ref":"#/$defs/quantile"}},
+    "distribution":{"anyOf":[{"$ref":"#/$defs/distribution"},{"type":"null"}]},
     "sources":{"type":"array","items":{"type":"string"}}}},
+  "distribution":{"type":"object","additionalProperties":false,"required":["atoms","cdf"],
+   "properties":{"atoms":{"type":"array","maxItems":100,"items":{"$ref":"#/$defs/atom"}},
+    "cdf":{"type":"array","minItems":101,"maxItems":101,"items":{"type":["number","string","null"]}}}},
+  "atom":{"type":"object","additionalProperties":false,"required":["value","mass"],
+   "properties":{"value":{"type":["number","string"]},
+    "mass":{"type":"number","minimum":0,"maximum":1}}},
   "trajectory":{"type":"object","additionalProperties":false,"required":["root","stratum","policy","unit","steps","paths"],
    "properties":{"root":{"type":"string"},
     "stratum":{"type":"array","items":{"type":"string"}},

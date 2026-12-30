@@ -10,7 +10,7 @@ use crate::report::*;
 use crate::session::Session;
 use crate::trajectory::{self, Axis, Shape, Walk};
 use omen_diag::{Code, Diagnostic, Phase};
-use omen_mir::{CodeId, Layout, Root, SourceId, TypeId};
+use omen_mir::{CodeId, Law, Layout, Root, SourceId, TypeId};
 use omen_types::show_date;
 use omen_vm::rng::{Key, diagnostic_stream};
 use omen_vm::{Dist, Fault, Machine, Mode, Num, Role, Run, Scales, Stop, Val, each, laws};
@@ -18,6 +18,12 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub const POINTS: [f64; 5] = [0.05, 0.25, 0.5, 0.75, 0.95];
+
+/// Steps of the distribution function that a report carries.
+const STEPS: usize = 100;
+
+/// The least share of all weight that makes one value stand out.
+const ATOM: f64 = 0.01;
 
 /// Replicates behind the standard error of a closed aggregate.
 const REPLICATES: usize = 200;
@@ -441,6 +447,10 @@ impl Reporter<'_> {
             if open && completed > 0.0 {
                 POINTS.iter().for_each(|p| point(*p, completed, true));
             }
+            outcome.distribution = Some(Distribution {
+                atoms: atoms(&done, total, show),
+                cdf: curve(&done, total).into_iter().map(|p| p.map_or(Value::Null, show)).collect(),
+            });
         }
         if open {
             let message = "Some worlds are still pending at the bound.";
@@ -465,6 +475,7 @@ impl Reporter<'_> {
             mean: None,
             se: None,
             quantiles: Vec::new(),
+            distribution: None,
             sources: self.sources.clone(),
         }
     }
@@ -579,13 +590,27 @@ impl Reporter<'_> {
             outcome.mean = Some(laws::mean(law, Mode::Sampled)?.to_f64());
         }
         if !matches!(layout, Layout::Bool | Layout::Tuple(_)) {
+            let show = |place: f64| shown(module, item, place);
+            let table = ordered(law)?;
+            // A table lists its values in any order, and quantiles need theirs.
+            let find = |p: f64| match &table {
+                Some(rows) => Ok(quantile(rows, p)),
+                None => laws::quantile(law, p).map(|value| place(&value)),
+            };
             for p in POINTS {
-                if let Some(place) = place(&laws::quantile(law, p)?) {
-                    let value = shown(module, item, place);
+                if let Some(place) = find(p)? {
+                    let value = show(place);
                     let (pending, conditional) = (false, false);
                     outcome.quantiles.push(Quantile { p, value, pending, conditional });
                 }
             }
+            let points = 0..=STEPS;
+            // At its ends a law may have no quantile. That is not a fault.
+            let find = |i| find(i as f64 / STEPS as f64).ok().flatten().map_or(Value::Null, show);
+            outcome.distribution = Some(Distribution {
+                atoms: law_atoms(law, table.as_deref(), show)?,
+                cdf: points.map(find).collect(),
+            });
         }
         self.found.outcomes.push(outcome);
         Ok(())
@@ -775,6 +800,72 @@ pub fn quantile(sorted: &[(f64, f64)], target: f64) -> Option<f64> {
         }
     }
     None
+}
+
+/// The quantiles at every hundredth, as [`quantile`] gives them, in one pass.
+fn curve(sorted: &[(f64, f64)], total: f64) -> Vec<Option<f64>> {
+    let mut rows = sorted.iter().filter(|(_, weight)| *weight > 0.0);
+    let (mut reached, mut value) = (0.0, None);
+    let mut at = |target: f64| {
+        while value.is_none() || reached < target {
+            let (next, weight) = rows.next()?;
+            reached += weight;
+            value = Some(*next);
+        }
+        value
+    };
+    (0..=STEPS).map(|i| at(i as f64 / STEPS as f64 * total * (1.0 - 1e-12))).collect()
+}
+
+/// The values and masses of a law of few values, in order.
+fn ordered(law: &Dist) -> Run<Option<Vec<(f64, f64)>>> {
+    let Some(rows) = laws::masses(law, 1000)? else { return Ok(None) };
+    let rows: Option<Vec<_>> = rows.iter().map(|(v, mass)| Some((place(v)?, *mass))).collect();
+    Ok(rows.map(|mut rows| {
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows
+    }))
+}
+
+/// The values of a law that hold at least [`ATOM`] of its mass.
+fn law_atoms(
+    law: &Dist,
+    table: Option<&[(f64, f64)]>,
+    show: impl Fn(f64) -> Value,
+) -> Run<Vec<Atom>> {
+    let rows = match (table, law) {
+        (Some(rows), _) => rows.to_vec(),
+        // Particles are draws, so the rule for worlds holds for them.
+        (_, Dist::Particles { values, weights, .. }) => {
+            let mut rows: Vec<_> = values.iter().copied().zip(weights.iter().copied()).collect();
+            rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+            return Ok(atoms(&rows, 1.0, show));
+        }
+        (_, Dist::Named(Law::Poisson, args)) => {
+            let mean = args[0].number().map_or(0.0, Num::to_f64);
+            // No count reaches a hundredth once the mean passes 1592.
+            let most = if mean < 1600.0 { (mean + 10.0 * mean.sqrt() + 10.0) as i64 } else { 0 };
+            let chance = |k: i64| {
+                let log = laws::log_likelihood(Law::Poisson, mean, None, &Val::Num(Num::int(k)))?;
+                Ok((k as f64, omen_vm::math::exp(log)))
+            };
+            (0..=most).map(chance).collect::<Run<_>>()?
+        }
+        _ => return Ok(Vec::new()),
+    };
+    let rows = rows.into_iter().filter(|(_, mass)| *mass >= ATOM * (1.0 - 1e-12));
+    Ok(rows.map(|(value, mass)| Atom { value: show(value), mass: mass.min(1.0) }).collect())
+}
+
+/// Values with at least [`ATOM`] of the weight. One world alone is not evidence of a
+/// repeated value, however few worlds there are, unless it is the only one.
+fn atoms(sorted: &[(f64, f64)], total: f64, show: impl Fn(f64) -> Value) -> Vec<Atom> {
+    let runs = sorted.chunk_by(|a, b| a.0 == b.0);
+    let mass = |run: &[(f64, f64)]| run.iter().map(|(_, w)| w).sum::<f64>() / total;
+    runs.filter(|run| run.len() > 1 || sorted.len() == 1)
+        .map(|run| Atom { value: show(run[0].0), mass: mass(run).min(1.0) })
+        .filter(|atom| atom.mass >= ATOM * (1.0 - 1e-12))
+        .collect()
 }
 
 /// Ledger rows of the given roots, in ledger order.

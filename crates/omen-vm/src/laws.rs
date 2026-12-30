@@ -386,6 +386,26 @@ pub fn support(dist: &Dist) -> Run<Option<Support>> {
     Ok(Some(support))
 }
 
+/// Values with their masses as numbers, for a law of few values, in no order.
+/// `None` where the law is continuous, infinite or has more than `most` values.
+pub fn masses(dist: &Dist, most: u64) -> Run<Option<Vec<(Val, f64)>>> {
+    let Dist::Named(law, args) = dist else { return Ok(None) };
+    Ok(match law {
+        Law::Categorical => {
+            let (outcomes, weights) = table(args)?;
+            let row = |(v, w): (&Val, &Val)| Ok((v.clone(), number(w)?.to_f64()));
+            Some(outcomes.iter().zip(weights).map(row).collect::<Run<_>>()?)
+        }
+        Law::UniformInt | Law::WindowStart => {
+            let (a, b) = integers(*law, args)?;
+            let span = a.abs_diff(b);
+            let mass = 1.0 / (span as f64 + 1.0);
+            (span < most).then(|| (a..=b).map(|v| (Val::Num(Num::int(v)), mass)).collect())
+        }
+        _ => None,
+    })
+}
+
 /// Appends bytes that tell a value from every other: a tag, then parts that are
 /// fixed in width or counted. Law parameters in [`descriptor`] use them too.
 ///
