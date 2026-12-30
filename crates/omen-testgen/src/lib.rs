@@ -5,8 +5,11 @@
 
 pub mod ast;
 pub mod corpus;
+pub mod fuzz;
 pub mod r#gen;
 pub mod interp;
+pub mod meta;
+pub mod mutate;
 pub mod oracle;
 pub mod rat;
 pub mod rng;
