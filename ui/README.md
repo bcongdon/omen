@@ -20,8 +20,7 @@ It must be served over HTTP. Modules, workers and `fetch` do not work from `file
 | `js/scale.js` | grouping, axis placement and ticks shared by the two above |
 | `js/editor.js`, `js/guide.js`, `js/app.js` | editor, guide cards, state and wiring |
 
-**Lifted reports.** The litmus files hold checks and no reports, so `run` and `xray` refuse them.
-For such a file the explorer copies each `under(...)` or `compare_actions(...)` out of its checks into a
+**Lifted reports.** `run` and `xray` refuse a file that holds checks and no report. For such a file the explorer copies each `under(...)` or `compare_actions(...)` out of its checks into a
 `report`, appended after the author's text so byte offsets still hold. The page says so and shows the
 lines. `check` and `test` always get the source as written.
 
@@ -34,10 +33,14 @@ engine leaves unweighted keep their plain style.
 **Data files.** "Data JSON" takes the same snapshot array as `omen run --data`. The file's own text goes to
 the engine, so it still catches repeated keys and names the line. Runs, drafts and the weighted X-ray use
 the file; checks and the static X-ray never do, and tests only when asked. Each model keeps its own file
-until the page is reloaded. The bundled engine refuses entries for hooks the model does not read.
+until the page is reloaded. The engine refuses entries for hooks the model never reads, unless "Allow extra data
+hooks" is on, which is `--allow-unused-data`.
 
 **Sliders** move a plain number, `14.Days`, or `200.USD / 1.Share`, where only the 200 changes. Other
 expressions get none, including `1/3.USD`, which means one over three dollars.
+
+**Leverage.** Uncertain inputs show the value of knowing them, or the engine's reason for giving none. Constants
+show how their sweep ended and the range that ran. "No flip" covers that range only.
 
 **Fan charts.** Outcomes draws a fan chart for each item of `report.trajectories`, and for any outcome that
 carries `steps`. The engine does not emit these yet, so this is the shape the page expects:

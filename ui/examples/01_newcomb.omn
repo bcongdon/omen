@@ -25,3 +25,7 @@ fn payoff() -> USD {
 check exact causal { best(under(CDT, EU, Pick, payoff())) == [TwoBox] }
 check exact evidence { best(under(EDT, EU, Pick, payoff())) == [OneBox] }
 check exact functional { best(under(FDT, EU, Pick, payoff())) == [OneBox] }
+
+report causal = under(CDT, EU, Pick, payoff());
+report evidence = under(EDT, EU, Pick, payoff());
+report functional = under(FDT, EU, Pick, payoff());

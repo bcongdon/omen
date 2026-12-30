@@ -7,8 +7,10 @@ fn chance(b: Bet) -> Prob {
     let red = fact(1 / 3, "urn rule U1");
     if b == Red {
         red
+    } else if (b == Black) == (mix == BlackRich) {
+        1 - red
     } else {
-        if (b == Black) == (mix == BlackRich) { 1 - red } else { 0 }
+        0
     }
 }
 fn win() -> Rat {
@@ -24,3 +26,8 @@ check exact credal { best(under(CDT, EAdmissible, Wager, win())) == [Red, Black,
 // Draws narrow the urn to 3/5..4/5 black-rich, which leaves only Black.
 credal Tilted(Mix) because "urn draw records, revision 2" { BlackRich >= 3 / 5, BlackRich <= 4 / 5 }
 check exact tilted { best(under(CDT, EAdmissible(Tilted), Wager, win())) == [Black] }
+
+report worst = under(CDT, Maximin, Wager, win());
+report regret = under(CDT, MinimaxRegret, Wager, win());
+report credal = under(CDT, EAdmissible, Wager, win());
+report tilted = under(CDT, EAdmissible(Tilted), Wager, win());

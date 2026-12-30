@@ -4,6 +4,7 @@ import { Dag, describe, family, glyph, kindLabel } from './dag.js';
 import { $, h, fill, num, brief, clip, hideTip } from './dom.js';
 import { markdown, code } from './guide.js';
 import { charAt, knobs, lens, reports, setKnob, site } from './source.js';
+import { where } from './scale.js';
 import * as view from './report.js';
 
 const MODELS = [
@@ -16,7 +17,7 @@ const PANELS = [['outcomes', 'Outcomes'], ['decisions', 'Decisions'], ['leverage
 
 const pristine = {};
 let loads = 0;
-/** The data file in use for each model: its name, its text, its hook names, and whether tests use it. */
+/** The data file in use for each model: its name, its text, its hook names, whether tests use it, and whether it may hold hooks the model never reads. */
 const snapshots = new Map();
 const snapshot = () => snapshots.get(S.entry);
 const issue = (code, message) => ({ code, severity: 'error', message, primary: null, related: [], fixes: [], guide: code });
@@ -26,7 +27,8 @@ let engine, editor, dag;
 
 // ---- Requests -------------------------------------------------------------
 
-const options = worlds => ({ asOf: $('asof').value, seed: $('seed').value.trim() || '0', worlds });
+/** `data` is the snapshot sent along, if any. Only then may the engine be told to pass over extra hooks. */
+const options = (worlds, data) => ({ ...data?.extra && { allowUnusedData: true }, asOf: $('asof').value, seed: $('seed').value.trim() || '0', worlds });
 const worlds = () => Number(document.querySelector('[name=worlds]:checked').value);
 /** The files to simulate: the author's, plus the lifted reports when there are none. */
 const lifted = () => S.lens ? { ...S.files, [S.entry]: S.lens.text } : S.files;
@@ -91,7 +93,7 @@ const fresh = list => list.filter(d => !S.problems.check.some(c => same(c, d)));
 /** Simulates the reports and weighs the chosen root's graph. */
 async function run(n = worlds(), draft = false) {
   if (!S.root || !$('asof').value) return drawAll();
-  const version = S.version, root = S.root, files = lifted(), config = options(n), id = settings(n), data = snapshot()?.text, lane = draft ? 'draft' : 'run';
+  const version = S.version, root = S.root, files = lifted(), config = options(n, snapshot()), id = settings(n), data = snapshot()?.text, lane = draft ? 'draft' : 'run';
   const label = `Simulating ${n.toLocaleString()} worlds`;
   const reply = await track(lane, label, draft ? engine.draft(S.entry, files, config, data) : engine.run(S.entry, files, config, data));
   if (!reply || version !== S.version || (draft && !S.stale && S.report && !S.draft)) return;
@@ -114,7 +116,8 @@ async function run(n = worlds(), draft = false) {
 
 async function test() {
   if (!$('asof').value) return;
-  const version = S.version, reply = await track('test', 'Testing', engine.test(S.entry, S.files, options(worlds()), snapshot()?.tests ? snapshot().text : undefined));
+  const data = snapshot()?.tests ? snapshot() : null;
+  const version = S.version, reply = await track('test', 'Testing', engine.test(S.entry, S.files, options(worlds(), data), data?.text));
   if (!reply || version !== S.version) return;
   S.tests = reply;
   S.problems.test = fresh(reply.diagnostics);
@@ -138,7 +141,7 @@ async function attach(file) {
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); } catch { return refuse(`\`${file.name}\` is not UTF-8 text.`); }
   try { list = JSON.parse(text); } catch (e) { return refuse(`\`${file.name}\` is not valid JSON: ${e.message}`); }
   if (!Array.isArray(list)) return refuse(`\`${file.name}\` does not hold an array of snapshot entries.`);
-  snapshots.set(entry, { id: ++loads, name: file.name, text, hooks: [...new Set(list.map(e => e?.hook).filter(k => typeof k === 'string'))], tests: snapshots.get(entry)?.tests ?? false });
+  snapshots.set(entry, { id: ++loads, name: file.name, text, hooks: [...new Set(list.map(e => e?.hook).filter(k => typeof k === 'string'))], tests: snapshots.get(entry)?.tests ?? false, extra: snapshots.get(entry)?.extra ?? false });
   if (entry === S.entry) await rebase();
 }
 function detach() { snapshots.delete(S.entry); return rebase(); }
@@ -160,6 +163,7 @@ function drawData() {
   fill($('data-badge'), `${n} hook${n === 1 ? '' : 's'} · ${file.name}`);
   $('data-badge').title = [file.name, ...file.hooks.slice(0, 20)].join('\n');
   $('data-tests').firstElementChild.checked = file.tests;
+  $('data-extra').firstElementChild.checked = file.extra;
 }
 
 let timer = null;
@@ -210,16 +214,22 @@ function go(at) { S.tab = at.file; drawEditor(at); editor.reveal(at.start); }
 
 function tick(text) { return text.split(/(`[^`]+`)/).map(p => p.startsWith('`') && p.length > 1 ? h('code', null, p.slice(1, -1)) : p); }
 
+function apply(edits) {
+  for (const e of [...edits].sort((a, b) => b.start - a.start)) {
+    const t = S.files[e.file];
+    S.files[e.file] = t.slice(0, charAt(t, e.start)) + e.text + t.slice(charAt(t, e.end));
+  }
+  drawEditor();
+  edited(S.files[S.tab]);
+}
 function problem(d) {
   const at = d.primary, inside = at && S.files[at.file] != null && charAt(S.files[at.file], at.start) < S.files[at.file].length;
   const jump = p => go({ file: p.file, start: charAt(S.files[p.file], p.start), end: charAt(S.files[p.file], p.end) });
-  const edits = d.fixes.find(f => f.safe && f.edits.length);
   return h(`article.problem.${d.severity}`, { 'data-code': d.code }, h('header', null, h('button.code', { title: `Explain ${d.code}`, onclick: () => openGuide(d.guide) }, d.code),
     inside ? h('button.link', { onclick: () => jump(at) }, `${at.file}:${at.line}:${at.column}`) : at && h('span.dim', null, 'in a lifted report')),
     h('p', null, tick(d.message)), d.code === 'E-DATA' && d.context?.path && h('p.dim', null, d.context.hook && `${d.context.hook}, `, 'at ', h('code', null, d.context.path)), at?.label && h('p.dim', null, tick(at.label)),
     d.related.filter(r => S.files[r.file] != null).map(r => h('p.dim', null, tick(r.label), ' at ', h('button.link', { onclick: () => jump(r) }, `${r.line}:${r.column}`))),
-    d.fixes.length > 0 && h('ul', null, d.fixes.map(f => h('li', null, tick(f.title)))),
-    edits && h('button', { onclick: () => { for (const e of [...edits.edits].sort((a, b) => b.start - a.start)) { const t = S.files[e.file]; S.files[e.file] = t.slice(0, charAt(t, e.start)) + e.text + t.slice(charAt(t, e.end)); } drawEditor(); edited(S.files[S.tab]); } }, 'Apply fix'));
+    d.fixes.length > 0 && h('ul', null, d.fixes.map(f => h('li', null, tick(f.title), f.edits.length > 0 && h('button.use', { onclick: () => apply(f.edits) }, f.safe ? 'Apply fix' : 'Use it')))));
 }
 function drawProblems() {
   const list = [...all()].sort((a, b) => (a.severity > b.severity) - (a.severity < b.severity));
@@ -230,15 +240,17 @@ const flipsFor = k => {
   const node = S.dynamic?.nodes.find(n => { if (n.kind !== 'source') return false; const at = site(S.files, n.site); return at?.file === k.file && at.start === k.call[0]; });
   return node ? { node, flips: S.dynamic.flips.filter(f => f.source === node.id) } : { node: null, flips: [] };
 };
+/** What the engine said about moving one source, for the report on show. */
+const verdicts = id => [...new Set((S.report?.leverage ?? []).filter(l => l.source === id && l.root.endsWith(`.${S.root}`)).map(l => l.sweep ? view.swept(l) : l.reason && `not valued: ${l.reason}`).filter(Boolean))];
 function slider(k) {
   const base = knobs(k.file, pristine[k.file])[k.nth], comparable = base && base.note === k.note && base.unit === k.unit;
   const min = Math.min(k.min, k.value), max = Math.max(k.max, k.value), x = v => `${Math.max(0, Math.min(1, (v - min) / (max - min))) * 100}%`;
-  const { flips } = k.whole ? flipsFor(k) : { flips: [] };
+  const { node, flips } = k.whole ? flipsFor(k) : { node: null, flips: [] }, told = node && !flips.length ? verdicts(node.id).filter(v => !v.startsWith('not')) : [];
   const name = clip(k.name ?? k.note), note = clip(k.note), box = h('input.value', { type: 'number', step: 'any', value: String(Number(k.value.toPrecision(6))), 'aria-label': `${name} value`, onchange: e => { if (e.target.value !== '' && Number.isFinite(e.target.valueAsNumber)) slide(k, e.target.valueAsNumber, true); } });
   const bar = h('input', { type: 'range', min, max, step: k.step, value: k.value, 'aria-label': name, oninput: e => { box.value = e.target.value; slide(k, e.target.value, false); }, onchange: e => { held = false; slide(k, e.target.value, true); }, onpointerdown: () => { held = true; }, onpointerup: () => { held = false; }, onpointercancel: () => { held = false; } });
   return h('div.knob', { 'data-knob': `${k.file}#${k.nth}` }, h('div.top', null, h('span.name', { title: note }, h(`i.swatch.f-${k.kind}`), name, k.part && h('span.dim', null, ` ${k.part}`)), box, h('span.unit', null, k.unit)),
     h('div.rail', null, flips.map(f => h('i.band', { style: `left:${x(f.lo)};width:max(3px, calc(${x(f.hi)} - ${x(f.lo)}))`, title: `Between ${num(f.lo)} and ${num(f.hi)} the choice moves between ${f.a} and ${f.b}` })), comparable && base.value !== k.value && h('i.was', { style: `left:${x(base.value)}`, title: `Was ${num(base.value)}` }), bar),
-    k.name && k.note && h('div.dim.note', null, note), flips.length > 0 && h('div.dim.note', null, `Choice flips near ${flips.map(f => num((f.lo + f.hi) / 2)).join(' and ')}`));
+    k.name && k.note && h('div.dim.note', null, note), flips.length > 0 && h('div.dim.note', null, `Choice flips near ${flips.map(f => num((f.lo + f.hi) / 2) + (where(f) && ` (${where(f)})`)).join(' and ')}`), told.map(v => h('div.dim.note', null, `Choice: ${v}`)));
 }
 let held = false;
 function drawKnobs() {
@@ -261,7 +273,7 @@ async function pick(name) {
   if (!drawn?.graph || version !== S.version || name !== S.root) return;
   S.static = drawn.graph; S.dynamic = null;
   drawGraph();
-  const weighed = await track('xray', 'Weighing the X-ray', engine.xray(S.entry, lifted(), { ...options(worlds()), root: name }, snapshot()?.text));
+  const weighed = await track('xray', 'Weighing the X-ray', engine.xray(S.entry, lifted(), { ...options(worlds(), snapshot()), root: name }, snapshot()?.text));
   if (!weighed?.graph || version !== S.version || name !== S.root) return;
   S.dynamic = weighed.graph;
   drawGraph(); drawKnobs();
@@ -280,12 +292,12 @@ function openNode(id) { if (dag.select(id)) dag.center(id); }
 
 function drawPanel() {
   fill($('panels'), ...PANELS.map(([id, label]) => {
-    const checks = S.tests?.report?.checks ?? [], failed = checks.filter(c => c.status !== 'pass').length;
-    const badge = id === 'tests' && checks.length ? h(`span.pill.${failed ? 'fail' : 'pass'}`, null, failed ? `✕ ${failed}` : `✓ ${checks.length}`) : null;
+    const checks = S.tests?.report?.checks ?? [], failed = checks.filter(c => c.status === 'fail').length, unsure = checks.filter(c => c.status === 'inconclusive').length;
+    const badge = id === 'tests' && checks.length ? h(`span.pill.${failed ? 'fail' : unsure ? 'inconclusive' : 'pass'}`, null, failed ? `✕ ${failed}` : unsure ? `~ ${unsure}` : `✓ ${checks.length}`) : null;
     return h('button', { role: 'tab', 'aria-selected': String(S.panel === id), 'data-panel': id, onclick: () => { S.panel = id; drawPanel(); $('panel').scrollTop = 0; } }, label, badge);
   }), S.draft && S.report && h('span.pill.warn.draft', null, `draft, ${S.report.worlds} worlds`));
   hideTip();
-  const context = { name: nodeName, open: openNode, problem, baseline: dirty() ? S.baselines.get(S.reportId) : null };
+  const context = { name: nodeName, open: openNode, guide: openGuide, problem, baseline: dirty() ? S.baselines.get(S.reportId) : null };
   const body = S.panel === 'tests' ? view.tests(S.tests ?? (busy.has('test') ? { diagnostics: [], report: null, ms: 0 } : null), context)
     : S.report ? view[S.panel](S.report, context) : [h('p.empty', null, busy.size ? 'Simulating…' : S.root ? 'Press Run to simulate this model.' : 'This file has no report to run. Its checks are under Tests.')];
   fill($('panel'), ...body.flat(3).filter(Boolean));
@@ -325,8 +337,8 @@ function inspect(n, trail) {
     sum ? h('div.sum', null, h('h4', null, `Across ${sum.count.toLocaleString()} draws`), sum.mean == null && sum.variance == null ? h('p.dim', null, 'Not a number, so it has no mean or variance.') : [line('Mean', num(sum.mean)), line('Variance', num(sum.variance))], sum.pending != null && line('Pending', `${(sum.pending * 100).toFixed(1)}%`)) : h('p.dim', null, graph.worlds ? 'No pooled summary: it would mix scenarios, or it is not a number.' : 'Run the model for a dynamic summary.'),
     h('h4', null, 'Reach'), h('p', null, h('span.up', null, `← ${trail.up.size} upstream`), h('span.down', null, `${trail.down.size} downstream →`)),
     n.kind !== 'source' && n.provenance.length > 0 && [h('h4', null, `Rests on ${n.provenance.length} source${n.provenance.length > 1 ? 's' : ''}`), h('ul.plain', null, n.provenance.map(p => { const g = graph.nodes.find(k => k.id === p), kind = g?.unit ?? ledger.get(p)?.kind; return h('li', null, kind && view.chip(kind), h('button.link', { onclick: () => openNode(p) }, nodeName(p))); }))],
-    graph.flips.filter(f => f.source === n.id || f.node === n.id).map(f => h('p.flip', null, f.node === n.id && `${nodeName(f.source)}: `, `at ${num(f.lo)}–${num(f.hi)} the choice moves between `, h('b', null, f.a), ' and ', h('b', null, f.b), '.')),
-    knob && h('div.inline', null, slider(knob)));
+    graph.flips.filter(f => f.source === n.id || f.node === n.id).map(f => h('p.flip', null, f.node === n.id && `${nodeName(f.source)}: `, `at ${num(f.lo)}–${num(f.hi)}${where(f) && `, when ${where(f)},`} the choice moves between `, h('b', null, f.a), ' and ', h('b', null, f.b), '.')),
+    verdicts(n.id).map(v => h('p.dim', null, `Choice: ${v}`)), knob && h('div.inline', null, slider(knob)));
 }
 
 async function openGuide(topic) {
@@ -393,6 +405,7 @@ async function main() {
   $('data-file').addEventListener('change', e => { const [file] = e.target.files; e.target.value = ''; if (file) void attach(file); });
   $('data-clear').addEventListener('click', () => { $('data-pick').focus(); void detach(); });
   $('data-tests').addEventListener('change', e => { snapshot().tests = e.target.checked; S.tests = null; S.problems.test = []; drawAll(); if (S.valid) void test(); });
+  $('data-extra').addEventListener('change', e => { snapshot().extra = e.target.checked; void rebase(); });
   $('guide').addEventListener('click', () => $('drawer').hidden ? openGuide() : closeGuide());
   $('zoom-in').addEventListener('click', () => dag.zoom(1.3)); $('zoom-out').addEventListener('click', () => dag.zoom(1 / 1.3)); $('zoom-fit').addEventListener('click', () => { dag.touched = true; dag.fit(); });
   $('theme').addEventListener('click', () => { const dark = getComputedStyle(document.documentElement).colorScheme.includes('dark'), t = dark ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('omen-theme', t); });

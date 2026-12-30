@@ -11,8 +11,10 @@ facts "contract R1" {
 fn gain(a: Trade) -> Rat {
     if a == Pass {
         0
+    } else if good() {
+        upside
     } else {
-        if good() { upside } else { -downside }
+        -downside
     }
 }
 reject "E-CLAIRVOYANCE" { gain(decide @ now Invest(good())) }
@@ -39,8 +41,10 @@ sensor survey(up: Bool) -> Bool because "the panel reports before the offer clos
 fn stake(a: Trade) -> Rat {
     if a == Pass {
         0
+    } else if demand() {
+        upside
     } else {
-        if demand() { upside } else { -downside }
+        -downside
     }
 }
 fn blind() -> Rat { stake(decide @ now Invest(false)) }
@@ -64,3 +68,10 @@ check exact evpi {
         3
     )
 }
+
+report baseline = under(CDT, EU, Invest, early());
+report waiting = under(CDT, EU, Invest, delayed());
+report perfect = under(CDT, EU, Invest, informed());
+report prior_value = compare_actions(EU, Invest, blind());
+report signal_value = compare_actions(EU, Invest, surveyed());
+report evpi = compare_actions(EU, Invest, told());

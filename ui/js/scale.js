@@ -10,6 +10,8 @@ export const group = (rows, key) => {
 };
 /** A row's scenario, or nothing when there is only one. */
 export const where = r => r.stratum.length ? r.stratum.map(x => x.split('.').pop()).join(', ') : '';
+/** The ranking behind a row: its own scenario's, or the one a robust rule makes across scenarios. */
+export const rankingOf = (report, row) => report.rankings.find(r => r.root === row.root && (!r.stratum.length || r.stratum.join() === row.stratum.join()));
 export const isDate = v => typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v);
 export const place = v => typeof v === 'number' ? v : isDate(v) ? Date.parse(v) : null;
 const format = options => ms => new Date(ms).toLocaleDateString('en-US', { ...options, timeZone: 'UTC' });

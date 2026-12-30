@@ -1,7 +1,7 @@
 // A quantity over time: quantile bands, the median, and a few whole simulated worlds.
 // Draws `report.trajectories`, and any outcome that carries `steps`. README.md has the shape.
 import { h, s, fill, num, pct, brief, unitOf, tipAt, hideTip } from './dom.js';
-import { day, group, isDate, place, ticks, timeTicks, where } from './scale.js';
+import { day, group, isDate, place, rankingOf, ticks, timeTicks, where } from './scale.js';
 
 const LEVELS = [['p05', 0.05], ['p25', 0.25], ['p50', 0.5], ['p75', 0.75], ['p95', 0.95]];
 // Panels are rebuilt on every draft, so what the reader chose lives out here.
@@ -49,7 +49,7 @@ export function fans(report, { baseline }) {
 }
 
 function section(root, rows, report, baseline) {
-  const unit = unitOf(rows[0].unit), dates = rows[0].dates, best = report.rankings.find(r => r.root === root)?.best ?? [];
+  const unit = unitOf(rows[0].unit), dates = rows[0].dates;
   const before = new Map(rows.map(t => [t, baseline?.get(trajectoryKey(t)) ?? null])), edited = [...before.values()].some(Boolean);
   const [x0, x1] = extent(rows.flatMap(t => [...t.steps, ...before.get(t) ?? []].map(p => p.x)), 0);
   const [y0, y1] = extent(rows.flatMap(t => [...t.steps.flatMap(p => [...LEVELS.map(([k]) => p[k]), p.mean]), ...t.paths.flatMap(p => p.values), ...(before.get(t) ?? []).map(p => p.p50)]), 0.04);
@@ -148,7 +148,7 @@ function section(root, rows, report, baseline) {
     }
 
     return h('figure', { 'data-policy': t.policy, 'data-stratum': where(t) },
-      h('figcaption', null, h('b', null, t.policy ?? 'All worlds'), best.includes(t.policy) && h('em', null, 'chosen'),
+      h('figcaption', null, h('b', null, t.policy ?? 'All worlds'), rankingOf(report, t)?.best.includes(t.policy) && h('em', null, 'chosen'),
         last.p50 != null && h('span.dim', null, `ends at ${num(last.p50)}`, last.p05 != null && last.p95 != null && `, 5–95% ${num(last.p05)} to ${num(last.p95)}`),
         moved ? h('small.shift', null, `${moved > 0 ? '+' : ''}${num(moved)}`) : null),
       h('div.scale', { 'aria-hidden': 'true' }, ticks(y0, y1, 5).map(v => h('span', { style: `top:${y(v)}%` }, short(v)))), plot,

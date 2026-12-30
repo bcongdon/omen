@@ -72,6 +72,13 @@ await Promise.all([
     t.ok('paired contrasts', await t.page.locator('.deltas tbody tr').count() === 9 && (await t.page.locator('.deltas .forest').first().boundingBox()).width >= 150);
     await t.shot('power-decisions'); await t.page.locator('.deltas').scrollIntoViewIfNeeded(); await t.page.evaluate(() => { document.getElementById('panel').scrollTop = 260; }); await t.shot('power-deltas');
     await t.panel('leverage'); await t.shot('power-leverage'); await stray(t);
+    const ends = await t.page.locator('.sweep').evaluateAll(all => Object.entries(Object.groupBy(all, e => e.dataset.status)).map(([k, v]) => `${v.length} ${k}`).sort().join(', '));
+    t.ok('says how every sweep ended', ends === '1 failed, 2 flips, 7 stable', ends);
+    t.ok('a stopped sweep names the range that ran and the error', /no flip from ×0\.5 to ×1\.25, and a run beyond that stopped with E-NUMERIC/.test(await t.text('.sweep[data-status=failed]')), await t.text('.sweep[data-status=failed]'));
+    t.ok('a flip gives the value now', /At 1\.39–1\.41 \(now 1\.5\) the choice moves/.test(await t.text('.sweep[data-status=flips]')), (await t.text('.sweep[data-status=flips]')).slice(0, 130));
+    t.ok('an input with no value says why', /1 input not valued: information value needs expected utility/.test(await t.text('.untold')), await t.text('.untold summary'));
+    t.ok('sliders say so too', /Choice: no flip from ×0\.5 to ×2/.test(await t.text('.whatif')));
+    await t.page.click('.sweep[data-status=failed] .ends .link'); await t.page.waitForSelector('#drawer h2'); t.ok('and the code opens its guide card', /E-NUMERIC/.test(await t.text('#drawer h2'))); await t.page.keyboard.press('Escape');
     await t.panel('sources'); t.ok('ledger', await t.page.locator('.panel tbody tr').count() >= 19, await t.text('.counts'));
     await t.panel('tests'); t.ok('tests pass', /1 pass/.test(await t.text('.tally')), await t.text('.tally'));
     await t.page.locator('.node[data-id^="decision:"]').dispatchEvent('click');
@@ -83,10 +90,10 @@ await Promise.all([
   }),
   session('prediction_market_kelly', async t => {
     await t.open('prediction_market_kelly');
-    await graph(t, 22, 24);
+    await graph(t, 21, 23);
     await t.panel('decisions'); t.ok('ranks stakes', /CDT \/ EU/.test(await t.text('.verdict')), await t.text('.verdict'));
     await t.panel('leverage'); t.ok('value of information', /Value of perfect information/.test(await t.text('.lever')), (await t.text('.lever')).slice(0, 110));
-    await t.panel('tests'); t.ok('tests pass', /4 pass/.test(await t.text('.tally')), await t.text('.tally'));
+    await t.panel('tests'); t.ok('tests pass', /7 pass/.test(await t.text('.tally')), await t.text('.tally'));
     await t.panel('outcomes');
     const before = await t.text('.stat'), knob = t.page.locator('input[type=range]').first();
     const box = await knob.boundingBox();
@@ -118,7 +125,7 @@ await Promise.all([
     await t.panel('tests'); t.ok('tests pass', /3 pass/.test(await t.text('.tally')), await t.text('.tally'));
     await t.page.locator('.node.k-shadow').first().dispatchEvent('click');
     t.ok('shadow has ancestry', await t.page.locator('.node.up').count() > 0); await t.shot('newcomb');
-    await t.page.click('text=lifted from checks'); t.ok('explains the lifted reports', (await t.text('#drawer')).includes('report causal')); await t.page.keyboard.press('Escape');
+    t.ok('runs its own reports', await t.page.locator('#xnote button').count() === 0 && /causal evidence functional/.test(await t.text('.roots')));
     // Break it, read the card, repair it.
     await t.edit(s => s.replace('enum Box', 'enum Bix')); await t.page.waitForSelector('.problem.error');
     t.ok('live error with a position', /E-NAME.*:\d+:\d+/.test(await t.text('.problem.error')), (await t.text('.problem.error')).slice(0, 90));
@@ -132,6 +139,8 @@ await Promise.all([
     await t.open('04_ellsberg_knightian'); await graph(t, 7, 7);
     await t.panel('tests'); t.ok('tests pass, reject block included', /5 pass/.test(await t.text('.tally')) && (await t.text('.checks')).includes('reject'), await t.text('.tally'));
     await t.panel('decisions'); await stray(t); await t.shot('ellsberg');
+    t.ok('admissible is not called tied', /Red or Black or Yellow CDT \/ EAdmissible, all admissible, so no single best/.test(await t.text('.verdict')), await t.text('.verdict'));
+    await t.panel('leverage'); t.ok('an untested constant says why', /1 constant not tested: not a constant with multiples/.test(await t.text('.untold')), await t.text('.untold summary')); await t.panel('decisions');
     await t.edit(s => s + '\nreport bad = expected(chance(Black));\n'); await t.page.waitForSelector('[data-code=E-SCENARIO]');
     t.ok('live E-SCENARIO', true, (await t.text('[data-code=E-SCENARIO]')).slice(0, 110));
     await t.page.click('[data-code=E-SCENARIO] .code'); await t.page.waitForSelector('#drawer h2');
@@ -191,6 +200,43 @@ await Promise.all([
       if (node) await t.shot('long-label');
       await more.click(); t.ok('and folds it away again', (await t.page.locator('#inspector').textContent()).length === short);
     }
+  }),
+  session('a file with checks and no report', async t => {
+    await t.open('01_newcomb');
+    await t.edit(s => s.replace(/^report .*$/gm, '')); await t.rerun();
+    t.ok('lifts each ranking into a report', await t.page.locator('.node').count() === 14 && /causal evidence functional/.test(await t.text('.roots')) && await t.page.locator('.problem.error').count() === 0, await t.text('.roots'));
+    await t.panel('decisions'); t.ok('and ranks them', /TwoBox CDT.*OneBox EDT.*OneBox FDT/.test(await t.text('.verdict')), await t.text('.verdict'));
+    await t.page.click('text=lifted from checks'); t.ok('explains the lifted reports', (await t.text('#drawer')).includes('report causal')); await t.page.keyboard.press('Escape');
+    t.ok('leaves the source alone', !(await t.source()).includes('report '));
+  }),
+  session('typed holes', async t => {
+    await t.open('05_clairvoyance_and_real_options');
+    await t.edit(s => s.replace('fn early() -> Rat { gain(decide @ now Invest(false)) }', 'fn early() -> Rat { gain(decide @ now Invest(?)) }')); await t.page.waitForSelector('[data-code=E-TYPE]');
+    t.ok('a hole in a decision view says what it needs', /E-TYPE 05_clairvoyance_and_real_options\.omn:21:46 This hole needs Bool, public by now\./.test(await t.text('[data-code=E-TYPE]')), await t.text('[data-code=E-TYPE]'));
+    t.ok('and is marked in the source', (await t.page.locator('.paint .mark-error').allTextContents()).includes('?')); await t.shot('hole');
+    await t.edit(() => 'let price = guess(7.USD, "ask");\nlet fee = guess(1.USD, "fee");\nfn total() -> USD { price + ? }\nreport r = total();\n'); await t.page.waitForSelector('.use');
+    t.ok('offers what fits', /could be fee.*could be price/.test(await t.text('[data-code=E-TYPE] ul')), await t.text('[data-code=E-TYPE] ul'));
+    await t.page.locator('.use').first().click(); await t.rerun();
+    t.ok('and writes it in', (await t.source()).includes('{ price + fee }') && await t.page.locator('.problem.error').count() === 0 && /^8/.test(await t.text('.orow .stat b')), await t.text('.orow .stat'));
+  }),
+  session('rankings per scenario', async t => {
+    await t.open('prediction_market_kelly');
+    await t.edit(() => `enum Season { Dry, Wet }
+enum Crop { Rice, Maize }
+policy Plant(view: Unit) -> Crop { Rice }
+let rice = guess(9, "rice yield in a wet season");
+let maize = guess(5, "maize yield");
+fn grow() -> Rat {
+    let season = scenario(Season);
+    let crop = decide @ now Plant(());
+    if crop == Maize { maize } else if season == Wet { rice } else { 1 }
+}
+report plan = by_scenario(Season, compare_actions(EU, Plant, grow()));
+`); await t.rerun();
+    const best = await t.page.locator('.stratum').evaluateAll(all => all.map(s => `${s.querySelector('h4').textContent}: ${[...s.querySelectorAll('.orow.best .who')].map(w => w.title)}`).join(', '));
+    t.ok('marks the best choice of each scenario', best === 'Season=Dry: Maize, Season=Wet: Rice', best);
+    await t.panel('decisions'); const cards = await t.text('.decision'); t.ok('a card names its scenario', /plan · Season=Dry ▶ Maize .*plan · Season=Wet ▶ Rice /.test(cards), cards); await t.shot('strata-decisions');
+    await t.panel('leverage'); const sweeps = await t.text('.sweeps'); t.ok('sweeps stay apart too', /plan · Season=Dry rice.*no flip.*plan · Season=Wet rice.*At 5–6 \(now 9\)/.test(sweeps), sweeps.slice(0, 200)); t.ok('a slider names the scenario its flip belongs to', /Choice flips near 5\.5 \(Season=Wet\)/.test(await t.text('.whatif'))); await stray(t); await t.shot('strata-leverage');
   }),
   session('compound units', async t => {
     await t.open('prediction_market_kelly');
@@ -261,6 +307,10 @@ report r = (price + toll + pair + sum) * share * third;
     await load(json([{ ...OUTAGES, value: [true, 3] }]));
     t.ok('a bad value names its place in the file', /E-DATA Expected a Boolean\. offshore_commissioning\.Outages, at \/0\/value\/1/.test(await t.text('.problem.error')), await t.text('.problem.error'));
     t.ok('and no old result stays on screen', await t.page.locator('.orow').count() === 0);
+    await load(json([OUTAGES, { ...OUTAGES, hook: 'elsewhere.Prices' }])); t.ok('a hook the model never reads is refused', /E-DATA Nothing here reads a hook elsewhere\.Prices/.test(await t.text('.problem.error')), await t.text('.problem.error'));
+    await t.page.check('#data-extra input'); await t.rerun(); t.ok('unless extra hooks are allowed', await t.page.locator('.problem.error').count() === 0 && await t.text('.orow .stat') === kept && await t.text('#data-badge') === '2 hooks · outages.json', await t.text('#data-row'));
+    await t.page.check('#data-tests input'); await t.rerun(); await t.panel('tests'); t.ok('in tests as well', /3 pass/.test(await t.text('.tally')) && await t.page.locator('.problem.error').count() === 0, await t.text('.tally')); await t.panel('outcomes'); await t.shot('data-extra');
+    await t.page.uncheck('#data-tests input'); await t.page.uncheck('#data-extra input'); await t.rerun(); t.ok('off refuses it again', await t.page.locator('[data-code=E-DATA]').count() === 1);
     await load(json('[\n {"hook": "a",\n  "hook": "b"}\n]')); t.ok('a repeated key reaches the engine, with its line', /E-REQUEST.*the key hook appears twice at line 3/.test(await t.text('.problem.error')), await t.text('.problem.error'));
     await load(json(`[${' '.repeat((16 << 20) - 100)}]`)); t.ok('source and data together stay under 16 MiB', /E-REQUEST.*at most 16 MiB/.test(await t.text('.problem.error')), await t.text('.problem.error'));
     await load(json(`[${' '.repeat(16 << 20)}]`), false); t.ok('a larger file is not read', /E-DATA.*outages\.json is 16\.0 MiB/.test(await t.text('.problem.error')), await t.text('.problem.error'));

@@ -1,6 +1,6 @@
 // Dashboard panels, each a pure function from a RunReport to DOM.
 import { h, hover, num, pct, brief, clip, unitOf } from './dom.js';
-import { day, group, isDate, place, ticks, where } from './scale.js';
+import { day, group, isDate, place, rankingOf, ticks, where } from './scale.js';
 import { fans, trajectories, trajectoryKey } from './trajectory.js';
 
 const empty = text => h('p.empty', null, text);
@@ -20,7 +20,7 @@ export function outcomes(report, { baseline }) {
   const over = fans(report, { baseline });
   if (!report.outcomes.length) return over.length ? over : [empty('This run reported no outcomes.')];
   return [...over, ...[...group(report.outcomes, o => o.root)].map(([root, rows]) => {
-    const unit = unitOf(rows[0].unit), rank = report.rankings.find(r => r.root === root);
+    const unit = unitOf(rows[0].unit);
     const values = rows.flatMap(o => [...o.quantiles.map(q => place(q.value)), o.mean, baseline && baseline.get(outcomeKey(o))]).filter(v => v != null);
     const dates = rows.some(o => o.quantiles.some(q => isDate(q.value)));
     let lo = Math.min(...values), hi = Math.max(...values);
@@ -39,7 +39,7 @@ export function outcomes(report, { baseline }) {
       h('details', null, h('summary', null, 'Table'), table(rows, dates)));
 
     function row(o) {
-      const best = rank?.best.includes(o.policy);
+      const rank = rankingOf(report, o), best = rank?.best.includes(o.policy);
       const bands = o.horizon ? [true, false] : [false];
       const q = c => Object.fromEntries(o.quantiles.filter(k => k.conditional === c).map(k => [k.p, k]));
       const was = baseline?.get(outcomeKey(o));
@@ -85,8 +85,8 @@ export function decisions(report) {
     const [meaning, sign] = RULES[r.rule] ?? ['score', 1], scores = r.scores.map(s => s.score).filter(v => v != null);
     const lo = Math.min(0, ...scores), hi = Math.max(0, ...scores), w = v => (v - lo) / (hi - lo || 1) * 100;
     const unit = unitOf(report.outcomes.find(o => o.root === r.root)?.unit);
-    return h('article.decision', null, h('h3', null, brief(r.root)),
-      h('div.verdict', null, h('span.crown', { 'aria-hidden': 'true' }, '▶'), h('div', null, h('b', null, r.best.length ? r.best.join('  or  ') : 'No policy qualifies'), h('div.dim', null, `${r.theory} / ${r.rule}${r.best.length > 1 ? ', tied' : ''}`))),
+    return h('article.decision', null, h('h3', null, brief(r.root), where(r) && h('span.dim', null, ` · ${where(r)}`)),
+      h('div.verdict', null, h('span.crown', { 'aria-hidden': 'true' }, '▶'), h('div', null, h('b', null, r.best.length ? r.best.join('  or  ') : 'No policy qualifies'), h('div.dim', null, `${r.theory} / ${r.rule}${r.best.length < 2 ? '' : r.rule === 'EAdmissible' ? ', all admissible, so no single best' : ', tied'}`))),
       h('p.dim', null, `${meaning}${unit ? `, ${unit}` : ''}`),
       [...r.scores].sort((a, b) => sign * ((b.score ?? -Infinity) - (a.score ?? -Infinity))).map(s => h(`div.score${r.best.includes(s.policy) ? '.best' : ''}`, null,
         h('span.who', { title: s.policy }, s.policy, s.dominated && h('em.weak', null, 'dominated')),
@@ -94,7 +94,7 @@ export function decisions(report) {
   })), report.deltas.length ? [h('h3', null, 'Paired differences'), h('p.note', null, 'Both policies face the same simulated worlds, so shared luck cancels. The bar shows how often the first beats, ties or loses to the second.'),
     [...group(report.deltas, d => d.root)].map(([root, rows]) => {
       const reachOf = Math.max(...rows.map(d => Math.abs(d.mean ?? 0) + times196 * (d.se ?? 0))) || 1, x = v => 50 + v / reachOf * 48;
-      const many = report.rankings.length > 1;
+      const many = new Set(report.rankings.map(r => r.root)).size > 1;
       return h('div.scroll', null, h('table.deltas', null, h('thead', null, h('tr', null, [many && brief(root), 'Scenario', 'Policy', 'against', 'Difference', '', 'Win / tie / loss'].filter(t => t !== false).map(t => h('th', null, t)))),
         h('tbody', null, rows.map((d, i) => h('tr', { class: i && where(rows[i - 1]) !== where(d) ? 'rule' : null }, many && h('td'), h('td', null, i && where(rows[i - 1]) === where(d) ? '' : where(d) || 'all'), h('td', null, d.a), h('td', null, d.b),
           h('td.n', null, h('b', null, d.mean > 0 ? '+' : '', num(d.mean)), h('small', null, ` ± ${num(d.se)}`)),
@@ -106,21 +106,51 @@ export function decisions(report) {
 
 const ACTION = { Research: ['⌕', 'worth measuring'], Reflect: ['♥', 'worth thinking through'], Ignore: ['–', 'would not change the choice'], Unresolved: ['?', 'too close to call'] };
 
-export function leverage(report, { name, open }) {
+const SWEEP = { flips: '⇄', stable: '✓', failed: '!', disagreed: '≈', skipped: '–' };
+/** How a constant's sweep ended. Only runs that finished count as tested. */
+export function swept({ sweep: { status, lo, hi, reason }, flips }) {
+  if (lo == null) return `not tested: ${reason ?? status}`;
+  const range = `×${num(lo)} to ×${num(hi)}`;
+  if (status === 'failed') return `${flips.length ? 'flips' : 'no flip'} from ${range}, and a run beyond that stopped with ${reason}`;
+  return status === 'flips' ? `flips within ${range}` : status === 'stable' ? `no flip from ${range}` : `${status}, ${range}${reason ? `: ${reason}` : ''}`;
+}
+/** Text with its error codes turned into links to their guide cards. */
+const coded = (text, guide) => text.split(/\b(E-[A-Z]+)\b/).map((part, i) => i % 2 ? h('button.link', { onclick: () => guide(part) }, part) : part);
+
+/** The tested factors on a doubling scale, with a mark where each flip sits. */
+function reachBar({ sweep, flips }) {
+  const marks = flips.map(f => [f.lo / f.value, f.hi / f.value].sort((a, b) => a - b)), all = [0.5, 2, sweep.lo, sweep.hi, ...marks.flat()].filter(f => f > 0).map(Math.log2);
+  const lo = Math.min(...all), hi = Math.max(...all), x = f => `${(Math.log2(f) - lo) / (hi - lo) * 100}%`;
+  return h('div.reach', { 'aria-hidden': 'true' }, h('i.tested', { style: `left:${x(sweep.lo)};right:calc(100% - ${x(sweep.hi)})` }), h('i.now', { style: `left:${x(1)}` }), marks.filter(([a]) => a > 0).map(([a, b]) => h('i.turn', { style: `left:${x(a)};width:max(4px, calc(${x(b)} - ${x(a)}))` })));
+}
+
+export function leverage(report, { name, open, guide }) {
   const out = [];
-  const known = report.leverage.filter(l => l.evpi != null || l.flips.length || l.rank != null).sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || (b.evpi ?? -1) - (a.evpi ?? -1));
-  const silent = report.leverage.filter(l => !known.includes(l));
+  // Inputs are valued by what knowing them is worth. Constants are swept: scaled up and down to see if the choice moves.
+  const inputs = report.leverage.filter(l => !l.sweep), constants = report.leverage.filter(l => l.sweep);
+  const valued = inputs.filter(l => l.evpi != null).sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || b.evpi - a.evpi);
+  const link = l => h('button.link', { onclick: () => open(l.source) }, name(l.source));
+  /** Rows with no number, gathered under the reason the engine gave. */
+  const untold = (rows, noun, verb, reason) => [...group(rows, reason)].map(([why, list]) => h('details.untold', null, h('summary', null, h('b', null, `${list.length} ${noun}${list.length > 1 ? 's' : ''}`), ` ${verb}: ${why}`), h('ul.plain', null, list.map(l => h('li', null, link(l))))));
   out.push(h('h3', null, 'What is worth finding out'));
-  if (!report.leverage.length) out.push(empty('Nothing uncertain feeds a decision in this run.'));
-  else if (!known.length) out.push(empty('The engine did not estimate a value of information or a flip point for any input at this number of worlds.'));
-  out.push(h('div.cards', null, known.map(l => {
-    const [icon, gloss] = ACTION[l.action], unit = unitOf(l.unit), reachOf = Math.max(Math.abs(l.lower ?? 0), Math.abs(l.upper ?? 0), Math.abs(l.evpi ?? 0)) || 1, x = v => 50 + v / reachOf * 46;
-    return h(`article.lever.a-${l.action.toLowerCase()}`, null, h('header', null, h('span.verb', null, h('i', null, icon), l.action), h('span.dim', null, l.evpi == null && l.action === 'Unresolved' ? 'value not estimated' : gloss)),
+  if (!inputs.length) out.push(empty('No uncertain input feeds a report in this run.'));
+  out.push(h('div.cards', null, valued.map(l => {
+    const [icon, gloss] = ACTION[l.action], unit = unitOf(l.unit), reachOf = Math.max(Math.abs(l.lower ?? 0), Math.abs(l.upper ?? 0), Math.abs(l.evpi)) || 1, x = v => 50 + v / reachOf * 46;
+    return h(`article.lever.a-${l.action.toLowerCase()}`, null, h('header', null, h('span.verb', null, h('i', null, icon), l.action), h('span.dim', null, gloss)),
       h('button.link.big', { onclick: () => open(l.source) }, name(l.source)), h('div.dim', null, brief(l.root), where(l) && ` · ${where(l)}`),
-      l.evpi != null && [h('div.pair', null, h('span', null, 'Value of perfect information'), h('b', null, `${num(l.evpi)} ${unit}`)), l.lower != null && [h('div.forest', null, h('i.zero'), h('i.ci', { style: `left:${x(l.lower)}%;right:${100 - x(l.upper)}%` }), h('i.dot', { style: `left:${x(l.evpi)}%` })), h('div.dim', null, `interval ${num(l.lower)} to ${num(l.upper)}`)]],
-      l.flips.map(f => h('p.flip', null, 'At ', h('b', null, f.lo === f.hi ? num(f.lo) : `${num(f.lo)}–${num(f.hi)}`), ` ${unitOf(f.unit)} the choice moves between `, h('b', null, f.a), ' and ', h('b', null, f.b), '.')));
-  })));
-  if (silent.length) out.push(h('details', null, h('summary', null, `${silent.length} inputs the engine left unresolved, with no estimate`), h('ul.plain', null, silent.map(l => h('li', null, h('button.link', { onclick: () => open(l.source) }, name(l.source)), h('span.dim', null, ` ${brief(l.root)}`))))));
+      h('div.pair', null, h('span', null, 'Value of perfect information'), h('b', null, `${num(l.evpi)} ${unit}`)), l.lower != null && [h('div.forest', null, h('i.zero'), h('i.ci', { style: `left:${x(l.lower)}%;right:${100 - x(l.upper)}%` }), h('i.dot', { style: `left:${x(l.evpi)}%` })), h('div.dim', null, `interval ${num(l.lower)} to ${num(l.upper)}`)]);
+  })), untold(inputs.filter(l => l.evpi == null), 'input', 'not valued', l => l.reason ?? 'no reason given'));
+
+  if (constants.length) {
+    const tested = constants.filter(l => l.sweep.lo != null), worlds = Math.max(...constants.map(l => l.sweep.worlds)), cells = group(constants, l => `${l.root}|${where(l)}`);
+    out.push(h('h3', null, 'What would change the choice'), tested.length > 0 && h('p.note', null, `Each constant was scaled on its own, in runs of ${worlds.toLocaleString()} worlds. Bars show how far those runs went, from half to double. Marks show where the best choice changes.`));
+    for (const rows of cells.values()) {
+      out.push(h('section.sweeps', null, cells.size > 1 && h('h4', null, brief(rows[0].root), where(rows[0]) && ` · ${where(rows[0])}`),
+        rows.filter(l => l.sweep.lo != null).map(l => h('div.sweep', { 'data-status': l.sweep.status }, link(l), reachBar(l), h('div', null, h('span.ends', null, h('i', null, SWEEP[l.sweep.status] ?? '?'), ...coded(swept(l), guide)),
+          l.flips.map(f => h('p.flip', null, 'At ', h('b', null, f.lo === f.hi ? num(f.lo) : `${num(f.lo)}–${num(f.hi)}`), `${unitOf(f.unit) && ` ${unitOf(f.unit)}`} (now ${num(f.value)}) the choice moves between `, h('b', null, f.a), ' and ', h('b', null, f.b), '.'))))),
+        untold(rows.filter(l => l.sweep.lo == null), 'constant', 'not tested', l => l.sweep.reason ?? 'no reason given')));
+    }
+  }
   if (report.variance.length) {
     out.push(h('h3', null, 'What drives the spread'));
     for (const [, rows] of group(report.variance, v => `${v.root}|${v.policy}`)) {
