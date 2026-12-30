@@ -730,7 +730,8 @@ report choice = under(EDT, EU, Grid(Go, [2], past), gain());
         let settings =
             Settings { as_of: 0, seed: 0, worlds: 200, allow_unused_data: false, no_sweeps: false };
         let all = |_: &omen_mir::Compiled| Ok(vec!["report:m.choice".to_string()]);
-        let session = Session::open("m.omn", &files, settings, &[], all).ok().unwrap();
+        let session =
+            Session::open("m.omn", &files, settings, &[], &Default::default(), all).ok().unwrap();
         let sources = &session.program.module.sources;
         let bar = sources.iter().position(|s| s.id.starts_with("m.bar")).unwrap();
         let bar = omen_mir::SourceId(bar as u32);

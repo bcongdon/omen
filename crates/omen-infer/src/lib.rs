@@ -9,6 +9,7 @@ mod engine;
 mod fuzz;
 mod graph;
 pub mod human;
+mod keep;
 mod replay;
 pub mod report;
 mod run;
@@ -24,6 +25,7 @@ pub use fuzz::execute;
 
 use omen_diag::{Code, Diagnostic, Op, Phase, Response};
 use omen_mir::{Compiled, RootKind};
+pub use omen_vm::{Kind, Store};
 use replay::{Token, differs};
 use session::{Session, Settings};
 use std::collections::BTreeMap;
@@ -51,6 +53,21 @@ pub struct Options {
 
 type Files = BTreeMap<String, String>;
 
+/// How to run, which never changes what a run says.
+#[derive(Clone, Copy)]
+pub struct Host<'h> {
+    /// Keeps results between runs.
+    pub store: Option<&'h dyn Store>,
+    /// Keeps results of repeatable calls within a run.
+    pub reuse: bool,
+}
+
+impl Default for Host<'_> {
+    fn default() -> Self {
+        Host { store: None, reuse: true }
+    }
+}
+
 /// Answers `omen run`. `data` holds snapshot entries, or is empty for fixtures.
 /// The envelope carries a [`report::RunReport`], and a graph when the file asks
 /// for one with `xray`.
@@ -60,13 +77,25 @@ pub fn respond_run(
     options: &Options,
     data: &[serde_json::Value],
 ) -> Response {
+    respond_run_on(entry, files, options, data, &Host::default())
+}
+
+/// [`respond_run`] with a choice of how to run.
+pub fn respond_run_on(
+    entry: &str,
+    files: &Files,
+    options: &Options,
+    data: &[serde_json::Value],
+    host: &Host<'_>,
+) -> Response {
     let opened = Settings::read(Op::Run, options, !data.is_empty())
         .map_err(|problem| vec![*problem])
-        .and_then(|settings| Session::open(entry, files, settings, data, reports));
+        .and_then(|settings| Session::open(entry, files, settings, data, host, reports));
     let session = match opened {
         Ok(session) => session,
         Err(diagnostics) => return Response::new(Op::Run, diagnostics, None),
     };
+    let bank = session.bank(host);
     let mut diagnostics = session.warnings.clone();
     let mut report = run::header(&session);
     let mut graph = None;
@@ -76,7 +105,7 @@ pub fn respond_run(
         let marked = session.compiled.typed.program.roots.iter().any(|r| {
             r.id == root.id && matches!(r.kind, omen_hir::hir::RootKind::Report { xray: true })
         });
-        match run::report(&session, root, marked) {
+        match run::report(&session, root, marked, bank.as_ref()) {
             Ok(mut found) => {
                 if marked {
                     graph = graph::weigh(&session, &root.id, &found);
@@ -94,6 +123,9 @@ pub fn respond_run(
             }
             Err(problem) => diagnostics.push(*problem),
         }
+    }
+    if let Some(bank) = &bank {
+        bank.publish();
     }
     let response = Response::new(Op::Run, diagnostics, None).with_report(&report);
     match graph {
@@ -120,7 +152,18 @@ pub fn respond_test(
     options: &Options,
     data: &[serde_json::Value],
 ) -> Response {
-    test(entry, files, options, data)
+    respond_test_on(entry, files, options, data, &Host::default())
+}
+
+/// [`respond_test`] with a choice of how to run.
+pub fn respond_test_on(
+    entry: &str,
+    files: &Files,
+    options: &Options,
+    data: &[serde_json::Value],
+    host: &Host<'_>,
+) -> Response {
+    test(entry, files, options, data, host)
         .unwrap_or_else(|diagnostics| Response::new(Op::Test, diagnostics, None))
 }
 
@@ -129,6 +172,7 @@ fn test(
     files: &Files,
     options: &Options,
     data: &[serde_json::Value],
+    host: &Host<'_>,
 ) -> Result<Response, Vec<Diagnostic>> {
     let one = |problem: Box<Diagnostic>| vec![*problem];
     let asked = Settings::read(Op::Test, options, !data.is_empty()).map_err(one)?;
@@ -156,11 +200,15 @@ fn test(
         let roots = compiled.module.roots.iter().filter(|r| r.kind != RootKind::Report);
         Ok(roots.map(|r| r.id.clone()).collect())
     };
-    let session = Session::open(entry, files, settings, data, checks)?;
+    let session = Session::open(entry, files, settings, data, host, checks)?;
+    let bank = session.bank(host);
     let campaign = match &token {
-        None => campaign::all(&session),
-        Some(token) => campaign::replay(&session, token).map_err(one)?,
+        None => campaign::all(&session, bank.as_ref()),
+        Some(token) => campaign::replay(&session, token, bank.as_ref()).map_err(one)?,
     };
+    if let Some(bank) = &bank {
+        bank.publish();
+    }
     let mut report = run::header(&session);
     let roots = session.program.module.roots.iter().filter(|r| r.kind != RootKind::Report);
     report.sources = run::sources(&session, roots);
@@ -178,6 +226,17 @@ pub fn respond_xray(
     options: &Options,
     data: &[serde_json::Value],
 ) -> Response {
+    respond_xray_on(entry, files, options, data, &Host::default())
+}
+
+/// [`respond_xray`] with a choice of how to run.
+pub fn respond_xray_on(
+    entry: &str,
+    files: &Files,
+    options: &Options,
+    data: &[serde_json::Value],
+    host: &Host<'_>,
+) -> Response {
     let settings = match Settings::read(Op::Xray, options, !data.is_empty()) {
         Ok(settings) => settings,
         Err(problem) => return Response::new(Op::Xray, vec![*problem], None),
@@ -188,22 +247,26 @@ pub fn respond_xray(
     let wanted = |compiled: &Compiled| {
         compiled.report(options.root.as_deref()).map(|id| vec![id.to_string()])
     };
-    let session = match Session::open(entry, files, settings, data, wanted) {
+    let session = match Session::open(entry, files, settings, data, host, wanted) {
         Ok(session) => session,
         Err(diagnostics) => return Response::new(Op::Xray, diagnostics, None),
     };
+    let bank = session.bank(host);
     let mut diagnostics = session.warnings.clone();
     let id = session.compiled.report(options.root.as_deref()).map(str::to_string);
     let root = id.ok().and_then(|id| session.program.module.roots.iter().find(|r| r.id == id));
     let mut graph = None;
     if let Some(root) = root {
-        match run::report(&session, root, true) {
+        match run::report(&session, root, true, bank.as_ref()) {
             Ok(mut found) => {
                 diagnostics.append(&mut found.warnings);
                 graph = graph::weigh(&session, &root.id, &found);
             }
             Err(problem) => diagnostics.push(*problem),
         }
+    }
+    if let Some(bank) = &bank {
+        bank.publish();
     }
     let invalid = graph.as_ref().and_then(|g| g.validate().err());
     if let Some(problem) = invalid {

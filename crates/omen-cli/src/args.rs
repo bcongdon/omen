@@ -25,11 +25,22 @@ pub enum Command {
         options: omen_infer::Options,
         /// Path of the snapshot array.
         data: Option<String>,
+        cache: Cache,
     },
     Guide {
         topic: Option<String>,
     },
     Version,
+}
+
+/// Where results are kept between runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Cache {
+    #[default]
+    Off,
+    /// `~/.cache/omen`.
+    Home,
+    Dir(String),
 }
 
 type Parse<T> = Result<T, Box<Diagnostic>>;
@@ -76,7 +87,7 @@ pub fn parse(raw: &[String]) -> Parse<Command> {
     if raw[1..].iter().any(|a| a == "--help" || a == "-h") {
         return Ok(Command::Guide { topic: None });
     }
-    let Flags { positional, check, simulation, data } = options(&raw[1..], op)?;
+    let Flags { positional, check, simulation, data, cache } = options(&raw[1..], op)?;
     if let Some(extra) = positional.get(1) {
         return Err(Box::new(
             request(format!("`omen {}` takes one argument.", op.as_str()))
@@ -97,7 +108,7 @@ pub fn parse(raw: &[String]) -> Parse<Command> {
         Op::Fmt => Command::Fmt { entry, check },
         Op::Run | Op::Test | Op::Xray => {
             check_options(op, &simulation, data.is_some())?;
-            Command::Simulate { op, entry, options: simulation, data }
+            Command::Simulate { op, entry, options: simulation, data, cache }
         }
         _ => Command::Check { entry },
     })
@@ -110,16 +121,38 @@ struct Flags {
     check: bool,
     simulation: omen_infer::Options,
     data: Option<String>,
+    cache: Cache,
 }
+
+/// Flags of every simulation, any one of them.
+const CACHE: [&str; 3] = ["--cache", "--cache-dir", "--no-cache"];
 
 /// The flags each command takes, besides `--format`.
 fn flags(op: Op) -> &'static [&'static str] {
     match op {
         Op::Fmt => &["--check"],
-        Op::Run => {
-            &["--no-sweeps", "--allow-unused-data", "--as-of", "--data", "--seed", "--worlds"]
-        }
-        Op::Test => &["--allow-unused-data", "--as-of", "--data", "--seed", "--worlds", "--replay"],
+        Op::Run => &[
+            "--no-sweeps",
+            "--allow-unused-data",
+            "--as-of",
+            "--data",
+            "--seed",
+            "--worlds",
+            "--cache",
+            "--cache-dir",
+            "--no-cache",
+        ],
+        Op::Test => &[
+            "--allow-unused-data",
+            "--as-of",
+            "--data",
+            "--seed",
+            "--worlds",
+            "--replay",
+            "--cache",
+            "--cache-dir",
+            "--no-cache",
+        ],
         Op::Xray => &[
             "--no-sweeps",
             "--allow-unused-data",
@@ -128,6 +161,9 @@ fn flags(op: Op) -> &'static [&'static str] {
             "--data",
             "--seed",
             "--worlds",
+            "--cache",
+            "--cache-dir",
+            "--no-cache",
         ],
         Op::Check | Op::Guide => &[],
     }
@@ -154,18 +190,25 @@ fn options(raw: &[String], op: Op) -> Parse<Flags> {
             let d = request(format!("`{name}` is given twice.")).context("flag", name);
             return Err(Box::new(d));
         }
+        if let Some(other) = seen.iter().find(|s| CACHE.contains(s) && CACHE.contains(&name)) {
+            let d = request(format!("`{other}` and `{name}` contradict each other."));
+            return Err(Box::new(d.context("flag", name).context("other", *other)));
+        }
         seen.push(name);
-        if matches!(name, "--no-sweeps" | "--check" | "--allow-unused-data") {
+        if matches!(
+            name,
+            "--no-sweeps" | "--check" | "--allow-unused-data" | "--cache" | "--no-cache"
+        ) {
             if inline.is_some() {
                 let d = request(format!("`{name}` takes no value.")).context("flag", name);
                 return Err(Box::new(d));
             }
-            if name == "--check" {
-                found.check = true;
-            } else if name == "--no-sweeps" {
-                found.simulation.no_sweeps = true;
-            } else {
-                found.simulation.allow_unused_data = true;
+            match name {
+                "--check" => found.check = true,
+                "--no-sweeps" => found.simulation.no_sweeps = true,
+                "--cache" => found.cache = Cache::Home,
+                "--no-cache" => {}
+                _ => found.simulation.allow_unused_data = true,
             }
             continue;
         }
@@ -188,6 +231,11 @@ fn set(found: &mut Flags, name: &str, value: String) -> Parse<()> {
         "--replay" => simulation.replay = Some(value),
         "--root" => simulation.root = Some(value),
         "--data" => found.data = Some(value),
+        "--cache-dir" if value.is_empty() => {
+            let d = request("`--cache-dir` needs a directory.").context("flag", name);
+            return Err(Box::new(d));
+        }
+        "--cache-dir" => found.cache = Cache::Dir(value),
         "--worlds" => {
             let whole = value.bytes().all(|b| b.is_ascii_digit());
             let Some(worlds) = value.parse().ok().filter(|_| whole) else {
@@ -240,6 +288,7 @@ mod tests {
             entry: "a.omn".into(),
             options,
             data: data.map(Into::into),
+            cache: Cache::Off,
         };
         let root = omen_infer::Options { root: Some("choice".into()), ..Default::default() };
         assert_eq!(
@@ -262,6 +311,18 @@ mod tests {
             parse(&line("test a.omn --replay om0_x")).unwrap(),
             simulate(Op::Test, replay, None)
         );
+    }
+
+    #[test]
+    fn a_cache_is_asked_for() {
+        let cache = |text: &str| match parse(&line(text)).unwrap() {
+            Command::Simulate { cache, .. } => cache,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(cache("test a.omn"), Cache::Off);
+        assert_eq!(cache("test a.omn --no-cache"), Cache::Off);
+        assert_eq!(cache("run a.omn --as-of 2030-01-01 --cache"), Cache::Home);
+        assert_eq!(cache("xray a.omn --cache-dir d"), Cache::Dir("d".into()));
     }
 
     #[test]
@@ -294,6 +355,14 @@ mod tests {
             "fmt a.omn --check=yes",
             "check a.omn --format json --format json",
             "check a.omn --allow-unused-data",
+            "check a.omn --cache",
+            "test a.omn --cache --no-cache",
+            "test a.omn --cache-dir d --cache",
+            "test a.omn --no-cache --cache-dir=d",
+            "test a.omn --cache --cache",
+            "test a.omn --cache=yes",
+            "test a.omn --cache-dir",
+            "test a.omn --cache-dir=",
             "run a.omn --as-of 2030-01-01 --allow-unused-data=yes",
         ] {
             assert_eq!(parse(&line(text)).unwrap_err().code, Code::ERequest, "{text}");

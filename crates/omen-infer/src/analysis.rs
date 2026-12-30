@@ -469,10 +469,10 @@ fn sweeps(
     if jobs.is_empty() {
         return rows;
     }
-    let bank = Arc::new(omen_vm::SweepBank::new(worlds as usize));
     let run = |scales: Scales| -> Result<Choice, String> {
-        let shared = reporter.engine.shared.for_sweep(&bank);
-        let engine = Engine::new(&session.program, &session.inputs, worlds, &shared);
+        let shared = reporter.engine.shared.for_sweep();
+        let engine = Engine::new(&session.program, &session.inputs, worlds, &shared)
+            .with(reporter.engine.bank);
         let fault = |fault: Box<omen_vm::Fault>| fault.code.as_str().to_string();
         let (value, _) = engine.once(code, cell, &scales).map_err(fault)?;
         let value = reporter.inner(value, cell).ok_or_else(|| "E-INTERNAL".to_string())?;

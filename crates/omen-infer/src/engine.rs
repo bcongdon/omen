@@ -6,9 +6,10 @@ use crate::report::Inference;
 use omen_diag::{Code, Phase};
 use omen_mir::{CodeId, ComparisonId, Law, Reducer, SiteId};
 use omen_types::Rational;
+use omen_vm::codec::{self, Reader};
 use omen_vm::{
-    Belief, Closure, Dist, Fault, Fit, Inputs, LEAF_LIMIT, Machine, Mode, Num, Program, Query, Run,
-    Scales, Spot, Tally, Val, laws,
+    Bank, Belief, Closure, Dist, Fault, Fit, Inputs, Kind, LEAF_LIMIT, Machine, Mode, Num, Program,
+    Query, Run, Scales, Spot, Tally, Val, laws,
 };
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -35,16 +36,15 @@ pub struct Shared {
     laws: Mutex<BTreeMap<Vec<u8>, Arc<Laws>>>,
     fits: Arc<Mutex<BTreeMap<Digest, Arc<Fitted>>>>,
     notes: Mutex<Notes>,
-    sweep_bank: Option<Arc<omen_vm::SweepBank>>,
     /// Leaves that the exact populations of this root have visited.
     leaves: AtomicU64,
 }
 
 impl Shared {
-    /// Alternate scales of this same sampled root retain only immutable banks.
+    /// Alternate scales of this same sampled root share only its fits.
     /// fit_digest covers the evaluated prior, likelihood, log and variance.
-    pub fn for_sweep(&self, bank: &Arc<omen_vm::SweepBank>) -> Self {
-        Self { sweep_bank: Some(bank.clone()), fits: self.fits.clone(), ..Self::default() }
+    pub fn for_sweep(&self) -> Self {
+        Self { fits: self.fits.clone(), ..Self::default() }
     }
 }
 
@@ -93,6 +93,8 @@ pub struct Engine<'p> {
     pub rises: Mutex<Vec<f64>>,
     /// Values by site and world, when a graph wants them.
     pub watch: Option<Mutex<Watched>>,
+    /// Rows of repeatable calls, for simulations.
+    pub bank: Option<&'p Bank<'p>>,
 }
 
 /// What each site produced, by world.
@@ -254,7 +256,13 @@ impl<'p> Engine<'p> {
         shared: &'p Shared,
     ) -> Engine<'p> {
         let rises = Mutex::default();
-        Engine { program, inputs, worlds, shared, counts: None, rises, watch: None }
+        Engine { program, inputs, worlds, shared, counts: None, rises, watch: None, bank: None }
+    }
+
+    /// Reuses results from the bank, which changes no answer.
+    pub fn with(mut self, bank: Option<&'p Bank<'p>>) -> Engine<'p> {
+        self.bank = bank;
+        self
     }
 
     pub fn calc(&self) -> Calc {
@@ -342,6 +350,9 @@ impl<'p> Engine<'p> {
         }
         let parts = parallel(self.worlds as usize, WORLD_GRAIN, |from, to| -> Run<Part<T>> {
             let mut machine = prepare();
+            if let Some(bank) = self.bank.filter(|bank| bank.serves(self.inputs)) {
+                machine.set_bank(bank, self.worlds as usize);
+            }
             let mut items: Vec<Vec<T>> =
                 cells.iter().map(|_| Vec::with_capacity(to - from)).collect();
             let mut evidence: Vec<Evidence> = cells.iter().map(|_| Evidence::default()).collect();
@@ -361,6 +372,7 @@ impl<'p> Engine<'p> {
                     watched.extend(machine.watched().iter().map(|t| (world, *t)));
                 }
             }
+            machine.harvest();
             Ok((items, evidence, watched))
         });
         let mut all: Vec<Worlds<T>> = cells
@@ -610,7 +622,23 @@ impl<'p> Engine<'p> {
         let fitted = match known {
             Some(fitted) => fitted,
             None => {
-                let fitted = Arc::new(self.fitted(fit)?);
+                let kept = self.bank.and_then(|bank| bank.fit(fit, self.inputs.mode));
+                let found = kept.as_ref().and_then(|(store, manifest)| {
+                    self.restore(fit, &store.load(Kind::Fit, manifest)?)
+                });
+                let fitted = match found {
+                    Some(fitted) => fitted,
+                    None => {
+                        let fitted = self.fitted(fit)?;
+                        if let Some((store, manifest)) = kept
+                            && let Some(payload) = preserve(&fitted)
+                        {
+                            store.save(Kind::Fit, manifest, payload);
+                        }
+                        fitted
+                    }
+                };
+                let fitted = Arc::new(fitted);
                 if let Some(digest) = digest {
                     lock(&self.shared.fits).insert(digest, fitted.clone());
                 }
@@ -625,6 +653,39 @@ impl<'p> Engine<'p> {
             self.warn_about(fault.clone(), stratum.clone(), digest);
         }
         Ok(fitted.posterior.clone())
+    }
+
+    /// Reads what [`preserve`] wrote. Warnings follow from the fit and its row.
+    fn restore(&self, fit: &Fit<'_>, bytes: &[u8]) -> Option<Fitted> {
+        let mut from = Reader(bytes);
+        let Val::Law(posterior) = codec::get(&mut from)? else { return None };
+        let method = from.text()?.to_string();
+        let particles = from.u64()?;
+        let resampled = from.flag()?;
+        let mut number = || match from.flag()? {
+            true => Some(Some(f64::from_bits(from.u64()?))),
+            false => Some(None),
+        };
+        let (ess, log_evidence, survival) = (number()?, number()?, number()?);
+        if !from.done() {
+            return None;
+        }
+        let warnings = match (ess, survival) {
+            (Some(ess), Some(alive)) => thin(fit.site, "fit", particles as f64, ess, alive),
+            _ => self.surprising(fit),
+        };
+        let row = Inference {
+            site: self.site(fit.site).into(),
+            stratum: Vec::new(),
+            method,
+            ess,
+            particles,
+            log_evidence,
+            log_normalizer: None,
+            survival,
+            resampled,
+        };
+        Some(Fitted { posterior, row, warnings: warnings.into_iter().collect() })
     }
 
     fn fitted(&self, fit: &Fit<'_>) -> Run<Fitted> {
@@ -819,6 +880,24 @@ impl<'p> Engine<'p> {
     }
 }
 
+/// A fit as bytes, for a store.
+fn preserve(fitted: &Fitted) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    if !codec::put(&Val::Law(fitted.posterior.clone()), &mut out) {
+        return None;
+    }
+    codec::put_text(&fitted.row.method, &mut out);
+    codec::put_u64(fitted.row.particles, &mut out);
+    out.push(u8::from(fitted.row.resampled));
+    for number in [fitted.row.ess, fitted.row.log_evidence, fitted.row.survival] {
+        out.push(u8::from(number.is_some()));
+        if let Some(number) = number {
+            codec::put_u64(number.to_bits(), &mut out);
+        }
+    }
+    Some(out)
+}
+
 /// Evidence less likely than this deserves a second look.
 const SURPRISE: f64 = 0.001;
 
@@ -931,9 +1010,6 @@ pub fn score(value: &Val) -> Run<Num> {
 pub type Beliefs = Vec<Belief>;
 
 impl omen_vm::Engine for Engine<'_> {
-    fn sweep_bank(&self) -> Option<&omen_vm::SweepBank> {
-        self.shared.sweep_bank.as_deref()
-    }
     fn ask(&self, query: Query<'_>, scenario: &[Option<u32>], scales: &Scales) -> Run<Val> {
         let scenario = scenario.to_vec();
         Ok(match query {

@@ -1,0 +1,17 @@
+[package]
+name = "omen-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+blake3.workspace = true
+omen-vm.workspace = true
+rusqlite = { version = "0.37", default-features = false, features = ["bundled", "limits"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+blake3.workspace = true

@@ -4,9 +4,9 @@
 mod args;
 mod files;
 
-use args::{Command, Format};
+use args::{Cache, Command, Format};
 use omen_diag::{Code, Diagnostic, Op, Phase, Response, SourceMap, guide, render_human_all};
-use omen_infer::{human, report::RunReport, snapshot::parse_strict};
+use omen_infer::{Host, Store, human, report::RunReport, snapshot::parse_strict};
 use serde_json::Value;
 use std::io::Write;
 use std::process::ExitCode;
@@ -94,8 +94,8 @@ fn run(raw: &[String]) -> (Response, SourceMap) {
                 SourceMap::from_files(&project.files),
             ),
         },
-        Ok(Command::Simulate { op, entry, options, data }) => {
-            simulate(op, &entry, &options, data.as_deref())
+        Ok(Command::Simulate { op, entry, options, data, cache }) => {
+            simulate(op, &entry, &options, data.as_deref(), &cache)
         }
         Ok(Command::Check { entry }) => match files::with_imports(&entry) {
             Err(diagnostic) => (Response::new(Op::Check, vec![*diagnostic], None), none),
@@ -112,6 +112,7 @@ fn simulate(
     entry: &str,
     options: &omen_infer::Options,
     data: Option<&str>,
+    cache: &Cache,
 ) -> (Response, SourceMap) {
     let loaded = files::with_imports(entry)
         .and_then(|project| Ok((project, data.map(snapshot).transpose()?.unwrap_or_default())));
@@ -122,12 +123,49 @@ fn simulate(
         }
     };
     let respond = match op {
-        Op::Run => omen_infer::respond_run,
-        Op::Test => omen_infer::respond_test,
-        _ => omen_infer::respond_xray,
+        Op::Run => omen_infer::respond_run_on,
+        Op::Test => omen_infer::respond_test_on,
+        _ => omen_infer::respond_xray_on,
     };
-    let response = respond(&project.entry, &project.files, options, &data);
+    let response = kept(cache, |store| {
+        let host = Host { store, ..Host::default() };
+        respond(&project.entry, &project.files, options, &data, &host)
+    });
     (response, SourceMap::from_files(&project.files))
+}
+
+/// Runs with the store that the flags ask for. A store that cannot be used is
+/// said on stderr and never changes the response. `OMEN_CACHE_LOG` asks for a
+/// line about what it did.
+#[cfg(feature = "cache")]
+fn kept<T>(cache: &Cache, run: impl FnOnce(Option<&dyn Store>) -> T) -> T {
+    use omen_cache::{SqliteStore, default_dir};
+    let opened = match cache {
+        Cache::Off => return run(None),
+        Cache::Home => default_dir().and_then(|dir| SqliteStore::open(&dir)),
+        Cache::Dir(dir) => SqliteStore::open(std::path::Path::new(dir)),
+    };
+    let store = match opened {
+        Ok(store) => store,
+        Err(why) => {
+            let _ = writeln!(std::io::stderr(), "omen: running without a cache: {why}");
+            return run(None);
+        }
+    };
+    let result = run(Some(&store));
+    let stats = store.finish();
+    if std::env::var_os("OMEN_CACHE_LOG").is_some() {
+        let _ = writeln!(std::io::stderr(), "omen: cache: {stats}");
+    }
+    result
+}
+
+#[cfg(not(feature = "cache"))]
+fn kept<T>(cache: &Cache, run: impl FnOnce(Option<&dyn Store>) -> T) -> T {
+    if *cache != Cache::Off {
+        let _ = writeln!(std::io::stderr(), "omen: running without a cache: this build has none");
+    }
+    run(None)
 }
 
 /// Reads the `--data` file: one JSON array of snapshot entries.

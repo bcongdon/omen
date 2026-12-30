@@ -1,6 +1,22 @@
 # ADR 0008 — Deterministic execution, SQLite reuse, batched worlds and native JIT
 
-**Proposed · 2026-12-30 · Edition 0.** Based on M3 at `c6bb68f` and both post-M3 audits. Reconcile with M3.5 and establish its scalar oracle before implementation. This proposal changes no running engine. It refines [ADR 0007](0007-m3-runtime-contracts.md), [stochastic semantics](../spec/STOCHASTIC_SEMANTICS.md) and the [host ABI](../spec/HOST_ABI.md).
+**Proposed · 2026-12-30 · Edition 0.** Based on M3 at `c6bb68f` and both post-M3 audits. Reconcile with M3.5 and establish its scalar oracle before implementation. The proposal itself changed no running engine. It refines [ADR 0007](0007-m3-runtime-contracts.md), [stochastic semantics](../spec/STOCHASTIC_SEMANTICS.md) and the [host ABI](../spec/HOST_ABI.md).
+
+### Status of the parts
+
+§1 landed before this. §2 has landed as below. §3 and §4 have not.
+
+**What §2 became.** `omen-vm::reuse` holds rows of repeatable calls in memory for every root and sweep of one invocation, on every host including WASM. `omen-cache` keeps verified modules, fits and rows between native runs. `crates/omen-cli/tests/cache.rs` is the canary: the fee edit finds both schedules, each upstream edit finds none of them. Where it differs from the text below:
+
+* **Rows instead of an event stream.** A row holds the value, what each site produced, the hidden inputs read and the fits used. It holds no draws. A call answered from a row *owes* its draws. Before any draw that could share an address with one, the machine makes good by running the owed calls in their order under their own cell, so a conflict is found where it always was. Two answered calls whose addresses could meet stand side by side only in worlds where both have really run together, which a stored bit per world records. Everything else runs live. This costs a rerun only in the rare worlds that need it, and the stored rows stay small.
+* **The boundary is the call that works**: one that loops, updates or walks by itself. A thin wrapper runs, so that an edit to `phase` still finds `complete`.
+* **A fit behind a call that another scenario cell remembered is not announced in this one**, as before. A row could not tell, so such a call runs.
+* **Layout.** `recency(key, bytes, used)` is a table of its own, since touching a row of `entry` would rewrite its payload. Uses are written at most every 16 runs.
+* **Hooks** enter a row's key by name and full value only. Standing, source and freshness are checked on every run and appear in reports, and no row depends on them.
+* **Kind 4 is not stored.** At 256 ticks the innovations of 100,000 worlds take 200 MB, and reading them costs about what making them does. They stay in memory.
+* **Not done:** refusing network filesystems, and Windows, where the store is refused because nothing checks who may read it.
+
+Measured on an M1 with 8 cores, whole process, median of 3 at 10,000 worlds and one run at 100,000: `power_contract_composed` with the fee edited takes 0.20 s against 0.66 s without a store, and 0.68 s against 2.06 s. Filling the store adds about 0.1 s at 10,000. `prediction_market_kelly` and `endowment_trajectory` gain nothing: their time is below the calls that can be kept, or the kept lists outgrow the 64 MB that one invocation may hold.
 
 ## Decision
 

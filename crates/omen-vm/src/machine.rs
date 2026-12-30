@@ -6,6 +6,7 @@ use crate::functions;
 use crate::laws;
 use crate::num::{Mode, Num, arithmetic, compare, negate};
 use crate::program::{Inputs, Program};
+use crate::reuse::{Bank, CHUNK, Chunk, Pairs, Row, Vector};
 use crate::rng::{self, Stream, put_str};
 use crate::value::{Dist, Val};
 use omen_diag::{Code, Phase};
@@ -50,31 +51,32 @@ pub struct Fit<'a> {
     pub scenario: &'a [Option<u32>],
 }
 
-/// One sampled baseline, scoped to sweeps of that same root and inputs.
-/// A short list per absolute world bounds memory independently of fold length.
-pub struct SweepBank(Vec<std::sync::Mutex<Vec<Saved>>>);
-
-struct Saved {
-    code: CodeId,
-    day: Option<i64>,
-    value: Num,
-}
-
-impl SweepBank {
-    pub fn new(worlds: usize) -> Self {
-        Self((0..worlds).map(|_| Default::default()).collect())
-    }
-}
-
 /// Implemented by the inference engine.
 pub trait Engine: Sync {
-    /// Only the unscaled baseline writes. Trials share its completed rows.
-    fn sweep_bank(&self) -> Option<&SweepBank> {
-        None
-    }
     /// `scenario` lists the member chosen on each axis so far.
     fn ask(&self, query: Query<'_>, scenario: &[Option<u32>], scales: &Scales) -> Run<Val>;
     fn fit(&self, fit: Fit<'_>) -> Run<Arc<Dist>>;
+}
+
+/// A learning step that some world used, with everything its posterior depends on.
+#[derive(Debug)]
+pub struct FitUse {
+    pub site: SiteId,
+    pub family: Law,
+    pub prior: Arc<Dist>,
+    pub variance: Option<Num>,
+    /// As written, with its dates.
+    pub log: Arc<[Val]>,
+}
+
+impl FitUse {
+    pub fn alike(&self, other: &FitUse) -> bool {
+        self.site == other.site
+            && self.family == other.family
+            && self.variance == other.variance
+            && (Arc::ptr_eq(&self.log, &other.log) || self.log == other.log)
+            && (Arc::ptr_eq(&self.prior, &other.prior) || self.prior == other.prior)
+    }
 }
 
 /// Factors applied to marked constants, by source, for sensitivity sweeps.
@@ -266,16 +268,15 @@ impl Tape {
 /// An update made before. The engine hears of each site once per scenario cell,
 /// so that it can report the fit there.
 struct Known {
-    site: SiteId,
+    used: Arc<FitUse>,
     cell: u32,
-    prior: Arc<Dist>,
-    variance: Option<Num>,
-    log: Arc<[Val]>,
     posterior: Val,
 }
 
 /// A repeatable call of the current world.
 struct Called {
+    /// The cell that made it.
+    cell: u32,
     code: CodeId,
     args: Vec<Val>,
     result: Val,
@@ -283,7 +284,63 @@ struct Called {
     tallies: Vec<Tally>,
     /// The hidden inputs it read, while someone keeps them.
     beliefs: Vec<Belief>,
+    fits: Vec<Arc<FitUse>>,
+    /// Whether tallies and beliefs were kept.
+    full: bool,
 }
+
+/// A call with fixed arguments, and its rows for the chunk of worlds at hand.
+struct Link {
+    code: CodeId,
+    args: Vec<Val>,
+    vector: Arc<Vector>,
+    chunk: Option<Arc<Chunk>>,
+    /// New rows by world.
+    fresh: Vec<(usize, Row)>,
+    /// The only row of a call that no world changes.
+    steady: Option<Row>,
+    /// Fits already announced, by cell.
+    announced: Vec<(Arc<FitUse>, u32)>,
+}
+
+/// Two links and the worlds of this chunk where they agree.
+struct Couple {
+    ends: (usize, usize),
+    pairs: Option<Arc<Pairs>>,
+    fresh: Vec<usize>,
+}
+
+/// A recorded call of this world. One that was answered from a row still owes
+/// its draws.
+struct Held {
+    link: usize,
+    cell: u32,
+    owed: bool,
+}
+
+/// Reuse of recorded calls. Everything here is private to one machine until
+/// [`Machine::harvest`].
+struct Reuse<'p> {
+    bank: &'p Bank<'p>,
+    /// Size of the population, which decides how much of a chunk exists.
+    worlds: usize,
+    chunk: usize,
+    links: Vec<Link>,
+    couples: Vec<Couple>,
+    /// Some link or couple has not looked for this chunk yet.
+    wanting: bool,
+    held: Vec<Held>,
+    owing: bool,
+    /// Families drawn in outside every held call, by cell.
+    loose: Vec<(u32, u32)>,
+    /// A recorded call is running, so everything inside belongs to it.
+    inside: bool,
+}
+
+const LINKS: usize = 64;
+/// Most arguments one code may be recorded with, so that a call whose arguments
+/// vary by world does not crowd out the others.
+const LINKS_PER_CODE: usize = 16;
 
 pub struct Machine<'p> {
     program: &'p Program,
@@ -334,6 +391,9 @@ pub struct Machine<'p> {
     watch: Option<Vec<Tally>>,
     /// The same for the whole world.
     watched: Vec<Tally>,
+    /// Fits used in this world, in order.
+    fitted: Vec<Arc<FitUse>>,
+    reuse: Option<Reuse<'p>>,
 }
 
 fn merge(watch: &mut Vec<Tally>, new: Tally) {
@@ -402,6 +462,8 @@ impl<'p> Machine<'p> {
             focus: vec![None; module.axes.len()],
             watch: None,
             watched: Vec::new(),
+            fitted: Vec::new(),
+            reuse: None,
         }
     }
 
@@ -414,11 +476,13 @@ impl<'p> Machine<'p> {
         self.memo.clear();
         self.paths.clear();
         self.calls.clear();
+        self.fitted.clear();
         self.tape.next = 0;
         self.mass = Rational::ONE;
         self.bound.fill(false);
         self.reset();
         self.watched.clear();
+        self.arrive();
     }
 
     /// Starts another run in the same world, which keeps its draws.
@@ -671,29 +735,6 @@ impl<'p> Machine<'p> {
         self.execute(code, base)
     }
 
-    fn sweep_slot(
-        &self,
-        code: CodeId,
-        args: &[Val],
-    ) -> Option<(&'p std::sync::Mutex<Vec<Saved>>, Option<i64>)> {
-        let bank = self.engine.sweep_bank()?;
-        let facts = &self.program.facts[code.index()];
-        if facts.needs_replay
-            || self.trace.is_some()
-            || self.watch.is_some()
-            || self.inputs.mode != Mode::Sampled
-            || self.scales.iter().any(|(id, _)| facts.marks.contains(&id.0))
-        {
-            return None;
-        }
-        let day = match args {
-            [] => None,
-            [Val::Date(d)] => Some(*d),
-            _ => return None,
-        };
-        Some((bank.0.get(self.world as usize)?, day))
-    }
-
     fn enter_call(&mut self, code: CodeId) -> Run<Val> {
         const KEPT: usize = 16;
         let params = self.program.module.codes[code.index()].params as usize;
@@ -715,8 +756,14 @@ impl<'p> Machine<'p> {
             return self.execute(code, base);
         }
         let args = &self.stack[base..];
-        let known = self.calls.iter().find(|c| c.code == code && c.args.as_slice() == args);
+        let recording = self.reuse.as_ref().is_some_and(|r| r.inside);
+        let known = self
+            .calls
+            .iter()
+            .position(|c| c.code == code && (c.full || !recording) && c.args.as_slice() == args);
         if let Some(known) = known {
+            let known = &self.calls[known];
+            self.fitted.extend_from_slice(&known.fits);
             let result = known.result.clone();
             if let Some(watch) = &mut self.watch {
                 known.tallies.iter().for_each(|t| merge(watch, *t));
@@ -727,38 +774,55 @@ impl<'p> Machine<'p> {
             self.stack.truncate(base);
             return Ok(result);
         }
-        let args = args.to_vec();
+        // A fit behind a call that another cell remembered is not announced in
+        // this one. A row could not tell, so such a call runs.
+        let cell = self.cell;
+        let plain = self.calls.iter().all(|c| c.cell == cell || c.fits.is_empty());
+        let link = if plain && self.reuse.is_some() { self.link(code, base) } else { None };
+        if let Some(link) = link
+            && let Some(row) = self.answer(link)
+        {
+            for fit in row.fits.iter() {
+                self.announce(link, fit)?;
+            }
+            if let Some(watch) = &mut self.watch {
+                row.tallies.iter().for_each(|t| merge(watch, *t));
+            }
+            if let Some(beliefs) = &mut self.beliefs {
+                beliefs.extend_from_slice(&row.beliefs);
+            }
+            let args = self.stack.split_off(base);
+            if self.calls.len() < KEPT {
+                self.calls.push(Called {
+                    cell,
+                    code,
+                    args,
+                    result: row.result.clone(),
+                    tallies: row.tallies.to_vec(),
+                    beliefs: row.beliefs.to_vec(),
+                    fits: row.fits.to_vec(),
+                    full: true,
+                });
+            }
+            return Ok(row.result);
+        }
+        let args = self.stack[base..].to_vec();
         self.stack.resize(base + slots, Val::Unit);
+        // A row keeps everything, whether or not anyone looks now.
+        let (watching, believing) = (self.watch.is_some(), self.beliefs.is_some());
+        if link.is_some() {
+            self.watch.get_or_insert_default();
+            self.beliefs.get_or_insert_default();
+            self.inside(true);
+        }
         let before = self.watch.as_mut().map(std::mem::take);
         let inside = self.calls.len();
         // A scope of its own records every input the call reads.
         let outer = self.scope;
         let start = self.beliefs().len();
+        let first_fit = self.fitted.len();
         self.new_scope();
-        let slot = self.sweep_slot(code, &args);
-        let saved = slot.and_then(|(rows, day)| {
-            if self.scales.is_empty() {
-                return None;
-            }
-            let rows = rows.lock().ok()?;
-            rows.iter().find(|r| r.code == code && r.day == day).map(|r| r.value)
-        });
-        let result = if let Some(value) = saved {
-            self.stack.truncate(base);
-            Val::Num(value)
-        } else {
-            let value = self.execute(code, base)?;
-            if self.scales.is_empty()
-                && let Some((rows, day)) = slot
-                && let Val::Num(n) = &value
-                && let Ok(mut rows) = rows.lock()
-                && rows.len() < 64
-                && !rows.iter().any(|r| r.code == code && r.day == day)
-            {
-                rows.push(Saved { code, day, value: *n });
-            }
-            value
-        };
+        let result = self.execute(code, base)?;
         self.scope = outer;
         let beliefs = self.beliefs()[start..].to_vec();
         // This result stands for every call made on the way to it.
@@ -768,10 +832,293 @@ impl<'p> Machine<'p> {
             tallies = std::mem::replace(watch, before);
             tallies.iter().for_each(|t| merge(watch, *t));
         }
+        let mut fits: Vec<Arc<FitUse>> = Vec::new();
+        for fit in &self.fitted[first_fit..] {
+            if !fits.iter().any(|known| Arc::ptr_eq(known, fit)) {
+                fits.push(fit.clone());
+            }
+        }
+        if let Some(link) = link {
+            self.inside(false);
+            if !watching {
+                self.watch = None;
+            }
+            if !believing {
+                self.beliefs = None;
+            }
+            let row = || Row {
+                result: result.clone(),
+                tallies: tallies.as_slice().into(),
+                beliefs: beliefs.as_slice().into(),
+                fits: fits.as_slice().into(),
+            };
+            self.record(link, row);
+        }
         if self.calls.len() < KEPT {
-            self.calls.push(Called { code, args, result: result.clone(), tallies, beliefs });
+            let full = recording || link.is_some();
+            let result = result.clone();
+            self.calls.push(Called { cell, code, args, result, tallies, beliefs, fits, full });
         }
         Ok(result)
+    }
+
+    // ---- reuse ----------------------------------------------------------
+
+    /// Answers repeatable calls from a bank of rows, and adds to it. Only for
+    /// simulated populations without a trace, in which each world is entered
+    /// once.
+    pub fn set_bank(&mut self, bank: &'p Bank<'p>, worlds: usize) {
+        self.reuse = Some(Reuse {
+            bank,
+            worlds,
+            chunk: usize::MAX,
+            links: Vec::new(),
+            couples: Vec::new(),
+            wanting: false,
+            held: Vec::new(),
+            owing: false,
+            loose: Vec::new(),
+            inside: false,
+        });
+    }
+
+    /// Between worlds: finds rows for the calls seen so far. Nothing inside a
+    /// world ever waits for storage.
+    fn arrive(&mut self) {
+        let chunk = self.world as usize / CHUNK;
+        if self.reuse.as_ref().is_some_and(|r| r.chunk != chunk) {
+            self.harvest();
+        }
+        let Some(reuse) = &mut self.reuse else { return };
+        reuse.held.clear();
+        reuse.loose.clear();
+        reuse.owing = false;
+        reuse.inside = false;
+        if chunk == reuse.chunk && !reuse.wanting {
+            return;
+        }
+        let moved = chunk != reuse.chunk;
+        reuse.chunk = chunk;
+        reuse.wanting = false;
+        for link in &mut reuse.links {
+            let steady = !self.program.facts[link.code.index()].random;
+            if link.chunk.is_none() || moved && !steady {
+                let chunk = if steady { 0 } else { chunk };
+                link.chunk = Some(reuse.bank.chunk(&link.vector, chunk, reuse.worlds));
+            }
+        }
+        for couple in &mut reuse.couples {
+            if couple.pairs.is_none() || moved {
+                let (a, b) = couple.ends;
+                let (a, b) = (&reuse.links[a].vector, &reuse.links[b].vector);
+                couple.pairs = Some(reuse.bank.pairs(a, b, chunk, reuse.worlds));
+            }
+        }
+    }
+
+    /// Gives everything recorded to the bank.
+    pub fn harvest(&mut self) {
+        let Some(reuse) = &mut self.reuse else { return };
+        for link in &mut reuse.links {
+            if !link.fresh.is_empty() {
+                reuse.bank.add(&link.vector, std::mem::take(&mut link.fresh), reuse.worlds);
+            }
+        }
+        for couple in &mut reuse.couples {
+            if !couple.fresh.is_empty() {
+                let (a, b) = couple.ends;
+                let (a, b) = (reuse.links[a].vector.id, reuse.links[b].vector.id);
+                reuse.bank.agree(a, b, std::mem::take(&mut couple.fresh), reuse.worlds);
+            }
+        }
+    }
+
+    fn inside(&mut self, inside: bool) {
+        if let Some(reuse) = &mut self.reuse {
+            reuse.inside = inside;
+        }
+    }
+
+    /// The link of an outermost recordable call.
+    fn link(&mut self, code: CodeId, base: usize) -> Option<usize> {
+        let reuse = self.reuse.as_mut()?;
+        if reuse.inside
+            || !reuse.bank.wants(reuse.chunk)
+            || !self.program.facts[code.index()].recordable()
+        {
+            return None;
+        }
+        let args = &self.stack[base..];
+        let own = |link: &Link| {
+            link.code == code && link.args.iter().zip(args).all(|(a, b)| crate::codec::same(a, b))
+        };
+        if let Some(found) = reuse.links.iter().position(own) {
+            return Some(found);
+        }
+        if reuse.links.len() >= LINKS
+            || reuse.links.iter().filter(|l| l.code == code).count() >= LINKS_PER_CODE
+        {
+            return None;
+        }
+        let vector = reuse.bank.vector(code, args, &self.scales)?;
+        reuse.wanting = true;
+        reuse.links.push(Link {
+            code,
+            args: args.to_vec(),
+            vector,
+            chunk: None,
+            fresh: Vec::new(),
+            steady: None,
+            announced: Vec::new(),
+        });
+        Some(reuse.links.len() - 1)
+    }
+
+    /// The row of a call in this world, if using it here is sound.
+    fn answer(&mut self, link: usize) -> Option<Row> {
+        let steady = !self.program.facts[self.reuse.as_ref()?.links[link].code.index()].random;
+        let at = if steady { 0 } else { self.world as usize % CHUNK };
+        let reuse = self.reuse.as_mut()?;
+        let own = &reuse.links[link];
+        let stored = own.chunk.as_ref().and_then(|rows| rows.get(at)?.as_ref());
+        let row = stored.or(own.steady.as_ref())?.clone();
+        let facts = &self.program.facts;
+        let code = own.code;
+        if reuse.loose.iter().any(|(family, cell)| {
+            *cell == self.cell && facts[code.index()].families.contains(family)
+        }) {
+            return None;
+        }
+        for other in reuse.held.iter().filter(|h| h.cell == self.cell && h.link != link) {
+            if !facts[reuse.links[other.link].code.index()].meets(&facts[code.index()]) {
+                continue;
+            }
+            let ends = (other.link.min(link), other.link.max(link));
+            let couple = reuse.couples.iter().find(|c| c.ends == ends);
+            let pairs = couple.and_then(|c| c.pairs.as_ref())?;
+            let at = self.world as usize % CHUNK;
+            if pairs[at / 64] >> (at % 64) & 1 == 0 {
+                return None;
+            }
+        }
+        let owed = !facts[code.index()].families.is_empty();
+        reuse.held.push(Held { link, cell: self.cell, owed });
+        reuse.owing |= owed;
+        Some(row)
+    }
+
+    /// Notes that a call has really run here, next to every other held call.
+    fn record(&mut self, link: usize, row: impl FnOnce() -> Row) {
+        let (world, cell) = (self.world as usize, self.cell);
+        let Some(reuse) = &mut self.reuse else { return };
+        let facts = &self.program.facts;
+        let code = reuse.links[link].code;
+        for other in reuse.held.iter().filter(|h| h.cell == cell && h.link != link) {
+            if !facts[reuse.links[other.link].code.index()].meets(&facts[code.index()]) {
+                continue;
+            }
+            let ends = (other.link.min(link), other.link.max(link));
+            let place = reuse.couples.iter().position(|c| c.ends == ends).unwrap_or_else(|| {
+                reuse.wanting = true;
+                reuse.couples.push(Couple { ends, pairs: None, fresh: Vec::new() });
+                reuse.couples.len() - 1
+            });
+            let couple = &mut reuse.couples[place];
+            if couple.fresh.last() != Some(&world) {
+                couple.fresh.push(world);
+            }
+        }
+        reuse.held.push(Held { link, cell, owed: false });
+        let steady = !facts[code.index()].random;
+        let (at, chunk) = if steady { (0, 0) } else { (world, world / CHUNK) };
+        let own = &mut reuse.links[link];
+        let known =
+            own.chunk.as_ref().is_some_and(|c| c.get(at % CHUNK).is_some_and(Option::is_some))
+                || own.fresh.last().is_some_and(|(last, _)| *last == at);
+        if !known {
+            let row = row();
+            if reuse.bank.admit(chunk, &row) {
+                if steady {
+                    own.steady = Some(row.clone());
+                }
+                own.fresh.push((at, row));
+            }
+        }
+    }
+
+    /// Says that this cell uses a fit, as making it would have. Once per chunk
+    /// is enough.
+    fn announce(&mut self, link: usize, fit: &Arc<FitUse>) -> Run<()> {
+        const KEPT: usize = 64;
+        let cell = self.cell;
+        let Some(reuse) = &mut self.reuse else { return Ok(()) };
+        let announced = &mut reuse.links[link].announced;
+        if announced.iter().any(|(known, at)| *at == cell && Arc::ptr_eq(known, fit)) {
+            self.fitted.push(fit.clone());
+            return Ok(());
+        }
+        if announced.len() == KEPT {
+            announced.clear();
+        }
+        announced.push((fit.clone(), cell));
+        let log = Val::List(fit.log.clone());
+        self.learn(fit.family, fit.site, fit.prior.clone(), log, fit.variance).map(|_| ())
+    }
+
+    /// Called before every draw that has a family. Answered calls that could
+    /// have read the same address make their draws first, in order.
+    fn touch(&mut self, family: u32) -> Run<()> {
+        let Some(reuse) = &mut self.reuse else { return Ok(()) };
+        if !reuse.inside && !reuse.loose.contains(&(family, self.cell)) {
+            reuse.loose.push((family, self.cell));
+        }
+        if !reuse.owing {
+            return Ok(());
+        }
+        let facts = &self.program.facts;
+        let meets = |held: &Held| {
+            held.owed && facts[reuse.links[held.link].code.index()].families.contains(&family)
+        };
+        if reuse.held.iter().any(meets) { self.repay() } else { Ok(()) }
+    }
+
+    fn repay(&mut self) -> Run<()> {
+        let Some(reuse) = &mut self.reuse else { return Ok(()) };
+        reuse.owing = false;
+        let inside = std::mem::replace(&mut reuse.inside, true);
+        let owed: Vec<(usize, u32)> = reuse
+            .held
+            .iter_mut()
+            .filter_map(|h| std::mem::take(&mut h.owed).then_some((h.link, h.cell)))
+            .collect();
+        // The call ran under another cell perhaps, and nobody watches this.
+        let watch = self.watch.take();
+        let beliefs = self.beliefs.take();
+        let fitted = self.fitted.len();
+        // They would answer from what the calls gave.
+        let calls = std::mem::take(&mut self.calls);
+        let (scope, cell) = (self.scope, self.cell);
+        let chosen = self.chosen.clone();
+        for (link, cell) in owed {
+            self.new_scope();
+            self.cell = cell;
+            if let Some((then, _)) = self.cells.iter().find(|(_, number)| **number == cell) {
+                self.chosen.clone_from(then);
+            }
+            let Some(reuse) = &self.reuse else { break };
+            let own = &reuse.links[link];
+            let (code, args) = (own.code, own.args.clone());
+            self.call(code, &args)?;
+        }
+        self.watch = watch;
+        self.beliefs = beliefs;
+        self.fitted.truncate(fitted);
+        self.calls = calls;
+        self.scope = scope;
+        self.cell = cell;
+        self.chosen = chosen;
+        self.inside(inside);
+        Ok(())
     }
 
     /// Runs one code to its end. Its slots start at `base`, and everything from
@@ -975,6 +1322,7 @@ impl<'p> Machine<'p> {
                 };
                 let law = self.law()?;
                 let key = self.pop()?;
+                self.touch(program.families.sample[own.index()])?;
                 self.locate(rng::SAMPLE, "", &module.codes[own.index()].namespace);
                 self.key(&key, *site)?;
                 self.draw(law, Some(event), Some(*site), None)?
@@ -982,6 +1330,7 @@ impl<'p> Machine<'p> {
             Op::Believe(site) => {
                 let law = self.law()?;
                 let key = self.pop()?;
+                self.touch(program.families.believe[own.index()])?;
                 self.locate(rng::BELIEVE, "", &module.codes[own.index()].namespace);
                 self.key(&key, *site)?;
                 self.draw(law, None, Some(*site), Some(Group::Believe(*site)))?
@@ -996,12 +1345,14 @@ impl<'p> Machine<'p> {
                 let release = self.date()?;
                 let hidden = self.pop()?;
                 let key = self.pop()?;
+                let family = program.families.sensor[sensor.index()];
                 let sensor = &module.sensors[sensor.index()];
                 self.stack.push(hidden);
                 let law = match self.enter_call(sensor.kernel)? {
                     Val::Law(law) => law,
                     _ => return Err(broken("a sensor without a law")),
                 };
+                self.touch(family)?;
                 self.locate(rng::SAMPLE, "omen/sensor:", &sensor.id);
                 self.key(&key, *site)?;
                 self.measure(law, release, *site)?
@@ -1209,16 +1560,12 @@ impl<'p> Machine<'p> {
     ) -> Run<Val> {
         let Val::List(log) = log else { return Err(broken("a log that is not a list")) };
         let cell = self.cell;
-        let known = self.fits.iter().find(|k| {
-            k.site == site
-                && k.cell == cell
-                && k.variance == variance
-                && (Arc::ptr_eq(&k.log, &log) || k.log == log)
-                && k.prior == prior
-        });
-        if let Some(known) = known {
+        let used = FitUse { site, family, prior, variance, log };
+        if let Some(known) = self.fits.iter().find(|k| k.cell == cell && k.used.alike(&used)) {
+            self.fitted.push(known.used.clone());
             return Ok(known.posterior.clone());
         }
+        let FitUse { prior, log, .. } = &used;
         // A dated log holds records, whose last field is the observation.
         let bare = |item: &Val| match item {
             Val::Product(fields) => fields.last().cloned().unwrap_or(Val::Unit),
@@ -1226,12 +1573,13 @@ impl<'p> Machine<'p> {
         };
         let plain: Arc<[Val]> = log.iter().map(bare).collect();
         let scenario = &self.chosen;
-        let fit = Fit { site, prior: &prior, family, variance, log: &plain, scenario };
+        let fit = Fit { site, prior, family, variance, log: &plain, scenario };
         let posterior = Val::Law(self.engine.fit(fit)?);
         const KEPT: usize = 64;
+        let used = Arc::new(used);
+        self.fitted.push(used.clone());
         if self.fits.len() < KEPT {
-            let posterior = posterior.clone();
-            self.fits.push(Known { site, cell, prior, variance, log, posterior });
+            self.fits.push(Known { used, cell, posterior: posterior.clone() });
         }
         Ok(posterior)
     }

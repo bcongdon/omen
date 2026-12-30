@@ -6,6 +6,7 @@
 
 mod lower;
 mod module;
+pub mod slice;
 pub mod verify;
 mod xray;
 
@@ -56,8 +57,25 @@ pub struct TraceNode {
 
 /// Runs every static phase over an immutable file map.
 pub fn check(entry: &str, files: &BTreeMap<String, String>) -> Checked {
+    check_with(entry, files, None)
+}
+
+/// [`check`] with the module and locations that lowering gave for these very
+/// files before. If they do not verify, lowering runs again.
+pub fn check_with(
+    entry: &str,
+    files: &BTreeMap<String, String>,
+    known: Option<(Module, Vec<Location>)>,
+) -> Checked {
     let omen_types::Checked { typed, mut diagnostics, sources } = omen_types::check(entry, files);
-    let compiled = typed.and_then(|typed| match compile(typed, &sources) {
+    let known = known.map(|(module, locations)| lower::Lowered { module, locations });
+    let known = known.filter(|known| {
+        known.locations.iter().all(|place| {
+            let text = sources.get(&place.file).map(|file| &file.text);
+            text.is_some_and(|text| text.get(place.start..place.end).is_some())
+        }) && typed.as_ref().is_some_and(|typed| problems(typed, &known.module).is_empty())
+    });
+    let compiled = typed.and_then(|typed| match finish(typed, &sources, known) {
         Ok(compiled) => Some(compiled),
         Err(mut problems) => {
             diagnostics.append(&mut problems);
@@ -69,15 +87,34 @@ pub fn check(entry: &str, files: &BTreeMap<String, String>) -> Checked {
 
 /// Lowers and verifies. An error here is a compiler defect, never the author's.
 pub fn compile(typed: Typed, sources: &SourceMap) -> Result<Compiled, Vec<Diagnostic>> {
-    let lower::Lowered { module, locations } = lower::lower(&typed, sources)?;
-    let mut problems = verify::module(&module).err().unwrap_or_default();
+    finish(typed, sources, None)
+}
+
+/// Why a module is not a sound translation of a program.
+fn problems(typed: &Typed, module: &Module) -> Vec<String> {
+    let mut problems = verify::module(module).err().unwrap_or_default();
     for (index, graph) in typed.graphs.iter().enumerate() {
         if let Some(graph) = graph
-            && let Err(problem) = xray::verify(&typed, graph, &module, index)
+            && let Err(problem) = xray::verify(typed, graph, module, index)
         {
             problems.push(format!("`{}`: {problem}", typed.program.roots[index].id));
         }
     }
+    problems
+}
+
+/// `known` has no problems.
+fn finish(
+    typed: Typed,
+    sources: &SourceMap,
+    known: Option<lower::Lowered>,
+) -> Result<Compiled, Vec<Diagnostic>> {
+    let fresh = known.is_none();
+    let lower::Lowered { module, locations } = match known {
+        Some(known) => known,
+        None => lower::lower(&typed, sources)?,
+    };
+    let problems = if fresh { problems(&typed, &module) } else { Vec::new() };
     if !problems.is_empty() {
         let report = |problem| {
             let message = format!("The compiler produced code that does not verify: {problem}.");

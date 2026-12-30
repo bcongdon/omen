@@ -32,14 +32,18 @@ For a request with asOf 2030-01-01 the following is a snapshot entry. The source
 ~~~text
 omen check ENTRY [--format human|json]
 omen run ENTRY --as-of DATE [--data PATH] [--seed U64] [--worlds N] [--allow-unused-data] [--no-sweeps]
+         [CACHE]
 omen test ENTRY [--as-of DATE] [--data PATH] [--seed U64] [--worlds N] [--replay TOKEN]
-          [--allow-unused-data]
+          [--allow-unused-data] [CACHE]
 omen xray ENTRY [--root NAME] [--as-of DATE --worlds N [--no-sweeps]] [--allow-unused-data]
+          [CACHE]
 omen guide [TOPIC|CODE] [--format human|json]
 omen fmt ENTRY [--check]
+
+CACHE is one of --cache, --cache-dir DIR, --no-cache
 ~~~
 
-All accept --format. Run and weighted X-ray require a date. Tests default to 2030-01-01, seed 0, 10000 worlds. Run has the same seed and count defaults. Static X-ray omits simulation and dynamic fields are null. Weighted X-ray also accepts data and seed. Test verifies all checks even when report roots are absent. Check validates schemas and guard obligations without requiring live values. Fmt returns canonical source, --check compares bytes. No implicit writes. Guide without topic gives one screen of commands and a tiny model. Cards include syntax, std, effects, keys, time, policies, testing, host and every registered code. Bundle locally, including WASM.
+All accept --format. Run and weighted X-ray require a date. Tests default to 2030-01-01, seed 0, 10000 worlds. Run has the same seed and count defaults. Static X-ray omits simulation and dynamic fields are null. Weighted X-ray also accepts data and seed. Test verifies all checks even when report roots are absent. Check validates schemas and guard obligations without requiring live values. Fmt returns canonical source, --check compares bytes. No implicit writes: only `--cache` (`~/.cache/omen/store.sqlite`) or `--cache-dir DIR` (`DIR/store.sqlite`) keeps results between runs, and `--no-cache` says the default. A store never changes a response. One that cannot be trusted is not used, and the command line says so on stderr. These are native flags without a wire option. Guide without topic gives one screen of commands and a tiny model. Cards include syntax, std, effects, keys, time, policies, testing, host and every registered code. Bundle locally, including WASM.
 
 The WASM adapter exports `alloc(len:u32)->ptr:u32`, `invoke(ptr:u32,len:u32)->u64` and `free(ptr:u32,len:u32)`. Memory is exported. A successful allocation is nonzero. Invoke borrows validated input until return. High 32 bits are response pointer, low 32 length. The caller copies output, reacquires memory views after growth and frees both buffers once. Zero signals allocation failure. Reject invalid ranges, concurrent invocation on one instance and requests over 16 MiB. Use one instance per worker. JSON is UTF-8. Browser wrappers expose check, run, test, xray, guide and fmt as thin calls to invoke.
 
@@ -281,6 +285,7 @@ Validate unique IDs, reachable roots, endpoint integrity and acyclicity with a t
 | omen-vm | portable bytecode, immutable inputs, per-world arena | no host I/O, bounds checks, deterministic math |
 | omen-infer | world schedule, fitting, interventions, reductions, verification | exercise analytical games and reference enumeration |
 | omen-diag | code registry, spans, schema and renderers | no dependency on driver or engine |
+| omen-cache | private SQLite store of modules, fits and rows by content | native only, a problem is a miss |
 | omen-cli | file and snapshot adapters, CLI, offline guide | one response envelope |
 | omen-wasm | memory adapter, embedded guide | same conformance fixtures as CLI |
 

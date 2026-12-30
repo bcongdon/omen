@@ -13,7 +13,7 @@ use omen_diag::{Code, Diagnostic, Phase};
 use omen_mir::{CodeId, Layout, Root, SourceId, TypeId};
 use omen_types::show_date;
 use omen_vm::rng::{Key, diagnostic_stream};
-use omen_vm::{Dist, Fault, Mode, Num, Run, Scales, Val, laws};
+use omen_vm::{Bank, Dist, Fault, Mode, Num, Run, Scales, Val, laws};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -58,10 +58,15 @@ pub struct Reporter<'s> {
 ///
 /// # Errors
 /// Returns the first fault, located.
-pub fn report(session: &Session, root: &Root, watch: bool) -> Result<Findings, Box<Diagnostic>> {
+pub fn report(
+    session: &Session,
+    root: &Root,
+    watch: bool,
+    bank: Option<&Bank<'_>>,
+) -> Result<Findings, Box<Diagnostic>> {
     let shared = Shared::default();
     let mut engine =
-        Engine::new(&session.program, &session.inputs, session.settings.worlds, &shared);
+        Engine::new(&session.program, &session.inputs, session.settings.worlds, &shared).with(bank);
     engine.watch = watch.then(Default::default);
     let trace = session.compiled.trace(&root.id);
     let id = |s: &SourceId| session.program.module.sources[s.index()].id.clone();
@@ -412,7 +417,8 @@ impl Reporter<'_> {
             self.engine.inputs,
             self.engine.worlds,
             self.engine.shared,
-        );
+        )
+        .with(self.engine.bank);
         engine.counts = Some(counts(self.engine.inputs.seed, name, index, self.engine.worlds));
         engine
     }

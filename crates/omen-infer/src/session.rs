@@ -2,11 +2,11 @@
 
 use crate::engine::{Engine, Shared};
 use crate::snapshot::{self, Bound, check_options};
-use crate::{DEFAULT_AS_OF, DEFAULT_WORLDS, Files, Options};
+use crate::{DEFAULT_AS_OF, DEFAULT_WORLDS, Files, Host, Options};
 use omen_diag::{Code, Diagnostic, Op, Phase, SourceMap, Span};
 use omen_mir::{Compiled, HookId};
 use omen_types::parse_date;
-use omen_vm::{Fault, Inputs, Mode, Program, Val};
+use omen_vm::{Bank, Fault, Inputs, Mode, Program, Val};
 
 /// Seed, date and size of a run.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,9 +64,13 @@ impl Session {
         files: &Files,
         settings: Settings,
         data: &[serde_json::Value],
+        host: &Host<'_>,
         wanted: impl Fn(&Compiled) -> Result<Vec<String>, Box<Diagnostic>>,
     ) -> Result<Session, Vec<Diagnostic>> {
-        let checked = omen_mir::check(entry, files);
+        let checked = match host.store {
+            Some(store) => crate::keep::check(entry, files, store),
+            None => omen_mir::check(entry, files),
+        };
         let mut warnings = checked.diagnostics;
         let Some(compiled) = checked.compiled else { return Err(warnings) };
         let wanted = match wanted(&compiled) {
@@ -125,6 +129,11 @@ impl Session {
         warnings.extend(bound.warnings.iter().cloned());
         let sources = checked.sources;
         Ok(Session { compiled, program, sources, inputs, bound, settings, warnings })
+    }
+
+    /// Rows of repeatable calls for every root of this session.
+    pub fn bank<'s>(&'s self, host: &Host<'s>) -> Option<Bank<'s>> {
+        host.reuse.then(|| Bank::new(&self.program, &self.inputs, host.store))
     }
 
     pub fn as_of(&self) -> String {

@@ -9,7 +9,13 @@ rust-version.workspace = true
 name = "omen"
 path = "src/main.rs"
 
+[features]
+default = ["cache"]
+# `--cache`: results kept between runs in a private SQLite file.
+cache = ["dep:omen-cache"]
+
 [dependencies]
+omen-cache = { workspace = true, optional = true }
 omen-diag.workspace = true
 omen-syntax.workspace = true
 omen-hir.workspace = true

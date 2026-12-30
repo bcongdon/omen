@@ -35,6 +35,9 @@ module path with `/` as `.`, then the name (`offshore_commissioning.Outages`).
   nothing here reads. The data digest covers only the entries used.
 
 - `--no-sweeps` (`noSweeps`) on run and weighted xray skips sensitivity trials. The default runs them.
+- `--cache` or `--cache-dir DIR` on run, test and xray keeps results between runs in a
+  private SQLite file (`~/.cache/omen` or DIR). Answers are the same bytes, sooner after
+  an edit. Off by default. Native command line only.
 
 ## ABI omen/0
 
