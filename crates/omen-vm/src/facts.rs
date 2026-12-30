@@ -17,6 +17,10 @@ pub struct Facts {
     pub axes: BTreeSet<u32>,
     /// Hooks it can read.
     pub hooks: BTreeSet<u32>,
+    /// Every source that may be scaled, including nested helpers.
+    pub marks: BTreeSet<u32>,
+    /// Calls with a ledger, a fit or ownership cannot be reused by value.
+    pub needs_replay: bool,
 }
 
 impl Facts {
@@ -39,6 +43,8 @@ impl Facts {
         self.heavy |= inner.heavy;
         self.axes.extend(&inner.axes);
         self.hooks.extend(&inner.hooks);
+        self.marks.extend(&inner.marks);
+        self.needs_replay |= inner.needs_replay;
     }
 }
 
@@ -48,8 +54,27 @@ pub fn facts(module: &Module) -> Vec<Facts> {
     for code in &module.codes {
         let mut own = Facts::default();
         let of = |id: CodeId| &all[id.index()];
+        own.needs_replay = code.slots.iter().chain(&code.result).any(|u| *u != omen_mir::Use::Free);
         for (at, op) in code.ops.iter().enumerate() {
+            // Only ordinary free values and AR(1) paths can cross sweeps
+            // without replaying effects. Exclude nested predicates too.
+            own.needs_replay |= matches!(
+                op,
+                Op::Sample(_)
+                    | Op::Believe(_)
+                    | Op::Latent(_)
+                    | Op::Measure(..)
+                    | Op::Update(..)
+                    | Op::Oracle(..)
+                    | Op::Narrow(_)
+                    | Op::Move(_)
+                    | Op::Peek(_)
+                    | Op::Product { usage: omen_mir::Use::Linear | omen_mir::Use::Affine, .. }
+            );
             match op {
+                Op::Mark(source) => {
+                    own.marks.insert(source.0);
+                }
                 Op::Call(id) | Op::Oracle(id, _) => own.include(of(*id)),
                 Op::Fold(id) => {
                     own.include(of(*id));

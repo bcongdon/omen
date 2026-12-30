@@ -33,10 +33,19 @@ pub struct Warning {
 pub struct Shared {
     rows: Mutex<BTreeMap<Vec<u8>, Arc<Rows>>>,
     laws: Mutex<BTreeMap<Vec<u8>, Arc<Laws>>>,
-    fits: Mutex<BTreeMap<Digest, Arc<Fitted>>>,
+    fits: Arc<Mutex<BTreeMap<Digest, Arc<Fitted>>>>,
     notes: Mutex<Notes>,
+    sweep_bank: Option<Arc<omen_vm::SweepBank>>,
     /// Leaves that the exact populations of this root have visited.
     leaves: AtomicU64,
+}
+
+impl Shared {
+    /// Alternate scales of this same sampled root retain only immutable banks.
+    /// fit_digest covers the evaluated prior, likelihood, log and variance.
+    pub fn for_sweep(&self, bank: &Arc<omen_vm::SweepBank>) -> Self {
+        Self { sweep_bank: Some(bank.clone()), fits: self.fits.clone(), ..Self::default() }
+    }
 }
 
 /// Tells notes about different fits apart. Zero for a note about no fit.
@@ -147,7 +156,7 @@ type Part<T> = (Vec<Vec<T>>, Vec<Evidence>, Vec<(usize, Tally)>);
 /// How many worlds are worth a thread. Heavier items take a smaller grain.
 pub const WORLD_GRAIN: usize = 128;
 /// The same for bootstrap replicates, each of which visits every world.
-pub const REPLICATE_GRAIN: usize = 8;
+pub const REPLICATE_GRAIN: usize = 4;
 
 /// A forced division of work, for tests that results do not depend on it.
 #[derive(Clone, Copy, Debug)]
@@ -198,6 +207,9 @@ pub fn parallel<T: Send>(
     grain: usize,
     work: impl Fn(usize, usize) -> T + Sync,
 ) -> Vec<T> {
+    if count == 0 {
+        return Vec::new();
+    }
     let workers = workers(count, grain);
     if workers == 1 {
         return vec![work(0, count)];
@@ -919,6 +931,9 @@ pub fn score(value: &Val) -> Run<Num> {
 pub type Beliefs = Vec<Belief>;
 
 impl omen_vm::Engine for Engine<'_> {
+    fn sweep_bank(&self) -> Option<&omen_vm::SweepBank> {
+        self.shared.sweep_bank.as_deref()
+    }
     fn ask(&self, query: Query<'_>, scenario: &[Option<u32>], scales: &Scales) -> Run<Val> {
         let scenario = scenario.to_vec();
         Ok(match query {

@@ -136,3 +136,21 @@ fn webassembly_matches_native() {
         assert_eq!(wasm, native(*op, source), "seed {seed}, {}\n{source}", op.name());
     }
 }
+
+/// Include real nested sweeps, sensors, posterior fits and weighted graphs.
+/// An odd population leaves a short final chunk under both schedules.
+#[test]
+fn corpus_reports_match_one_worker() {
+    let seeds = omen_testgen::corpus::seeds();
+    assert_eq!(seeds.len(), 11);
+    for seed in seeds {
+        let report = |workers, reversed| {
+            with_schedule(Schedule { workers, reversed }, || {
+                omen_infer::respond_run(&seed.entry, &seed.files, &options(257), &[]).to_json()
+            })
+        };
+        let reference = report(1, false);
+        assert_eq!(report(4, false), reference, "{}", seed.entry);
+        assert_eq!(report(7, true), reference, "{}", seed.entry);
+    }
+}

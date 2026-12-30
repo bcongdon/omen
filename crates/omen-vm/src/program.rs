@@ -9,13 +9,23 @@ pub struct Program {
     pub module: Module,
     /// By code.
     pub facts: Vec<Facts>,
+    /// Sampled right operands of operations that unconditionally convert to f64.
+    pub(crate) real: Vec<Option<f64>>,
 }
 
 impl Program {
     /// Takes a module that passed [`omen_mir::verify::module`].
     pub fn new(module: Module) -> Program {
         let facts = facts(&module);
-        Program { module, facts }
+        let real = module
+            .constants
+            .iter()
+            .map(|value| match value {
+                omen_mir::Value::Number(n) => Some(n.to_f64()),
+                _ => None,
+            })
+            .collect();
+        Program { module, facts, real }
     }
 }
 

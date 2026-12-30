@@ -989,3 +989,29 @@ check possible seen { at(date("2030-01-09")) > 0 }
     let again = replay(source, token, Options::default());
     assert_eq!(report(&again).checks[0].replay, rows[1].replay);
 }
+
+#[test]
+fn sweep_paths_keep_order_and_respect_upstream_marks() {
+    let source = r#"
+let cutoff = preference(0.4, "threshold");
+let offset = guess(0.5, "baseline");
+fn total() -> Real {
+    fold([1, 2], offset, |a,x| a + x * 0)
+}
+policy Go(v: Unit) -> Bool { false }
+report choice = compare_actions(EU, Go, if decide @ now Go(()) { total() - cutoff } else { 0 });
+xray choice;
+"#;
+    let options = Options { worlds: Some(129), ..day() };
+    let run = |workers, reversed| {
+        with_schedule(Schedule { workers, reversed }, || run_with(source, &options, &[]))
+    };
+    let one = run(1, false);
+    assert_eq!(one.exit as u8, 0, "{:?}", one.diagnostics);
+    let changes: Vec<_> =
+        report(&one).leverage.into_iter().filter(|r| !r.flips.is_empty()).collect();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    for (workers, reversed) in [(4, true), (4, false)] {
+        assert_eq!(run(workers, reversed).to_json(), one.to_json());
+    }
+}

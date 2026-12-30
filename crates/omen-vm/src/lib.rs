@@ -19,7 +19,7 @@ pub use facts::Facts;
 pub use fault::{Fault, Run};
 pub use machine::{
     Belief, Closure, Engine, Fit, Group, LEAF_LIMIT, Machine, Plan, Query, Role, Scales, Spot,
-    Tally, Tape, Verdict,
+    SweepBank, Tally, Tape, Verdict,
 };
 pub use num::{Mode, Num};
 pub use program::{Inputs, Program};

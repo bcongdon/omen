@@ -183,13 +183,17 @@ fn pick(masses: impl Iterator<Item = f64>, u: f64) -> Run<usize> {
 
 /// [`pick`] with exact running sums where the weights are rationals.
 fn pick_weight(weights: &[Val], u: f64) -> Run<usize> {
-    let numbers = weights.iter().map(number).collect::<Run<Vec<_>>>()?;
-    if !numbers.iter().all(|w| matches!(w, Num::Rat(_))) {
-        return pick(numbers.iter().map(|w| w.to_f64()), u);
+    // Validate the entire slice before choosing even an early outcome.
+    let mut rational = true;
+    for weight in weights {
+        rational &= matches!(number(weight)?, Num::Rat(_));
+    }
+    if !rational {
+        return pick(weights.iter().map(|w| w.number().expect("validated weight").to_f64()), u);
     }
     let (mut total, mut last) = (Rational::ZERO, None);
-    for (index, weight) in numbers.iter().enumerate() {
-        let weight = weight.exact()?;
+    for (index, weight) in weights.iter().enumerate() {
+        let weight = number(weight)?.exact()?;
         if weight.signum() > 0 {
             total = total.add(weight).ok_or_else(over_budget)?;
             last = Some(index);

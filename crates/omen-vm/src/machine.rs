@@ -50,8 +50,28 @@ pub struct Fit<'a> {
     pub scenario: &'a [Option<u32>],
 }
 
+/// One sampled baseline, scoped to sweeps of that same root and inputs.
+/// A short list per absolute world bounds memory independently of fold length.
+pub struct SweepBank(Vec<std::sync::Mutex<Vec<Saved>>>);
+
+struct Saved {
+    code: CodeId,
+    day: Option<i64>,
+    value: Num,
+}
+
+impl SweepBank {
+    pub fn new(worlds: usize) -> Self {
+        Self((0..worlds).map(|_| Default::default()).collect())
+    }
+}
+
 /// Implemented by the inference engine.
 pub trait Engine: Sync {
+    /// Only the unscaled baseline writes. Trials share its completed rows.
+    fn sweep_bank(&self) -> Option<&SweepBank> {
+        None
+    }
     /// `scenario` lists the member chosen on each axis so far.
     fn ask(&self, query: Query<'_>, scenario: &[Option<u32>], scales: &Scales) -> Run<Val>;
     fn fit(&self, fit: Fit<'_>) -> Run<Arc<Dist>>;
@@ -616,6 +636,11 @@ impl<'p> Machine<'p> {
         }
     }
 
+    fn take_shared(&mut self, count: usize) -> Run<Arc<[Val]>> {
+        let at = self.stack.len().checked_sub(count).ok_or_else(|| broken("a short stack"))?;
+        Ok(self.stack.drain(at..).collect())
+    }
+
     fn take(&mut self, count: usize) -> Run<Vec<Val>> {
         let at = self.stack.len().checked_sub(count).ok_or_else(|| broken("a short stack"))?;
         Ok(self.stack.split_off(at))
@@ -637,6 +662,29 @@ impl<'p> Machine<'p> {
             self.stack[base + capture.inner.index()] = value;
         }
         self.execute(code, base)
+    }
+
+    fn sweep_slot(
+        &self,
+        code: CodeId,
+        args: &[Val],
+    ) -> Option<(&'p std::sync::Mutex<Vec<Saved>>, Option<i64>)> {
+        let bank = self.engine.sweep_bank()?;
+        let facts = &self.program.facts[code.index()];
+        if facts.needs_replay
+            || self.trace.is_some()
+            || self.watch.is_some()
+            || self.inputs.mode != Mode::Sampled
+            || self.scales.iter().any(|(id, _)| facts.marks.contains(&id.0))
+        {
+            return None;
+        }
+        let day = match args {
+            [] => None,
+            [Val::Date(d)] => Some(*d),
+            _ => return None,
+        };
+        Some((bank.0.get(self.world as usize)?, day))
     }
 
     fn enter_call(&mut self, code: CodeId) -> Run<Val> {
@@ -669,7 +717,30 @@ impl<'p> Machine<'p> {
         let outer = self.scope;
         let start = self.beliefs().len();
         self.new_scope();
-        let result = self.execute(code, base)?;
+        let slot = self.sweep_slot(code, &args);
+        let saved = slot.and_then(|(rows, day)| {
+            if self.scales.is_empty() {
+                return None;
+            }
+            let rows = rows.lock().ok()?;
+            rows.iter().find(|r| r.code == code && r.day == day).map(|r| r.value)
+        });
+        let result = if let Some(value) = saved {
+            self.stack.truncate(base);
+            Val::Num(value)
+        } else {
+            let value = self.execute(code, base)?;
+            if self.scales.is_empty()
+                && let Some((rows, day)) = slot
+                && let Val::Num(n) = &value
+                && let Ok(mut rows) = rows.lock()
+                && rows.len() < 64
+                && !rows.iter().any(|r| r.code == code && r.day == day)
+            {
+                rows.push(Saved { code, day, value: *n });
+            }
+            value
+        };
         self.scope = outer;
         let beliefs = self.beliefs()[start..].to_vec();
         // This result stands for every call made on the way to it.
@@ -695,6 +766,16 @@ impl<'p> Machine<'p> {
         while let Some(op) = code.ops.get(at) {
             at += 1;
             match op {
+                Op::Const(index)
+                    if self.inputs.mode == Mode::Sampled
+                        && matches!(
+                            code.ops.get(at),
+                            Some(Op::Binary(_, Domain::Open | Domain::Real))
+                        )
+                        && let Some(x) = program.real[index.index()] =>
+                {
+                    self.stack.push(Val::Num(Num::Real(x)));
+                }
                 Op::Jump(to) => at = *to as usize,
                 Op::JumpUnless(to) => {
                     if !self.truth()? {
@@ -739,11 +820,11 @@ impl<'p> Machine<'p> {
                     .ok_or_else(|| broken("a record without that field"))?,
                 _ => return Err(broken("a field of something else")),
             },
-            Op::Product { count, .. } => Val::Product(self.take(*count as usize)?.into()),
-            Op::List(count) => Val::List(self.take(*count as usize)?.into()),
+            Op::Product { count, .. } => Val::Product(self.take_shared(*count as usize)?),
+            Op::List(count) => Val::List(self.take_shared(*count as usize)?),
             Op::Variant { tag, count: 0 } => Val::Variant(*tag, None),
             Op::Variant { tag, count } => {
-                Val::Variant(*tag, Some(self.take(*count as usize)?.into()))
+                Val::Variant(*tag, Some(self.take_shared(*count as usize)?))
             }
             Op::Unpack(parts) => {
                 let whole = self.pop()?;
@@ -1545,8 +1626,14 @@ impl<'p> Machine<'p> {
             | Pure::Weekday
             | Pure::Months
             | Pure::Concat => {
-                let args = self.take(op.operands() as usize)?;
-                functions::apply(op, &args, mode)?
+                let at = self
+                    .stack
+                    .len()
+                    .checked_sub(op.operands() as usize)
+                    .ok_or_else(|| broken("a short stack"))?;
+                let value = functions::apply(op, &self.stack[at..], mode)?;
+                self.stack.truncate(at);
+                value
             }
         })
     }

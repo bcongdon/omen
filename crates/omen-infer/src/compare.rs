@@ -36,10 +36,9 @@ pub struct Table {
     pub weights: Vec<Column>,
     /// By candidate. EDT has one column of natural outcomes.
     pub values: Vec<Column>,
-    /// Distinct views met, in order of first use.
+    /// EDT only, distinct views in order of first use.
     pub views: Vec<Val>,
-    /// The view of each world, by index, or [`SKIPPED`]. Empty when it depends
-    /// on the candidate.
+    /// EDT only, each world's view index or [`SKIPPED`].
     pub view: Vec<u32>,
     /// EDT: for each view, whether each world acted as each candidate would.
     agrees: Vec<Vec<bool>>,
@@ -216,7 +215,10 @@ impl Engine<'_> {
             Theory::Fdt if comparison.shadows.is_empty() => Theory::Cdt,
             theory => theory,
         };
-        let plans: Vec<&Plan> = candidates.iter().map(|c| &c.plan).collect();
+        let plans: Vec<Option<&Plan>> = match theory {
+            Theory::Edt => vec![None],
+            _ => candidates.iter().map(|c| Some(&c.plan)).collect(),
+        };
         let setup = Setup { scales: Some(scales.clone()), beliefs: true };
         let found = self.population(&cells, &setup, |machine, _| {
             let mut row =
@@ -224,12 +226,7 @@ impl Engine<'_> {
             // CDT reruns only for actions not tried yet in this world.
             let mut tried: Vec<(Val, usize)> = Vec::new();
             let mut skipped = false;
-            let natural = [None];
-            let runs: Vec<Option<&Plan>> = match theory {
-                Theory::Edt => natural.to_vec(),
-                _ => plans.iter().map(|p| Some(*p)).collect(),
-            };
-            for (index, plan) in runs.into_iter().enumerate() {
+            for (index, plan) in plans.iter().copied().enumerate() {
                 let again = |runs: &[Outcome], from: usize| copy(&runs[from]);
                 if theory == Theory::Cdt && index > 0 {
                     if skipped {
@@ -265,7 +262,9 @@ impl Engine<'_> {
                 });
                 match acted {
                     Some((view, action)) => {
-                        tried.push((action.clone(), index));
+                        if theory == Theory::Cdt && plans.len() > 1 {
+                            tried.push((action.clone(), index));
+                        }
                         row.decided.get_or_insert((view, action));
                     }
                     None => skipped = theory == Theory::Cdt,
@@ -297,7 +296,7 @@ impl Engine<'_> {
         let (mut weights, mut values) = (columns(), columns());
         let mut reached = vec![0.0; runs];
         let mut views: Vec<Val> = Vec::new();
-        let mut view = Vec::with_capacity(items.len());
+        let mut view = Vec::new();
         let mut acts: Vec<Option<Val>> = Vec::new();
         let mut beliefs = Vec::with_capacity(items.len());
         for (index, row) in items.into_iter().enumerate() {
@@ -309,25 +308,25 @@ impl Engine<'_> {
                 weights[run].push(weight)?;
                 values[run].push(outcome.value)?;
             }
-            match row.decided {
-                Some((seen, action)) => {
-                    let known = views.iter().position(|v| *v == seen).unwrap_or_else(|| {
-                        views.push(seen);
-                        views.len() - 1
-                    });
-                    view.push(known as u32);
-                    acts.push((theory == Theory::Edt).then_some(action));
-                }
-                None => {
-                    view.push(SKIPPED);
-                    acts.push(None);
+            if theory == Theory::Edt {
+                match row.decided {
+                    Some((seen, action)) => {
+                        let known = views.iter().position(|v| *v == seen).unwrap_or_else(|| {
+                            views.push(seen);
+                            views.len() - 1
+                        });
+                        view.push(known as u32);
+                        acts.push(Some(action));
+                    }
+                    None => {
+                        view.push(SKIPPED);
+                        acts.push(None);
+                    }
                 }
             }
             beliefs.push(row.beliefs);
         }
-        if theory == Theory::Fdt {
-            view.clear();
-        }
+
         let mut agrees = Vec::new();
         if theory == Theory::Edt {
             let mut machine = self.outside(scales);

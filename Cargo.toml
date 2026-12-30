@@ -35,6 +35,11 @@ omen-mir = { path = "crates/omen-mir" }
 omen-vm = { path = "crates/omen-vm" }
 omen-infer = { path = "crates/omen-infer" }
 
+# Measured against the corpus on Apple M1, including native/WASM byte parity.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
 # Tests and debug builds simulate many thousands of worlds.
 [profile.dev.package]
 blake3 = { opt-level = 3 }

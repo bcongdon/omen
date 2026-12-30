@@ -5,7 +5,7 @@
 
 use crate::calc::mean_error;
 use crate::compare::{Laws, Study};
-use crate::engine::{Beliefs, Engine, REPLICATE_GRAIN, Scenario, Shared, parallel};
+use crate::engine::{Beliefs, Engine, REPLICATE_GRAIN, Scenario, parallel};
 use crate::report::{Flip, Leverage, Sweep, Variance};
 use crate::run::{Reporter, counts, no_scales};
 use omen_mir::{Op, Rank, SourceId, SourceKind, Theory};
@@ -315,12 +315,13 @@ fn evpi(
         let counts = counts(seed, &name, index, worlds);
         known.iter().map(|b| gain(b, &weights, &scores, Some(&counts))).collect::<Vec<_>>()
     };
-    let draws: Vec<Vec<f64>> = parallel(REPLICATES, REPLICATE_GRAIN, |from, to| {
-        (from..to).map(replicate).collect::<Vec<_>>()
-    })
-    .into_iter()
-    .flatten()
-    .collect();
+    let draws: Vec<Vec<f64>> =
+        parallel(if known.is_empty() { 0 } else { REPLICATES }, REPLICATE_GRAIN, |from, to| {
+            (from..to).map(replicate).collect::<Vec<_>>()
+        })
+        .into_iter()
+        .flatten()
+        .collect();
     let total: f64 = weights.iter().sum();
     let mean = mean_error(&weights, scores[best]).0;
     let square = weights.iter().zip(scores[best]).map(|(w, y)| w * (y - mean).powi(2));
@@ -439,8 +440,36 @@ fn sweeps(
 ) -> Vec<Leverage> {
     let session = reporter.session;
     let worlds = session.settings.worlds.min(SWEEP_WORLDS);
+    let constants = constants(reporter, factors);
+    let mut jobs = Vec::new();
+    let mut rows = Vec::new();
+    for (index, id) in constants.into_iter().enumerate() {
+        let mut row = blank(reporter, stratum, ledger(reporter, id), unit);
+        let reason = if session.settings.no_sweeps {
+            Some("disabled by request")
+        } else if index >= SWEEPS {
+            Some("over the 32-constant cap")
+        } else if let Some((value, schema)) =
+            session.compiled.constant(id).filter(|(v, _)| *v != Rational::ZERO)
+        {
+            if best.is_some() {
+                jobs.push((index, id, value, schema));
+                None
+            } else {
+                Some("the run certifies no best action")
+            }
+        } else {
+            Some("not a constant with multiples")
+        };
+        row.sweep = reason.map(skipped);
+        rows.push(row);
+    }
+    if jobs.is_empty() {
+        return rows;
+    }
+    let bank = Arc::new(omen_vm::SweepBank::new(worlds as usize));
     let run = |scales: Scales| -> Result<Choice, String> {
-        let shared = Shared::default();
+        let shared = reporter.engine.shared.for_sweep(&bank);
         let engine = Engine::new(&session.program, &session.inputs, worlds, &shared);
         let fault = |fault: Box<omen_vm::Fault>| fault.code.as_str().to_string();
         let (value, _) = engine.once(code, cell, &scales).map_err(fault)?;
@@ -449,32 +478,40 @@ fn sweeps(
         let best = study.certified().map_err(fault)?;
         Ok(choice(&study, best))
     };
-    let constants = constants(reporter, factors);
-    let mut unswept = None;
-    let mut rows = Vec::new();
-    for (index, id) in constants.into_iter().enumerate() {
-        let mut row = blank(reporter, stratum, ledger(reporter, id), unit);
-        let constant = session.compiled.constant(id).filter(|(value, _)| *value != Rational::ZERO);
-        row.sweep = Some(match (constant, best) {
-            _ if session.settings.no_sweeps => skipped("disabled by request"),
-            _ if index >= SWEEPS => skipped("over the 32-constant cap"),
-            (None, _) => skipped("not a constant with multiples"),
-            (_, None) => skipped("the run certifies no best action"),
-            (Some((value, schema)), Some(best)) => {
-                // A smaller sample may already disagree, and then its flips
-                // mean nothing.
-                let baseline = unswept.get_or_insert_with(|| run(no_scales()));
-                let moved = |factor| run(Arc::from([(id, factor)]));
-                let (found, flips) = sweep(value, &schema, best, baseline, &moved);
-                row.flips = flips;
-                Sweep { worlds, ..found }
-            }
+    let best = best.expect("only a certified choice has sweep jobs");
+    let baseline = run(no_scales());
+    // Each direction starts at its own factor and advances independently.
+    // Keep the lower path first even if the upper path completes first.
+    let steady = baseline.as_ref().is_ok_and(|other| other.0 == best.0);
+    let count = if steady { 2 * jobs.len() } else { 0 };
+    let paths = parallel(count, 1, |from, to| {
+        (from..to)
+            .map(|n| {
+                let (_, id, value, schema) = &jobs[n / 2];
+                let moved = |factor| run(Arc::from([(*id, factor)]));
+                flips(*value, schema, best, &moved, n % 2..n % 2 + 1)
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut paths = paths.into_iter().flatten();
+    for (index, id, _, _) in jobs {
+        let (found, flips) = sweep(best, &baseline, || {
+            let mut low = paths.next().expect("lower path");
+            let high = paths.next().expect("upper path");
+            low.flips.extend(high.flips);
+            low.flips.sort_by(|a, b| a.lo.total_cmp(&b.lo));
+            low.range = (low.range.0.min(high.range.0), low.range.1.max(high.range.1));
+            low.failed = low.failed.or(high.failed);
+            low
         });
-        let reflect = session.program.module.sources[id.index()].kind == SourceKind::Preference;
-        if reflect && !row.flips.is_empty() {
+        let row = &mut rows[index];
+        row.sweep = Some(Sweep { worlds, ..found });
+        row.flips = flips;
+        if session.program.module.sources[id.index()].kind == SourceKind::Preference
+            && !row.flips.is_empty()
+        {
             row.action = "Reflect".into();
         }
-        rows.push(row);
     }
     rows
 }
@@ -486,11 +523,9 @@ fn skipped(reason: &str) -> Sweep {
 
 /// What one constant's sweep amounts to. `worlds` is left for the caller.
 fn sweep(
-    value: Rational,
-    schema: &str,
     best: &Choice,
     baseline: &Result<Choice, String>,
-    choose: &Choose<'_>,
+    run: impl FnOnce() -> Swept,
 ) -> (Sweep, Vec<Flip>) {
     let untested = |status: &str, reason: String| {
         let (status, reason) = (status.into(), Some(reason));
@@ -504,7 +539,7 @@ fn sweep(
         }
         Ok(_) => {}
     }
-    let found = flips(value, schema, best, choose);
+    let found = run();
     let status = match &found.failed {
         Some(_) => "failed",
         None if found.flips.is_empty() => "stable",
@@ -523,7 +558,13 @@ struct Swept {
     failed: Option<String>,
 }
 
-fn flips(value: Rational, schema: &str, best: &Choice, choose: &Choose<'_>) -> Swept {
+fn flips(
+    value: Rational,
+    schema: &str,
+    best: &Choice,
+    choose: &Choose<'_>,
+    paths: std::ops::Range<usize>,
+) -> Swept {
     let ratio = |n: i64, d: i128| Rational::new(i128::from(n), d);
     let whole = schema == "Int";
     let point = |factor: Rational| -> Option<Rational> {
@@ -545,7 +586,8 @@ fn flips(value: Rational, schema: &str, best: &Choice, choose: &Choose<'_>) -> S
             None
         }
     };
-    for path in [[ratio(4, 5), ratio(1, 2)], [ratio(5, 4), ratio(2, 1)]] {
+    let directions = [[ratio(4, 5), ratio(1, 2)], [ratio(5, 4), ratio(2, 1)]];
+    for &path in &directions[paths] {
         let mut near = Rational::ONE;
         for factor in path.into_iter().flatten().filter_map(point) {
             let Some(other) = at(factor) else { break };
@@ -639,10 +681,10 @@ mod tests {
     fn flips_bracket_the_change() {
         // The choice changes at a value of 13.
         let choose = |factor: Rational| Ok(pick(factor.to_f64() * 10.0 > 13.0));
-        let found = flips(Rational::int(10), "Rat", &pick(false), &choose);
+        let found = flips(Rational::int(10), "Rat", &pick(false), &choose, 0..2);
         let [flip] = found.flips.as_slice() else { panic!("{:?}", found.flips) };
         assert!(flip.lo <= 13.0 && 13.0 < flip.hi && flip.hi - flip.lo < 0.5, "{flip:?}");
-        let found = flips(Rational::int(10), "Int", &pick(false), &choose);
+        let found = flips(Rational::int(10), "Int", &pick(false), &choose, 0..2);
         assert_eq!((found.flips[0].lo, found.flips[0].hi), (13.0, 14.0));
     }
 
@@ -651,7 +693,8 @@ mod tests {
         let ten = Rational::int(10);
         let same = |_| Ok(pick(false));
         let run = |baseline: Result<Choice, String>, choose: &Choose<'_>| {
-            let (found, _) = sweep(ten, "Rat", &pick(false), &baseline, choose);
+            let (found, _) =
+                sweep(&pick(false), &baseline, || flips(ten, "Rat", &pick(false), choose, 0..2));
             (found.status, found.reason, found.lo, found.hi)
         };
         let stable = ("stable".to_string(), None, Some(0.5), Some(2.0));
@@ -666,7 +709,9 @@ mod tests {
             f if f > 1.0 => Err("E-NUMERIC".to_string()),
             f => Ok(pick(f < 0.7)),
         };
-        let (found, flips) = sweep(ten, "Rat", &pick(false), &Ok(pick(false)), &broken);
+        let (found, flips) = sweep(&pick(false), &Ok(pick(false)), || {
+            flips(ten, "Rat", &pick(false), &broken, 0..2)
+        });
         assert_eq!((&*found.status, found.reason.as_deref()), ("failed", Some("E-NUMERIC")));
         assert_eq!((flips.len(), found.hi), (1, Some(1.0)));
     }
