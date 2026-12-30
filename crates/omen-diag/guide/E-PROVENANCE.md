@@ -1,7 +1,7 @@
 # E-PROVENANCE: a number has no stated source, or breaks a source contract
 
 Empirical magnitudes need `fact`, `guess`, `preference` or calibrated data, including
-inside distributions. Exempt: 0, 1, 2, pi, EULER, unit identities such as `1.Share`, type
+inside distributions. Exempt: 0, 1, 2, pi, EULER, unit identities such as `1.Seat`, type
 indices, definitional conversions, calendar dates and `assert_eq` expected values.
 
 ```omn-fragment

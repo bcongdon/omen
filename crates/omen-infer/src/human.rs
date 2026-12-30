@@ -274,7 +274,7 @@ fn worth_learning(all: &[Leverage], ranking: &Ranking, names: &Names) -> Option<
 /// Units that read as one after a number.
 fn unit(unit: &str) -> String {
     let plain = matches!(unit, "" | "1" | "Int" | "Rat" | "Real" | "Number" | "Bool");
-    if plain || unit.starts_with("Prob") { String::new() } else { format!(" {unit}") }
+    if plain || unit == "Prob" { String::new() } else { format!(" {unit}") }
 }
 
 fn verdict(report: &RunReport, ranking: &Ranking) -> String {

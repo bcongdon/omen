@@ -267,7 +267,7 @@ report r = fold(weekdays(start, end, [Mon, Thu]), 0, |n, day| {
 
 // ---- the verifier ----------------------------------------------------------
 
-const RESOURCES: &str = "linear struct Lot { shares: Share, basis: USD }
+const RESOURCES: &str = "unit Share; linear struct Lot { shares: Share, basis: USD }
 fn grant() -> Lot { Lot { shares: 1.Share, basis: 2.USD } }
 fn sell(l: Lot) -> USD { let Lot { shares, basis } = l; shares * (2.USD / 1.Share) - basis }
 fn use_it(late: Bool) -> USD {

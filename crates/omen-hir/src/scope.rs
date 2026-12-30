@@ -73,7 +73,7 @@ impl Want {
             Want::Value => true,
             Want::Type => kind.is_type(),
             // An alias may expand to a unit. The type checker decides.
-            Want::Unit => kind == SymbolKind::Alias,
+            Want::Unit => matches!(kind, SymbolKind::Unit | SymbolKind::Alias),
             Want::Policy => kind == SymbolKind::Policy,
             Want::Hook => kind == SymbolKind::Data,
             Want::Constructor => kind == SymbolKind::Variant,
@@ -134,6 +134,7 @@ impl<'a> Context<'a> {
                     ItemKind::Data { name, .. } => (name, SymbolKind::Data),
                     ItemKind::Let { name, .. } => (name, SymbolKind::Const),
                     ItemKind::Type { name, .. } => (name, SymbolKind::Alias),
+                    ItemKind::Unit { name, .. } => (name, SymbolKind::Unit),
                     ItemKind::Struct { name, .. } => (name, SymbolKind::Struct),
                     ItemKind::Enum { name, .. } => (name, SymbolKind::Enum),
                     ItemKind::Fn(f) => (&f.name, SymbolKind::Fn),
@@ -404,8 +405,11 @@ impl<'a> Context<'a> {
             let units = Builtin::all().filter(|b| b.kind() == BuiltinKind::Unit).map(Builtin::name);
             let units = units.collect::<Vec<_>>().join(", ");
             diagnostic = diagnostic
-                .help(format!("Edition 0 has these units: {units}."))
+                .help(format!("Declare it: `unit {};`. The prelude has {units}.", first.name))
                 .context("units", units);
+        } else if want == Want::Type && near.is_empty() {
+            diagnostic = diagnostic
+                .help(format!("If it is a unit of measure, declare it: `unit {};`.", first.name));
         }
         let diagnostic = self.with_candidates(diagnostic, module, first.span, near);
         self.diagnostics.push(diagnostic);

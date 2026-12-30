@@ -170,6 +170,55 @@ impl<'c, 'a> Lower<'c, 'a> {
         Definition::Alias { params: self.type_params.clone(), ty, predicate }
     }
 
+    pub fn unit(&mut self, value: &Option<ast::Expr>) -> Definition {
+        let value = value.as_ref().map(|value| self.unit_parts(value));
+        Definition::Unit { value }
+    }
+
+    /// The factors of a unit written with `*` and `/`, left to right.
+    fn unit_parts(&mut self, expr: &ast::Expr) -> Vec<UnitPart> {
+        let mut parts = Vec::new();
+        self.unit_factor(expr, UnitOp::Mul, &mut parts);
+        parts
+    }
+
+    fn unit_factor(&mut self, expr: &ast::Expr, op: UnitOp, out: &mut Vec<UnitPart>) {
+        let kind = match &expr.kind {
+            ast::ExprKind::Paren(inner) => return self.unit_factor(inner, op, out),
+            ast::ExprKind::Binary { op: found, lhs, rhs, .. }
+                if matches!(found, ast::BinaryOp::Mul | ast::BinaryOp::Div) =>
+            {
+                self.unit_factor(lhs, op, out);
+                let same = *found == ast::BinaryOp::Mul;
+                let right = match (op, same) {
+                    (UnitOp::Mul, true) | (UnitOp::Div, false) => UnitOp::Mul,
+                    _ => UnitOp::Div,
+                };
+                return self.unit_factor(rhs, right, out);
+            }
+            ast::ExprKind::Number(number) if number.unit.is_none() => {
+                UnitPartKind::Number(number.text.clone())
+            }
+            ast::ExprKind::Path(path) => match self.find(path, Want::Unit) {
+                None => UnitPartKind::Unit(TypeHead::Error),
+                Some((Found::Symbol(id), used))
+                    if used == path.segments.len()
+                        && matches!(self.cx.kind(id), SymbolKind::Unit | SymbolKind::Alias) =>
+                {
+                    UnitPartKind::Unit(TypeHead::Symbol(id))
+                }
+                Some((Found::Builtin(b), used))
+                    if used == path.segments.len() && b.kind() == BuiltinKind::Unit =>
+                {
+                    UnitPartKind::Unit(TypeHead::Builtin(b))
+                }
+                Some(_) => UnitPartKind::Other,
+            },
+            _ => UnitPartKind::Other,
+        };
+        out.push(UnitPart { op, kind, span: expr.span });
+    }
+
     pub fn structure(&mut self, usage: Usage, fields: &[ast::Field]) -> Definition {
         self.unique(fields.iter().map(|f| &f.name), "this struct");
         let fields = fields
@@ -481,13 +530,10 @@ impl<'c, 'a> Lower<'c, 'a> {
             ast::ExprKind::Path(path) => return self.value_path(path, site),
             ast::ExprKind::Number(number) => ExprKind::Number {
                 text: number.text.clone(),
-                unit: number.unit.as_ref().map(|unit| {
-                    let path = Path { segments: vec![unit.clone()], span: unit.span };
-                    match self.find_exact(&path, Want::Unit) {
-                        Some(Found::Symbol(id)) => TypeHead::Symbol(id),
-                        Some(Found::Builtin(unit)) => TypeHead::Builtin(unit),
-                        None => TypeHead::Error,
-                    }
+                unit: number.unit.as_ref().map(|unit| match self.find_exact(unit, Want::Unit) {
+                    Some(Found::Symbol(id)) => TypeHead::Symbol(id),
+                    Some(Found::Builtin(unit)) => TypeHead::Builtin(unit),
+                    None => TypeHead::Error,
                 }),
             },
             ast::ExprKind::Str(text) => ExprKind::Str(text.value.clone()),
@@ -578,7 +624,15 @@ impl<'c, 'a> Lower<'c, 'a> {
                 epoch: boxed(self.expr("epoch", epoch)),
             },
             ast::ExprKind::Call { callee, args } => {
-                let callee = self.expr("callee", callee);
+                let mut callee = self.expr("callee", callee);
+                if matches!(callee.kind, ExprKind::Builtin(b) if b.name() == "convert")
+                    && let [value, unit] = args.as_slice()
+                {
+                    callee.kind = ExprKind::Convert(self.unit_parts(unit));
+                    let args = vec![self.expr("arg0", value)];
+                    let kind = ExprKind::Call { callee: boxed(callee), args };
+                    return Expr { kind, site, span };
+                }
                 // `compare_actions(R, P, e)` names its sites as `under(CDT, R, P, e)` does.
                 let first = match callee.kind {
                     ExprKind::Builtin(b) if b.name() == "compare_actions" => 1,

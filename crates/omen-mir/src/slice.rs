@@ -137,8 +137,6 @@ fn pure(op: Pure) -> Option<u8> {
         Pure::Before => 5,
         Pure::NotAfter => 6,
         Pure::LaterDate => 7,
-        Pure::WeeksToDays => 8,
-        Pure::DaysToWeeks => 9,
         Pure::AfterTax => 10,
         Pure::Weekdays => 11,
         Pure::By => 12,

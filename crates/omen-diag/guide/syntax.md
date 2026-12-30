@@ -14,7 +14,8 @@ let rate: Prob = guess(0.5, "why");   // pure module constant; type optional
 facts "citation" { let fee = 35.USD; }        // also guesses "why", preferences "why"
 type Name<A> = Type where predicate;  // <..> and where are optional; `self` in where
 struct Point { x: Int, y: Int }
-linear struct Lot { shares: Share }   // or: affine struct
+unit Seat;                            // unit kWh = 1000 * Wh;  unit Fare = USD / Seat;
+linear struct Lot { seats: Seat }     // or: affine struct
 enum Shape { Dot, Box(Int, Int) }     // variants share the module namespace
 fn f(a: Int) -> Int / {Fact} introduces {Fact} needs { Sample } { a }
 stochastic fn w(day: Date) -> Real { ar1("w", day, day, 0) }
@@ -27,14 +28,14 @@ check exact id { expr }               // modes: exact always possible estimate
 reject "E-LINEAR" { expr }
 ```
 
-`pub` may prefix data, let, type, struct, enum, fn, policy, sensor, credal and a group's `let`.
+`pub` may prefix data, let, type, unit, struct, enum, fn, policy, sensor, credal and a group's `let`.
 The contract `/ {Fact}`, `introduces` and `needs` are optional, in that order.
-Ends with `;`: import, data, let, type, require, provide, report, xray, each group `let`.
+Ends with `;`: import, data, let, type, unit, require, provide, report, xray, each group `let`.
 No `;`: struct, enum, fn, policy, sensor, credal, group, check, reject.
 
 ## Types
 
-`Name`, `mod.Name`, `Name<T, 3, 1/Year>`, unit products and quotients (`USD/Share`),
+`Name`, `mod.Name`, `Name<T, 3, 1/Year>`, unit products and quotients (`USD/Seat`),
 optional epoch `@ atom` and source contract `/ {Fact}`, in that order:
 `Bool @ hidden`, `Prob / {Fact}`. `hidden` is only for types.
 
@@ -57,7 +58,7 @@ fn total(items: List<Int>) -> Int {
 
 ```omn-fragment
 12   0.5   "text"   true   false   ()      // Int, decimal, String, Bool, Unit
-1000000.USD   14.Days   1.Share            // contiguous unit suffix
+1000000.USD   14.Days   5.energy.MWh       // contiguous unit suffix, with its module
 (a)   (a, b)   [a, b]   Point { x: 1, y: 2 }
 Point { ..p, y: 3 }                       // copy p, replace y; not for linear structs
 a.field   f(a, b)   xs[i]   -a   !a   { let x = 1; x }

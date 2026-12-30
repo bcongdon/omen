@@ -94,6 +94,7 @@ impl Gen {
         let value = match ty {
             Ty::Usd => Rat::new(1 + self.rng.below(40) as i64, *self.rng.pick(&[1, 1, 2, 4])),
             Ty::Share => Rat::int(1 + self.rng.below(5) as i64),
+            Ty::Case => Rat::new(1 + self.rng.below(5) as i64, *self.rng.pick(&[1, 1, 2, 4])),
             Ty::Price => Rat::new(1 + self.rng.below(9) as i64, *self.rng.pick(&[1, 2])),
             Ty::Int => Rat::int(self.rng.below(3) as i64),
             _ => Rat::new(1 + self.rng.below(12) as i64, *self.rng.pick(&[1, 1, 2, 3, 7])),
@@ -290,7 +291,7 @@ impl Gen {
             }
             // Sums of bare literals fold into numbers that need a source.
             Ty::Int => self.number(ty),
-            Ty::Rat | Ty::Usd | Ty::Share | Ty::Price => {
+            Ty::Rat | Ty::Usd | Ty::Share | Ty::Case | Ty::Price => {
                 if self.rng.chance(12) {
                     bx(ty.clone(), Kind::Small(0))
                 } else {
@@ -330,10 +331,15 @@ impl Gen {
             0 => Ty::Opt(Box::new(self.rng.pick(&simple).clone())),
             1 => Ty::Tup(vec![self.rng.pick(&simple).clone(), self.rng.pick(&simple).clone()]),
             2 => Ty::Rec,
-            3 => Ty::Share,
+            3 => self.count_ty(),
             4 if self.program.policy.is_some() => Ty::Act,
             _ => self.rng.pick(&simple).clone(),
         }
+    }
+
+    /// One of the two units that count the same thing.
+    fn count_ty(&mut self) -> Ty {
+        if self.rng.chance(50) { Ty::Share } else { Ty::Case }
     }
 
     /// A pattern that always matches, with the names it binds.
@@ -433,7 +439,7 @@ impl Gen {
     }
 
     fn item_ty(&mut self) -> Ty {
-        self.rng.pick(&[Ty::Bool, Ty::Int, Ty::Rat, Ty::Usd, Ty::Rec]).clone()
+        self.rng.pick(&[Ty::Bool, Ty::Int, Ty::Rat, Ty::Usd, Ty::Rec, Ty::Case]).clone()
     }
 
     /// A module list of this type, written with constants.
@@ -732,8 +738,14 @@ impl Gen {
                     let t = self.rng.pick(&[Ty::Int, Ty::Rat, Ty::Usd]).clone();
                     let ops = [Bin::Lt, Bin::Le, Bin::Gt, Bin::Ge, Bin::Eq, Bin::Ne];
                     let op = *self.rng.pick(&ops);
+                    // Counts compare across their two units.
+                    let (t, u) = if self.rng.chance(25) {
+                        (self.count_ty(), self.count_ty())
+                    } else {
+                        (t.clone(), t)
+                    };
                     let a = self.expr(&t, d, scope);
-                    let b = self.expr(&t, d, scope);
+                    let b = self.expr(&u, d, scope);
                     bx(Ty::Bool, Kind::Bin(op, a, b))
                 }
             },
@@ -753,9 +765,17 @@ impl Gen {
                     bx(ty.clone(), Kind::Bin(Bin::Div, a, b))
                 }
                 3 if *ty == Ty::Usd => {
-                    let a = self.expr(&Ty::Share, d, scope);
+                    let count = self.count_ty();
+                    let a = self.expr(&count, d, scope);
                     let b = self.expr(&Ty::Price, d, scope);
+                    let (a, b) = if self.rng.chance(50) { (a, b) } else { (b, a) };
                     bx(Ty::Usd, Kind::Bin(Bin::Mul, a, b))
+                }
+                3 if self.rng.chance(50) => {
+                    let (above, below) = (self.count_ty(), self.count_ty());
+                    let a = self.expr(&above, d, scope);
+                    let b = self.number(&below);
+                    bx(Ty::Rat, Kind::Bin(Bin::Div, a, b))
                 }
                 3 | 4 if *ty == Ty::Usd => {
                     let rec = self.expr(&Ty::Rec, d, scope);
@@ -774,10 +794,16 @@ impl Gen {
                 let b = self.expr(ty, d, scope);
                 bx(Ty::Int, Kind::Bin(op, a, b))
             }
-            Ty::Share => {
+            Ty::Share | Ty::Case => {
+                let other = self.count_ty();
+                if self.rng.chance(30) {
+                    let a = self.expr(&other, d, scope);
+                    return bx(ty.clone(), Kind::Convert(a));
+                }
+                let op = *self.rng.pick(&[Bin::Add, Bin::Sub, Bin::Max, Bin::Min]);
                 let a = self.expr(ty, d, scope);
-                let b = self.expr(ty, d, scope);
-                bx(Ty::Share, Kind::Bin(Bin::Add, a, b))
+                let b = self.expr(&other, d, scope);
+                bx(ty.clone(), Kind::Bin(op, a, b))
             }
             Ty::Opt(inner) if self.rng.chance(30) => self.get(inner, d, scope),
             Ty::Opt(inner) if self.rng.chance(70) => {
@@ -805,7 +831,8 @@ impl Gen {
             let public = self.rng.chance(30);
             let params: Vec<(String, Ty)> = (0..self.rng.below(3))
                 .map(|_| {
-                    let ty = self.rng.pick(&[Ty::Bool, Ty::Rat, Ty::Usd, Ty::Int]).clone();
+                    let choices = [Ty::Bool, Ty::Rat, Ty::Usd, Ty::Int, Ty::Case];
+                    let ty = self.rng.pick(&choices).clone();
                     (self.fresh(), ty)
                 })
                 .collect();

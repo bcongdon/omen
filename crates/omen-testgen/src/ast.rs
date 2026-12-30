@@ -13,6 +13,8 @@ pub enum Ty {
     Rat,
     Usd,
     Share,
+    /// `unit Case = 12 * Share;`.
+    Case,
     /// `USD/Share`.
     Price,
     Color,
@@ -38,6 +40,7 @@ impl Ty {
             Ty::Rat => "Rat".into(),
             Ty::Usd => "USD".into(),
             Ty::Share => "Share".into(),
+            Ty::Case => "Case".into(),
             Ty::Price => "USD/Share".into(),
             Ty::Color => "Color".into(),
             Ty::Act => "Act".into(),
@@ -56,7 +59,7 @@ impl Ty {
         let kind = match self {
             Ty::Unit => Kind::Unit,
             Ty::Bool => Kind::Bool(false),
-            Ty::Int | Ty::Rat | Ty::Usd | Ty::Share | Ty::Price => Kind::Small(0),
+            Ty::Int | Ty::Rat | Ty::Usd | Ty::Share | Ty::Case | Ty::Price => Kind::Small(0),
             Ty::Color => Kind::Variant(COLORS[0]),
             Ty::Act => Kind::Variant(ACTS[0]),
             Ty::Opt(_) => Kind::None,
@@ -149,6 +152,8 @@ pub enum Kind {
     Not(Expr),
     Neg(Expr),
     Un(Un, Expr),
+    /// `convert(x, U)`, where `U` is the type of the node.
+    Convert(Expr),
     /// `pow(x, n)` with `n` written in place.
     Pow(Expr, u32),
     /// `sum` or `len` of a list, joined from two halves when `split` is inside it.
@@ -224,7 +229,7 @@ impl Expr {
     pub fn children(&self) -> Vec<&Expr> {
         match &*self.kind {
             Kind::Not(a) | Kind::Neg(a) | Kind::Some(a) | Kind::Field(a, _) => vec![a],
-            Kind::Un(_, a) | Kind::Pow(a, _) => vec![a],
+            Kind::Un(_, a) | Kind::Pow(a, _) | Kind::Convert(a) => vec![a],
             Kind::Observe(a) | Kind::Shadow(a) | Kind::Oracle(a) | Kind::Measure(_, a) => vec![a],
             Kind::Decide { view, .. } => vec![view],
             Kind::And(a, b) | Kind::Or(a, b) | Kind::Bin(_, a, b) => vec![a, b],
@@ -252,7 +257,7 @@ impl Expr {
     pub fn children_mut(&mut self) -> Vec<&mut Expr> {
         match &mut *self.kind {
             Kind::Not(a) | Kind::Neg(a) | Kind::Some(a) | Kind::Field(a, _) => vec![a],
-            Kind::Un(_, a) | Kind::Pow(a, _) => vec![a],
+            Kind::Un(_, a) | Kind::Pow(a, _) | Kind::Convert(a) => vec![a],
             Kind::Observe(a) | Kind::Shadow(a) | Kind::Oracle(a) | Kind::Measure(_, a) => vec![a],
             Kind::Decide { view, .. } => vec![view],
             Kind::And(a, b) | Kind::Or(a, b) | Kind::Bin(_, a, b) => vec![a, b],
@@ -509,7 +514,7 @@ impl Program {
                 let _ = writeln!(s, "enum {} {{ {} }}", AXES[a].0, AXES[a].1[..*n].join(", "));
             }
         }
-        s.push_str("struct Rec { flag: Bool, cash: USD }\n");
+        s.push_str("unit Share;\nunit Case = 12 * Share;\nstruct Rec { flag: Bool, cash: USD }\n");
         if !self.consts.is_empty() {
             s.push_str("facts \"generated\" {\n");
         }
@@ -518,6 +523,7 @@ impl Program {
                 Ty::Rat if c.prob => ("Prob".to_string(), c.value.to_string()),
                 Ty::Usd => ("USD".to_string(), format!("{}.USD", c.value.decimal())),
                 Ty::Share => ("Share".to_string(), format!("{}.Share", c.value.decimal())),
+                Ty::Case => ("Case".to_string(), format!("{}.Case", c.value.decimal())),
                 Ty::Price => {
                     let value = format!("{}.USD / 1.Share", c.value.decimal());
                     ("USD/Share".to_string(), value)
@@ -663,6 +669,7 @@ impl Printer<'_> {
             Kind::Small(n) => match e.ty {
                 Ty::Usd => format!("{n}.USD"),
                 Ty::Share => format!("{n}.Share"),
+                Ty::Case => format!("{n}.Case"),
                 Ty::Price => format!("({n}.USD / 1.Share)"),
                 _ => n.to_string(),
             },
@@ -684,6 +691,7 @@ impl Printer<'_> {
                 };
                 format!("{name}({})", self.expr(a))
             }
+            Kind::Convert(a) => format!("convert({}, {})", self.expr(a), e.ty.print()),
             Kind::Pow(a, n) => format!("pow({}, {n})", self.expr(a)),
             Kind::List { len, items, split } => {
                 let list = if *split > 0 && *split < items.len() {

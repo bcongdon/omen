@@ -147,7 +147,7 @@ impl Body<'_, '_> {
         let x = self.numeric(arg);
         let Some((_, dim)) = x.ty.number() else { return self.env.info(Ty::Error) };
         let Some(half) = halved(&dim) else {
-            let shown = dim.show();
+            let shown = dim.show(self.env.hir);
             let message = format!("The square root of `{shown}` has no unit.");
             return self.report(Code::EUnit, arg.span, message, "an odd power", |d| {
                 d.context("found", shown.clone())

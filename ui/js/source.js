@@ -2,11 +2,11 @@
 // meaning; this file finds things to highlight, slide and lift.
 
 const TOKEN = /(\/\/[^\n]*)|("(?:[^"\\\n]|\\.)*"?)|(\d+(?:\.\d+)?)|([A-Za-z_][A-Za-z0-9_]*)|([^\sA-Za-z0-9_"]+?)/g;
-const KEYWORDS = new Set(('import as let fn pub stochastic policy struct linear enum data provide require report check reject xray ' +
+const KEYWORDS = new Set(('import as let fn pub stochastic policy struct linear enum unit data provide require report check reject xray ' +
   'facts sensor credal because needs introduces if else match return exact always possible estimate now latent').split(' '));
 const SOURCES = new Set(['fact', 'guess', 'preference', 'believe', 'update']);
 const EPISTEMIC = new Set(['sample', 'scenario', 'decide', 'shadow', 'measure', 'oracle', 'under', 'compare_actions', 'fold',
-  'expected', 'probability', 'by_scenario', 'assume_prior', 'hidden_at', 'ar1', 'by', 'reached']);
+  'expected', 'probability', 'convert', 'by_scenario', 'assume_prior', 'hidden_at', 'ar1', 'by', 'reached']);
 
 /** Tokens as [start, end, class]. Whitespace and plain names are omitted. */
 export function tokens(text) {
@@ -99,7 +99,7 @@ export function lens(text) {
   return { reports: found, added, text: `${text.replace(/\n?$/, '\n')}\n${added}\n` };
 }
 
-// `0.65`, `1/3`, `14.Days` or `200.USD / 1.Share`. Not `1/3.USD`, which divides by three dollars.
+// `0.65`, `1/3`, `14.Days` or `200.USD / 1.Seat`. Not `1/3.USD`, which divides by three dollars.
 const NUMBER = String.raw`^\s*(-?\s*\d+(?:\.\d+)?)`;
 const PLAIN = new RegExp(String.raw`${NUMBER}(\s*\/\s*\d+(?:\.\d+)?)?\s*$`);
 const MEASURED = new RegExp(String.raw`${NUMBER}\s*\.\s*([A-Za-z]\w*)(?:\s*\/\s*1(?:\.0+)?\s*\.\s*([A-Za-z]\w*))?\s*$`);

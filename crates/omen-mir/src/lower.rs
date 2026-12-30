@@ -687,7 +687,7 @@ impl<'t> Lower<'t> {
                 let site = self.site(expr);
                 self.emit(Op::Belief(block, site));
             }
-            ExprKind::Prim { op, args } => self.prim(*op, args),
+            ExprKind::Prim { op, args } => self.prim(*op, args, expr.site),
             ExprKind::Case { scrutinee, arms, origin } => {
                 if *origin != CaseOrigin::Match {
                     self.expr(scrutinee);
@@ -751,6 +751,7 @@ impl<'t> Lower<'t> {
                 self.emit(Op::Product { count: order.len() as u32, usage });
             }
             ExprKind::CheckedNarrow(_)
+            | ExprKind::Convert(_)
             | ExprKind::Lambda { .. }
             | ExprKind::Hole
             | ExprKind::Error => {
@@ -862,11 +863,36 @@ impl<'t> Lower<'t> {
 
     // ---- operations ---------------------------------------------------
 
-    fn prim(&mut self, op: Prim, args: &[Expr]) {
+    /// Evaluates operands, each on the scale that the operator works in.
+    fn operands(&mut self, args: &[Expr], site: hir::SiteId) {
+        let factors = self.table.scales.get(&site).copied();
+        for (index, arg) in args.iter().enumerate() {
+            self.expr(arg);
+            let factor = factors.and_then(|f| f.get(index).copied());
+            if let Some(factor) = factor {
+                let ty = self.table.ty(arg);
+                self.times(factor, ty.number().map_or(Domain::Open, |(dom, _)| domain(dom)));
+            }
+        }
+    }
+
+    /// Multiplies by an exact factor. Whole factors first and then a whole
+    /// divisor, so that binary64 rounds as little as the scale allows.
+    fn times(&mut self, factor: omen_types::Rational, dom: Domain) {
+        let whole = |n: i128| omen_types::Rational::new(n, 1).expect("part of a rational");
+        for (part, op) in [(factor.numerator(), Binary::Mul), (factor.denominator(), Binary::Div)] {
+            if part != 1 {
+                self.constant(Value::Number(whole(part)));
+                self.emit(Op::Binary(op, dom));
+            }
+        }
+    }
+
+    fn prim(&mut self, op: Prim, args: &[Expr], site: hir::SiteId) {
         if op == Prim::Index {
             return self.pure(args, Pure::At);
         }
-        self.all(args);
+        self.operands(args, site);
         let base = |l: &Self, i: usize| l.table.ty(&args[i]).base();
         let first = base(self, 0);
         // The wider operand decides how both are computed.
@@ -942,6 +968,7 @@ impl<'t> Lower<'t> {
                 let target = self.ty(&target);
                 self.emit(Op::Narrow(target));
             }
+            ExprKind::Convert(_) => self.operands(args, expr.site),
             ExprKind::Builtin(b) => self.builtin(*b, args, expr),
             _ => self.bug(self.home, callee.span, "this cannot be called"),
         }
@@ -977,8 +1004,7 @@ impl<'t> Lower<'t> {
                 self.all(args);
                 self.emit(Op::Event(Timing::HiddenAt));
             }
-            "days" => self.pure(args, Pure::WeeksToDays),
-            "weeks" => self.pure(args, Pure::DaysToWeeks),
+            "days" | "weeks" => self.operands(args, expr.site),
             "after_tax" => self.pure(args, Pure::AfterTax),
             "as_of_cut" => self.pure(args, Pure::AsOfCut),
             "simplex" => self.pure(args, Pure::Simplex),
@@ -1051,7 +1077,7 @@ impl<'t> Lower<'t> {
 
     /// An operator spelled as a call, in the domain of its result.
     fn binary_call(&mut self, op: Binary, args: &[Expr], expr: &Expr) {
-        self.all(args);
+        self.operands(args, expr.site);
         let dom = match self.table.ty(expr).base() {
             Ty::Int => Domain::Int,
             ty => ty.number().map_or(Domain::Open, |(dom, _)| domain(dom)),

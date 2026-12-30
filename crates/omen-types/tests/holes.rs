@@ -5,6 +5,7 @@ use omen_types::{Checked, check};
 use std::collections::BTreeMap;
 
 const MODEL: &str = "enum Trade { Buy, Pass }
+unit Share;
 linear struct Lot { shares: Share }
 let later = date(\"2030-02-01\");
 let strike: USD/Share = fact(2.USD/1.Share, \"contract\");

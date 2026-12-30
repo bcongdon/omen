@@ -110,6 +110,7 @@ impl Pass<'_> {
                 ItemKind::Type { name, params, ty, predicate } => {
                     lower.alias(params, ty, predicate, name)
                 }
+                ItemKind::Unit { value, .. } => lower.unit(value),
                 ItemKind::Struct { usage, fields, .. } => lower.structure(*usage, fields),
                 ItemKind::Enum { variants: declared, .. } => {
                     payloads = declared.iter().map(|v| lower.variant_args(v)).collect();
@@ -406,7 +407,9 @@ impl Pass<'_> {
             names.push(names[0]);
             let path = names.join(" -> ");
             let kind = symbol(cycle[0]).def.kind();
-            let help = if kind.is_type() {
+            let help = if kind == SymbolKind::Unit {
+                "Define units from others, down to one that stands alone, such as `unit Wh;`."
+            } else if kind.is_type() {
                 "Types cannot contain themselves. Keep a flat list and refer to entries by index or date."
             } else if matches!(kind, SymbolKind::Fn | SymbolKind::Policy) {
                 "There is no recursion. Repeat a step a bounded number of times with `fold`."

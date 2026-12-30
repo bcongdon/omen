@@ -1,6 +1,6 @@
 //! The source ledger, unmarked magnitudes, and introduction summaries.
 
-use crate::env::{Env, Sig};
+use crate::env::{Env, Scales, Sig};
 use crate::infer::closed;
 use crate::rational::Rational;
 use omen_diag::{Code, Diagnostic, Span};
@@ -136,9 +136,14 @@ impl Ledger {
 
 /// Finds numbers that no marker covers. Constant arithmetic folds first, and
 /// 0, 1 and 2 are free.
-pub(crate) fn magnitudes(env: &Env<'_>, module: ModuleId, expr: &Expr) -> Vec<Diagnostic> {
+pub(crate) fn magnitudes(
+    env: &Env<'_>,
+    module: ModuleId,
+    expr: &Expr,
+    scales: &Scales,
+) -> Vec<Diagnostic> {
     let mut found = Vec::new();
-    if let Some(value) = fold(expr, &mut found) {
+    if let Some(value) = fold(expr, scales, &mut found) {
         flag(value, expr, &mut found);
     }
     found
@@ -174,7 +179,7 @@ pub(crate) fn written_integer(expr: &Expr) -> bool {
 }
 
 /// Value of an unmarked constant, or `None` after reporting constants inside.
-fn fold(expr: &Expr, found: &mut Vec<(Rational, Span)>) -> Option<Rational> {
+fn fold(expr: &Expr, scales: &Scales, found: &mut Vec<(Rational, Span)>) -> Option<Rational> {
     if let ExprKind::Number { text, .. } = &expr.kind {
         return Rational::parse(text);
     }
@@ -184,15 +189,17 @@ fn fold(expr: &Expr, found: &mut Vec<(Rational, Span)>) -> Option<Rational> {
     if let ExprKind::Prim { op: Prim::Index, args } = &expr.kind {
         // A position written in place names an item, not a magnitude.
         for arg in args.iter().filter(|a| !written_integer(a)) {
-            if let Some(value) = fold(arg, found) {
+            if let Some(value) = fold(arg, scales, found) {
                 flag(value, arg, found);
             }
         }
         return None;
     }
     if let ExprKind::Prim { op, args } = &expr.kind {
-        let values: Vec<Option<Rational>> = args.iter().map(|a| fold(a, found)).collect();
+        let values: Vec<Option<Rational>> = args.iter().map(|a| fold(a, scales, found)).collect();
         let result = match (op, values.as_slice()) {
+            // Different scales: their numerals do not add up, so each stands alone.
+            _ if scales.contains_key(&expr.site) => None,
             (Prim::Neg, [Some(a)]) => Some(a.neg()),
             (Prim::Add, [Some(a), Some(b)]) => a.add(*b),
             (Prim::Sub, [Some(a), Some(b)]) => a.sub(*b),
@@ -215,9 +222,9 @@ fn fold(expr: &Expr, found: &mut Vec<(Rational, Span)>) -> Option<Rational> {
         // The written power of something computed is part of the formula,
         // as `x * x * x` is. A constant base still needs sources.
         if b.name() == "pow" && written_integer(&args[1]) {
-            let base = fold(&args[0], found)?;
+            let base = fold(&args[0], scales, found)?;
             flag(base, &args[0], found);
-            let exponent = fold(&args[1], found)?;
+            let exponent = fold(&args[1], scales, found)?;
             flag(exponent, &args[1], found);
             return None;
         }
@@ -227,7 +234,7 @@ fn fold(expr: &Expr, found: &mut Vec<(Rational, Span)>) -> Option<Rational> {
             "get" if args.len() == 2 && written_integer(&args[1]) => 1,
             "window" if args.len() == 3 && written_integer(&args[1]) => {
                 for arg in [&args[0], &args[2]] {
-                    if let Some(value) = fold(arg, found) {
+                    if let Some(value) = fold(arg, scales, found) {
                         flag(value, arg, found);
                     }
                 }
@@ -237,14 +244,14 @@ fn fold(expr: &Expr, found: &mut Vec<(Rational, Span)>) -> Option<Rational> {
             _ => args.len(),
         };
         for arg in &args[..checked.min(args.len())] {
-            if let Some(value) = fold(arg, found) {
+            if let Some(value) = fold(arg, scales, found) {
                 flag(value, arg, found);
             }
         }
         return None;
     }
     for child in expr.children() {
-        if let Some(value) = fold(child, found) {
+        if let Some(value) = fold(child, scales, found) {
             flag(value, child, found);
         }
     }

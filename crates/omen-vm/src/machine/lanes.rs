@@ -785,10 +785,6 @@ fn columns(
             };
             wide::counts(part, live)
         }),
-        (Pure::WeeksToDays, [weeks]) => {
-            let seven = Wide::Same(Val::Num(Num::int(7)));
-            Some(wide::calculate(Binary::Mul, Domain::Rat, weeks, &seven, live)?)
-        }
         (Pure::AfterTax, [gross, rate]) => {
             let kept = wide::calculate(Binary::Sub, REAL, &real(1.0), rate, live)?;
             Some(wide::calculate(Binary::Mul, REAL, gross, &kept, live)?)

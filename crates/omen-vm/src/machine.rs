@@ -2031,14 +2031,6 @@ impl<'p> Machine<'p> {
                     _ => a > b,
                 })
             }
-            Pure::WeeksToDays => {
-                let weeks = self.number()?;
-                scaled(weeks, 7, 1, mode)?
-            }
-            Pure::DaysToWeeks => {
-                let days = self.number()?;
-                scaled(days, 1, 7, mode)?
-            }
             Pure::AfterTax => {
                 let (rate, gross) = (self.number()?, self.number()?);
                 let kept = arithmetic(Binary::Sub, Num::ONE, rate, Domain::Open, mode)?;
@@ -2143,15 +2135,6 @@ impl<'p> Machine<'p> {
             }
         })
     }
-}
-
-fn scaled(value: Num, up: i64, down: i64, mode: Mode) -> Run<Val> {
-    let domain = match value {
-        Num::Rat(_) => Domain::Rat,
-        Num::Real(_) => Domain::Real,
-    };
-    let raised = arithmetic(Binary::Mul, value, Num::int(up), domain, mode)?;
-    arithmetic(Binary::Div, raised, Num::int(down), domain, mode).map(Val::Num)
 }
 
 /// Versions known by a day: the latest of each observation, without deletions,

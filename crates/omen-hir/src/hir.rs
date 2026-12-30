@@ -49,6 +49,15 @@ impl Program {
         &self.modules[id.0 as usize]
     }
 
+    /// How a declared unit is written in types, reports and snapshots: its own
+    /// name, or its stable ID when another name in the program is the same.
+    pub fn unit_name(&self, id: SymbolId) -> &str {
+        let symbol = self.symbol(id);
+        let units = self.symbols.iter().filter(|s| s.def.kind() == SymbolKind::Unit);
+        let taken = units.filter(|s| s.name == symbol.name).count() > 1;
+        if taken || Builtin::lookup(&symbol.name).is_some() { &symbol.id } else { &symbol.name }
+    }
+
     /// Finds a declaration by stable ID such as `offshore_commissioning.Outages`.
     pub fn find(&self, id: &str) -> Option<&Symbol> {
         self.symbols.iter().find(|s| s.id == id)
@@ -94,6 +103,10 @@ pub enum Definition {
         ty: Type,
         predicate: Option<Predicate>,
     },
+    /// `None` for a base unit, which measures something of its own.
+    Unit {
+        value: Option<Vec<UnitPart>>,
+    },
     Struct {
         usage: Usage,
         fields: Vec<Field>,
@@ -118,6 +131,7 @@ pub enum SymbolKind {
     Data,
     Const,
     Alias,
+    Unit,
     Struct,
     Enum,
     Variant,
@@ -133,6 +147,7 @@ impl SymbolKind {
             SymbolKind::Data => "a data hook",
             SymbolKind::Const => "a constant",
             SymbolKind::Alias => "a type",
+            SymbolKind::Unit => "a unit",
             SymbolKind::Struct => "a struct",
             SymbolKind::Enum => "an enum",
             SymbolKind::Variant => "a constructor",
@@ -144,7 +159,7 @@ impl SymbolKind {
     }
 
     pub fn is_type(self) -> bool {
-        matches!(self, SymbolKind::Alias | SymbolKind::Struct | SymbolKind::Enum)
+        matches!(self, SymbolKind::Alias | SymbolKind::Unit | SymbolKind::Struct | SymbolKind::Enum)
     }
 }
 
@@ -155,6 +170,7 @@ impl Definition {
             Definition::Data { .. } => SymbolKind::Data,
             Definition::Const { .. } => SymbolKind::Const,
             Definition::Alias { .. } => SymbolKind::Alias,
+            Definition::Unit { .. } => SymbolKind::Unit,
             Definition::Struct { .. } => SymbolKind::Struct,
             Definition::Enum { .. } => SymbolKind::Enum,
             Definition::Variant { .. } => SymbolKind::Variant,
@@ -174,6 +190,23 @@ pub struct Credal {
     pub rationale: String,
     /// Comparisons over cell weights, still as written.
     pub bounds: Vec<Expr>,
+}
+
+/// One factor of a unit written as an expression, as in `1000 * Wh / Hours`.
+#[derive(Clone, Debug)]
+pub struct UnitPart {
+    pub op: UnitOp,
+    pub kind: UnitPartKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum UnitPartKind {
+    /// Exact decimal text without a unit.
+    Number(String),
+    Unit(TypeHead),
+    /// Anything else, which is an error.
+    Other,
 }
 
 /// `where` clause of a refinement, with `this` bound to `self`.
@@ -337,7 +370,7 @@ pub struct Type {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeHead {
     Builtin(Builtin),
-    /// A struct, enum or alias.
+    /// A struct, enum, unit or alias.
     Symbol(SymbolId),
     /// A parameter of the enclosing alias.
     Param(u32),
@@ -374,6 +407,7 @@ impl Expr {
             | Builtin(_)
             | ReadData(_)
             | CheckedNarrow(_)
+            | Convert(_)
             | Hole
             | Error => Vec::new(),
             Field { base, .. } => vec![base],
@@ -417,6 +451,8 @@ pub enum ExprKind {
     ReadData(SymbolId),
     /// `T.check`, the checked narrowing of a refinement.
     CheckedNarrow(TypeHead),
+    /// `convert(_, U)`, which is only ever called.
+    Convert(Vec<UnitPart>),
     Field {
         base: Box<Expr>,
         name: String,

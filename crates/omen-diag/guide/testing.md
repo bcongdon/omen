@@ -42,6 +42,7 @@ name resolution, types or lowering: not E-SYNTAX, not a warning, not a run or re
 failure (E-CHECK).
 
 ```omn
+unit Share;
 linear struct Lot { shares: Share }
 fn close(l: Lot) -> Share {
     let Lot { shares } = l;

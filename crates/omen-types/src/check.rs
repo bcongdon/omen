@@ -123,7 +123,8 @@ struct Ran {
 
 fn run(program: &Program, sources: &SourceMap) -> Ran {
     let count = program.symbols.len();
-    let env = Env { hir: program, sources, sigs: vec![Sig::Unknown; count] };
+    let env =
+        Env { hir: program, sources, sigs: vec![Sig::Unknown; count], scaled: BTreeMap::new() };
     let mut driver = Driver { env, tables: BTreeMap::new(), diagnostics: Vec::new() };
     for id in &program.order {
         driver.declaration(*id);
@@ -200,7 +201,12 @@ fn run(program: &Program, sources: &SourceMap) -> Ran {
         }
         let grouped = matches!(symbol.def, Definition::Const { group: Some(_), .. });
         if let (Some(body), false) = (body, grouped) {
-            diagnostics.extend(magnitudes(&env, symbol.module, body));
+            diagnostics.extend(magnitudes(
+                &env,
+                symbol.module,
+                body,
+                &tables[&Owner::Symbol(*id)].scales,
+            ));
         }
         rows.define(*id);
         fixed.define(*id, &rows.rows);
@@ -221,7 +227,7 @@ fn run(program: &Program, sources: &SourceMap) -> Ran {
             root_rows.push(Row::new());
             continue;
         }
-        inside.extend(magnitudes(&env, root.module, &root.value));
+        inside.extend(magnitudes(&env, root.module, &root.value, &tables[&owner].scales));
         if failed(inside) {
             root_rows.push(Row::new());
             continue;
@@ -525,8 +531,9 @@ impl Driver<'_> {
                         body.check(&predicate.value, &Ty::Bool);
                     });
                 }
-                Sig::Alias
+                Sig::Alias(self.tables.get(&owner).map(|t| t.scales.clone()).unwrap_or_default())
             }
+            Definition::Unit { value } => self.env.unit(id, value, &mut self.diagnostics),
             Definition::Struct { usage, fields } => {
                 let mut widest = *usage;
                 let mut found = Vec::new();

@@ -14,12 +14,29 @@ Record<T>            id: String, event: Date, available: Date, value: T
 ```
 ## Units
 ```text
-USD Share Days Weeks Month Year    Duration = Days
+USD
+Seconds  Minutes  Hours  Days  Weeks    one dimension; Duration = Days
+Month  Year                        separate: their lengths vary
 Rate<1/Year>                       alias for the indicated quantity
 PreTax<USD>  AfterTax<USD>  RealUSD<2030>    distinct nominal money bases
+convert(x, U)                      x in the unit U, as convert(e, kWh) or convert(p, USD / kWh)
 ```
 
-Weeks and Days never convert implicitly. Zero fits any expected numeric unit.
+Declare everything else. A factor is exact and positive, never a value or a marker:
+
+```omn
+unit Seat;
+unit Wh;
+unit kWh = 1000 * Wh;
+unit MWh = 1000 * kWh;
+unit Power = MWh / Hours;
+check exact mixed { assert_eq(1.MWh + 2.kWh, 1002.kWh) }
+check exact bill { assert_eq(2.USD / 1.kWh * 1.MWh, 2000.USD) }
+```
+
+`+ - < == max min` bring the right side to the unit of the left, and products cancel across
+scales. Arguments, results, annotations and list items need the exact unit: use `convert`.
+`PreTax` and `AfterTax` also take a declared unit without a factor. Zero fits any unit.
 ## Constants and constructors
 ```text
 true false ()      Some(x) None      Reached(x) Pending
@@ -70,8 +87,7 @@ Prob.check(x) -> Option<Prob>      from a dynamic value
 ```text
 date("YYYY-MM-DD") -> Date         Date - Date is Days
 weekdays(a: Date, b: Date, [Mon, Thu]) -> List<Date>    a to b inclusive, empty if b < a
-days(w: Weeks) -> Days             times 7
-weeks(d: Days) -> Weeks            divided by 7
+days(x) -> Days  weeks(x) -> Weeks     convert from any unit of time
 year(d) month(d) day(d) -> Int     Gregorian parts; day is the day of the month
 weekday(d: Date) -> Weekday
 months(a: Date, b: Date) -> List<Date>     each first of a month from a to b inclusive

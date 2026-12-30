@@ -292,6 +292,11 @@ impl Formatter<'_> {
                     self.token()
                 ]
             }
+            ItemKind::Unit { value, .. } => {
+                let words = self.words(2);
+                let value = value.as_ref().map_or(Doc::Nil, |v| self.assign(v));
+                docs![words, value, self.token()]
+            }
             ItemKind::Type { params, ty, predicate, .. } => docs![
                 self.words(2),
                 if params.is_empty() {
@@ -533,7 +538,7 @@ impl Formatter<'_> {
         match &expr.kind {
             ExprKind::Path(path) => self.path(path),
             ExprKind::Number(number) => {
-                let parts = if number.unit.is_some() { 3 } else { 1 };
+                let parts = 1 + number.unit.as_ref().map_or(0, |u| 2 * u.segments.len());
                 Doc::Concat((0..parts).map(|_| self.token()).collect())
             }
             ExprKind::Str(_) | ExprKind::Bool(_) => self.token(),

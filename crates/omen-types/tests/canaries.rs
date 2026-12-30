@@ -52,7 +52,7 @@ fn refuse(text: &str, code: Code, at: &str) {
 
 #[test]
 fn units_are_checked() {
-    accept("report r = 2.USD / 1.Share * 1.Share - 1.USD;");
+    accept("unit Share; report r = 2.USD / 1.Share * 1.Share - 1.USD;");
     accept("report r = days(2.Weeks) + 1.Days;");
     accept("report r = weeks(2.Days) - 1.Weeks;");
     accept(
@@ -63,7 +63,7 @@ fn units_are_checked() {
     );
     accept("report r = date(\"2030-01-01\") + 2.Days;");
     accept("fn f(x: USD) -> USD { x } report r = f(0);");
-    refuse("report r = 1.USD + 1.Share;", Code::EUnit, "1.Share");
+    refuse("unit Share; report r = 1.USD + 1.Share;", Code::EUnit, "1.Share");
     refuse("report r = 1.USD + 1;", Code::EUnit, "1");
     refuse("fn f(x: Days) -> Days { x } report r = f(1.Weeks);", Code::EUnit, "1.Weeks");
     refuse("fn f(x: Days) -> Days { x } report r = f(1.Month);", Code::EUnit, "1.Month");
@@ -74,7 +74,7 @@ fn units_are_checked() {
     );
     refuse("fn f(x: RealUSD<2030>) -> USD { x } report r = 1;", Code::EUnit, "x");
     refuse("report r = after_tax(2.USD, 1);", Code::EUnit, "2.USD");
-    refuse("fn f(x: PreTax<Share>) -> Rat { 1 } report r = 1;", Code::EUnit, "PreTax<Share>");
+    refuse("fn f(x: PreTax<Weeks>) -> Rat { 1 } report r = 1;", Code::EUnit, "PreTax<Weeks>");
 }
 
 #[test]
@@ -709,7 +709,7 @@ fn one_key_names_one_draw() {
 
 // ---- resources -----------------------------------------------------------
 
-const LOT: &str = "linear struct Lot { shares: Share, basis: USD }
+const LOT: &str = "unit Share; linear struct Lot { shares: Share, basis: USD }
 fn grant() -> Lot { Lot { shares: 1.Share, basis: 2.USD } }
 fn sell(l: Lot) -> USD { let Lot { shares, basis } = l; shares * (2.USD / 1.Share) - basis }
 ";
@@ -781,7 +781,7 @@ fn replayed_models_create_their_own_resources() {
 #[test]
 fn only_the_defining_module_issues_resources() {
     let bank =
-        "pub linear struct Lot { shares: Share } pub fn issue() -> Lot { Lot { shares: 1.Share } }
+        "pub unit Share; pub linear struct Lot { shares: Share } pub fn issue() -> Lot { Lot { shares: 1.Share } }
         pub fn close(l: Lot) -> Share { let Lot { shares } = l; shares }";
     accept_files(
         &[
@@ -794,12 +794,12 @@ fn only_the_defining_module_issues_resources() {
         &[
             (
                 "m.omn",
-                "import \"bank.omn\" as bank; report r = bank.close(bank.Lot { shares: 1.Share });",
+                "import \"bank.omn\" as bank; report r = bank.close(bank.Lot { shares: 1.bank.Share });",
             ),
             ("bank.omn", bank),
         ],
         Code::ELinear,
-        "bank.Lot { shares: 1.Share }",
+        "bank.Lot { shares: 1.bank.Share }",
     );
 }
 
@@ -1021,14 +1021,14 @@ fn a_credal_set_names_exactly_the_open_scenarios() {
 
 #[test]
 fn reject_blocks_are_judged() {
-    accept("reject \"E-UNIT\" { 1.USD + 1.Share }");
+    accept("unit Share; reject \"E-UNIT\" { 1.USD + 1.Share }");
     accept("reject \"E-NAME\" { missing }");
     refuse(
         "reject \"E-UNIT\" { 1.USD + 1.USD }",
         Code::ECheck,
         "reject \"E-UNIT\" { 1.USD + 1.USD }",
     );
-    let checked = run(&[("m.omn", "reject \"E-TYPE\" { 1.USD + 1.Share }")]);
+    let checked = run(&[("m.omn", "unit Share; reject \"E-TYPE\" { 1.USD + 1.Share }")]);
     let codes: Vec<Code> = checked.diagnostics.iter().map(|d| d.code).collect();
     assert_eq!(codes.len(), 2, "{}", shown(&checked));
     assert!(codes.contains(&Code::ECheck) && codes.contains(&Code::EUnit));
@@ -1338,7 +1338,7 @@ fn an_update_keeps_dates_apart() {
 
 #[test]
 fn a_bad_update_is_refused() {
-    let one = |update: &str| format!("{FUND} report r = ({update}).cash;");
+    let one = |update: &str| format!("unit Share; {FUND} report r = ({update}).cash;");
     refuse(&one("Fund { ..start, cash: 1.USD, cash: 2.USD }"), Code::EName, "cash");
     refuse(&one("Fund { ..start, gold: 1.USD }"), Code::EType, "1.USD");
     refuse(&one("Fund { ..start, cash: 1.Share }"), Code::EUnit, "1.Share");
@@ -1347,7 +1347,7 @@ fn a_bad_update_is_refused() {
 
 #[test]
 fn an_update_never_copies_a_resource() {
-    let text = "linear struct Lot { shares: Share, basis: USD } \
+    let text = "unit Share; linear struct Lot { shares: Share, basis: USD } \
         fn f(l: Lot) -> Lot { Lot { ..l, basis: 0.USD } } \
         report r = 1;";
     refuse(text, Code::ELinear, "Lot { ..l, basis: 0.USD }");

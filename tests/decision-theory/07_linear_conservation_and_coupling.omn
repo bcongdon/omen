@@ -1,3 +1,4 @@
+unit Share;
 linear struct Lot { shares: Share }
 fn sell(l: Lot) -> USD {
     let Lot { shares } = l;

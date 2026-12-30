@@ -55,7 +55,8 @@ pub struct StrLit {
 pub struct Number {
     /// Decimal digits exactly as written, without the unit.
     pub text: String,
-    pub unit: Option<Ident>,
+    /// `USD`, or `energy.MWh` for a unit of an imported module.
+    pub unit: Option<Path>,
     pub span: Span,
 }
 
@@ -92,6 +93,11 @@ pub enum ItemKind {
         params: Vec<Ident>,
         ty: Type,
         predicate: Option<Expr>,
+    },
+    /// `unit Seat;`, `unit kWh = 1000 * Wh;` or `unit Speed = Meter / Hours;`.
+    Unit {
+        name: Ident,
+        value: Option<Expr>,
     },
     Struct {
         usage: Usage,
@@ -165,6 +171,7 @@ impl ItemKind {
             ItemKind::Data { name, .. } => format!("data {}", name.name),
             ItemKind::Let { name, .. } => format!("let {}", name.name),
             ItemKind::Type { name, .. } => format!("type {}", name.name),
+            ItemKind::Unit { name, .. } => format!("unit {}", name.name),
             ItemKind::Struct { name, .. } => format!("struct {}", name.name),
             ItemKind::Enum { name, .. } => format!("enum {}", name.name),
             ItemKind::Fn(f) => format!("fn {}", f.name.name),

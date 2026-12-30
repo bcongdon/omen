@@ -42,8 +42,8 @@ fn units_must_fit_the_function() {
     refuse("report r = exp(1.USD);", Code::EUnit);
     refuse("report r = pow(1.USD, 2);", Code::EUnit);
     refuse("report r = sqrt(1.USD);", Code::EUnit);
-    refuse("report r = min(1.USD, 1.Share);", Code::EUnit);
-    refuse("report r = sum([1.USD, 1.Share]);", Code::EUnit);
+    refuse("unit Share; report r = min(1.USD, 1.Share);", Code::EUnit);
+    refuse("unit Share; report r = sum([1.USD, 1.Share]);", Code::EUnit);
 }
 
 #[test]

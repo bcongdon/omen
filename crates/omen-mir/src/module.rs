@@ -372,8 +372,6 @@ pub enum Pure {
     Before,
     NotAfter,
     LaterDate,
-    WeeksToDays,
-    DaysToWeeks,
     AfterTax,
     Weekdays,
     By,
@@ -421,7 +419,7 @@ impl Pure {
     pub fn operands(self) -> u32 {
         match self {
             Pure::Weekdays | Pure::Window => 3,
-            Pure::WeeksToDays | Pure::DaysToWeeks | Pure::Reached | Pure::Simplex => 1,
+            Pure::Reached | Pure::Simplex => 1,
             Pure::Mean | Pure::Best | Pure::ScoreOf => 1,
             Pure::Exp | Pure::Ln | Pure::Sqrt | Pure::NormalCdf | Pure::NormalIcdf => 1,
             Pure::Abs | Pure::Floor | Pure::Ceil | Pure::Round | Pure::ToInt => 1,

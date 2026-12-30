@@ -74,6 +74,7 @@ const ITEM_WORDS: &[&str] = &[
     "data",
     "let",
     "type",
+    "unit",
     "linear",
     "affine",
     "struct",
@@ -598,6 +599,14 @@ impl Parser<'_> {
                 ItemKind::Let { name, ty, value }
             }
             "type" => self.type_decl(start)?,
+            "unit" => {
+                self.bump();
+                let name = self.ident("a unit name")?;
+                self.set_item(start, format!("unit {}", name.name));
+                let value = if self.eat(T::Eq) { Some(self.expr()?) } else { None };
+                self.end_item()?;
+                ItemKind::Unit { name, value }
+            }
             "linear" | "affine" | "struct" => self.struct_decl(start)?,
             "enum" => {
                 self.bump();
@@ -1409,12 +1418,24 @@ impl Parser<'_> {
             }
             return Ok(Number { text, unit: None, span });
         }
-        if unit.kind == T::Ident && unit.span.start == dot.span.end && is_upper(self.text_of(&unit))
-        {
+        // `5.kWh` has a lowercase prefix. A unit of another module follows its alias.
+        if unit.kind == T::Ident && unit.span.start == dot.span.end {
             self.bump();
-            let unit = self.word("a unit")?;
-            span = span.to(unit.span);
-            return Ok(Number { text, unit: Some(unit), span });
+            let mut segments = vec![self.word("a unit")?];
+            let qualified = |p: &Self| {
+                let (dot, next) = (p.peek(), p.nth(1));
+                p.at(T::Dot)
+                    && dot.span.start == p.previous_end()
+                    && next.kind == T::Ident
+                    && next.span.start == dot.span.end
+            };
+            if qualified(self) {
+                self.bump();
+                segments.push(self.word("a unit")?);
+            }
+            let at = segments[0].span.to(segments[segments.len() - 1].span);
+            span = span.to(at);
+            return Ok(Number { text, unit: Some(Path { segments, span: at }), span });
         }
         self.bump();
         self.expect_note("a unit such as `USD` directly after the dot");

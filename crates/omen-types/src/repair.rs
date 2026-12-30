@@ -201,7 +201,7 @@ impl Bodies<'_, '_> {
             .context("effects", effects.unwrap_or_else(|| "any".into()))
             .context("held", need.held.join(", "));
         if let Some((_, unit)) = want.and_then(Ty::number) {
-            d = d.context("unit", unit.show());
+            d = d.context("unit", unit.show(self.env.hir));
         }
         if want.is_none() {
             d = d.help("Say what it is, for example `let price: USD = ?;`.");

@@ -38,4 +38,4 @@ pub use infer::{Share, Table};
 pub use rational::Rational;
 pub use rows::{Label, Row};
 pub use sources::{Owner, Source};
-pub use ty::{Dim, Dom, Study, Ty, Unit};
+pub use ty::{Dim, Dom, Money, Study, Ty, Unit};

@@ -37,7 +37,7 @@ the file; checks and the static X-ray never do, and tests only when asked. Each 
 until the page is reloaded. The engine refuses entries for hooks the model never reads, unless "Allow extra data
 hooks" is on, which is `--allow-unused-data`.
 
-**Sliders** move a plain number, `14.Days`, or `200.USD / 1.Share`, where only the 200 changes. Other
+**Sliders** move a plain number, `14.Days`, or `200.USD / 1.Seat`, where only the 200 changes. Other
 expressions get none, including `1/3.USD`, which means one over three dollars.
 
 **Leverage.** Uncertain inputs show the value of knowing them, or the engine's reason for giving none. Constants

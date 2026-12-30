@@ -7,6 +7,11 @@ pub let b: USD/Share = fact(12.5.USD, "quoted \"rule\" \u00e9 \\ \/") / 1.Share;
 type Rate = Qty<1/Year>;
 type Money<T, U> = PreTax<RealUSD<2026>> where self >= 0.USD && self < 10.USD;
 type Pair<T> = Map<T, List<List<T>>>;
+unit Share;
+pub unit Wh;
+unit kWh = 1000 * Wh;
+unit Speed = shared.Meter / (60 * Minutes);
+unit PerDay = 1 / Days;
 struct Empty {}
 struct S {
     x: Int,
@@ -97,6 +102,7 @@ fn body(s: S) -> Int {
         1;
     let type = data;
     let hole: USD = ?;
+    let far = 1.5.shared.kWh + convert(2.Wh, USD / kWh);
     x
 }
 report first = body(1);

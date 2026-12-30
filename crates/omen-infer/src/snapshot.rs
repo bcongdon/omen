@@ -977,7 +977,7 @@ mod tests {
 
     #[test]
     fn quantities_name_their_unit() {
-        let source = hook("Rat*USD/Share");
+        let source = format!("{}unit Share;\n", hook("Rat*USD/Share"));
         let good = json!({"amount": 2.5, "unit": "USD/Share"});
         assert_eq!(decoded(&source, good), Ok(rat(5, 2)));
         let wrong = json!({"amount": 2.5, "unit": "USD"});

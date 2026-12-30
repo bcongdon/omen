@@ -31,6 +31,7 @@ error[E-NAME] m.omn:1:9
 1 | fn f(a: Integer) -> Rael { a }
   |         ^^^^^^^ not found
 No type named `Integer` is in scope.
+Help: If it is a unit of measure, declare it: `unit Integer;`.
 Guide: omen guide E-NAME
 
 error[E-NAME] m.omn:1:21
@@ -298,7 +299,7 @@ error[E-NAME] m.omn:1:11
 1 | let a = 5.EUR;
   |           ^^^ not found
 No unit named `EUR` is in scope.
-Help: Edition 0 has these units: USD, Share, Days, Duration, Weeks, Month, Year.
+Help: Declare it: `unit EUR;`. The prelude has USD, Seconds, Minutes, Hours, Days, Duration, Weeks, Month, Year.
 Guide: omen guide E-NAME
 === import escapes
 import "../x.omn" as a;

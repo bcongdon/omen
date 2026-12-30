@@ -574,7 +574,7 @@ fn flips(
         if whole && !moved.is_integer() {
             return Rational::int(moved.to_f64().round() as i64).div(value);
         }
-        let probability = schema.starts_with("Prob");
+        let probability = schema == "Prob";
         (!probability || (moved >= Rational::ZERO && moved <= Rational::ONE)).then_some(factor)
     };
     let (mut found, mut range, mut failed) = (Vec::new(), (1.0f64, 1.0f64), None);

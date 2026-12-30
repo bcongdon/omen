@@ -3,10 +3,18 @@
 use crate::constant::{Bound, Const, Interval};
 use crate::credal::CredalSet;
 use crate::rational::Rational;
-use crate::ty::{Dim, Dom, Ty, Unit};
+use crate::ty::{Dim, Dom, Money, Ty, Unit};
 use omen_diag::{Code, Diagnostic, Phase, SourceFile, SourceMap, Span};
 use omen_hir::Builtin;
-use omen_hir::hir::{self, Definition, ModuleId, Prim, Program, SymbolId, TypeHead, UnitOp, Usage};
+use omen_hir::hir::{
+    self, Definition, ModuleId, Prim, Program, SiteId, SymbolId, TypeHead, UnitOp, UnitPart,
+    UnitPartKind, Usage,
+};
+use std::collections::BTreeMap;
+
+/// Exact factors that bring the operands of an operator to one scale, by the
+/// operator's site. Operators whose operands already agree have none.
+pub(crate) type Scales = BTreeMap<SiteId, [Rational; 2]>;
 
 /// What inference knows about one expression.
 #[derive(Clone, Debug)]
@@ -42,7 +50,10 @@ pub(crate) enum Sig {
         /// Names a hidden draw from this law, as in `guess(uniform(..), "..")`.
         uncertain: bool,
     },
-    Alias,
+    /// Scales of the `where` clause, which is evaluated without its table.
+    Alias(Scales),
+    /// What one of this unit is: itself, or the product it abbreviates.
+    Unit(Dim),
     Struct {
         usage: Usage,
         fields: Vec<(String, Ty)>,
@@ -70,6 +81,14 @@ pub(crate) struct Env<'a> {
     pub hir: &'a Program,
     pub sources: &'a SourceMap,
     pub sigs: Vec<Sig>,
+    /// Declared units with a factor, as multiples of units that stand alone.
+    pub scaled: BTreeMap<SymbolId, (Rational, Dim)>,
+}
+
+/// A product of two dimensions, with the factors its operands need first.
+pub(crate) struct Product {
+    pub dim: Dim,
+    pub factors: [Rational; 2],
 }
 
 enum Arg {
@@ -168,6 +187,236 @@ impl<'a> Env<'a> {
         }
     }
 
+    // ---- units --------------------------------------------------------
+
+    /// One `unit` as an exact multiple of units that stand alone.
+    pub fn base(&self, unit: Unit) -> (Rational, Dim) {
+        let seconds = |n| (Rational::int(n), Dim::of(Unit::Seconds));
+        match unit {
+            Unit::Minutes => seconds(60),
+            Unit::Hours => seconds(3_600),
+            Unit::Days => seconds(86_400),
+            Unit::Weeks => seconds(604_800),
+            Unit::Declared(id) => match self.scaled.get(&id) {
+                Some(known) => known.clone(),
+                None => (Rational::ONE, Dim::of(unit)),
+            },
+            _ => (Rational::ONE, Dim::of(unit)),
+        }
+    }
+
+    /// A dimension in units that stand alone. `None` when the factor overflows.
+    pub fn bases(&self, dim: &Dim) -> Option<(Rational, Dim)> {
+        let one = (Rational::ONE, Dim::default());
+        dim.exponents().try_fold(one, |(factor, all), (unit, power)| {
+            let (own, base) = self.base(unit);
+            Some((factor.mul(own.powi(power.into())?)?, all.times(&base, power)))
+        })
+    }
+
+    /// How many of `to` one of `from` is, when both measure the same thing.
+    pub fn ratio(&self, from: &Dim, to: &Dim) -> Option<Rational> {
+        let ((a, one), (b, other)) = (self.bases(from)?, self.bases(to)?);
+        if one == other { a.div(b) } else { None }
+    }
+
+    /// `a * b^power`. A dimension never holds two scales of one base, so `b`
+    /// takes the scales of `a`. A unit defined over a compound, as in
+    /// `1000 * Wh / Hours`, comes apart when the other side shares a part.
+    pub fn product(&self, a: &Dim, b: &Dim, power: i32) -> Option<Product> {
+        let shares = |unit: Unit, other: &Dim| {
+            let (_, base) = self.base(unit);
+            other.power(unit) == 0
+                && other.exponents().any(|(o, _)| {
+                    let (_, theirs) = self.base(o);
+                    base.exponents().any(|(u, _)| theirs.power(u) != 0)
+                })
+        };
+        let single = |unit: Unit| {
+            let base = self.base(unit).1;
+            let mut parts = base.exponents();
+            matches!((parts.next(), parts.next()), (Some((_, 1)), None))
+        };
+        let open = |dim: &Dim, other: &Dim| {
+            let start = (Rational::ONE, Dim::default());
+            dim.exponents().try_fold(start, |(factor, all), (unit, power)| {
+                if single(unit) || !shares(unit, other) {
+                    return Some((factor, all.times(&Dim::of(unit), power)));
+                }
+                let (own, base) = self.base(unit);
+                Some((factor.mul(own.powi(power.into())?)?, all.times(&base, power)))
+            })
+        };
+        let ((left, a), (mut right, b)) = (open(a, b)?, open(b, a)?);
+        let mut dim = a.clone();
+        for (unit, exponent) in b.exponents() {
+            let (own, base) = self.base(unit);
+            let same = a
+                .exponents()
+                .map(|(u, _)| u)
+                .find(|u| *u != unit && single(unit) && self.base(*u).1 == base);
+            let target = match same {
+                Some(target) => {
+                    let each = own.div(self.base(target).0)?;
+                    right = right.mul(each.powi(exponent.into())?)?;
+                    target
+                }
+                None => unit,
+            };
+            dim = dim.times(&Dim::of(target), exponent.checked_mul(power)?);
+        }
+        Some(Product { dim, factors: [left, right] })
+    }
+
+    /// Resolves a declaration, in the order that its parts are known.
+    pub fn unit(
+        &mut self,
+        id: SymbolId,
+        value: &Option<Vec<UnitPart>>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Sig {
+        let own = Dim::of(Unit::Declared(id));
+        let Some(parts) = value else { return Sig::Unit(own) };
+        let symbol = self.hir.symbol(id);
+        let Some((factor, dim)) = self.unit_value(symbol.module, parts, true, diagnostics) else {
+            return Sig::Unknown;
+        };
+        let span = parts[0].span.to(parts[parts.len() - 1].span);
+        let mut refuse = |message: &str, label: &str, help: &str| {
+            let d = self.error(symbol.module, Code::EUnit, span, message, label).help(help);
+            diagnostics.push(d);
+            Sig::Unknown
+        };
+        if dim.is_none() {
+            return refuse(
+                "A unit is defined from other units. This is a plain number.",
+                "no unit left",
+                "Name what it counts: `unit Dozen = 12 * Egg;`. A plain ratio is a `let`.",
+            );
+        }
+        if factor == Rational::ONE {
+            return Sig::Unit(dim);
+        }
+        let Some((scale, base)) =
+            self.bases(&dim).and_then(|(own, base)| Some((factor.mul(own)?, base)))
+        else {
+            return refuse(
+                "The factor of this unit is out of range.",
+                "too large",
+                "Define it from a unit nearer its own size.",
+            );
+        };
+        self.scaled.insert(id, (scale, base));
+        Sig::Unit(own)
+    }
+
+    /// The factor and dimension of a unit written as a product. A `factor` is
+    /// allowed only in a declaration.
+    pub fn unit_value(
+        &self,
+        module: ModuleId,
+        parts: &[UnitPart],
+        factor: bool,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<(Rational, Dim)> {
+        let mut found = (Rational::ONE, Dim::default());
+        for (index, part) in parts.iter().enumerate() {
+            let power = if part.op == UnitOp::Mul { 1 } else { -1 };
+            let refuse = |message: &str, label: &str, help: &str| {
+                self.error(module, Code::EUnit, part.span, message, label).help(help)
+            };
+            match &part.kind {
+                UnitPartKind::Number(text) => {
+                    let value = Rational::parse(text);
+                    let leading = index == 0 && value == Some(Rational::ONE);
+                    if !factor && !leading {
+                        diagnostics.push(refuse(
+                            "`convert` takes a unit, without a number.",
+                            "delete this",
+                            "Write `convert(x, kWh)` or `convert(x, USD / kWh)`, or declare a `unit` with that factor.",
+                        ));
+                        return None;
+                    }
+                    if value.is_some_and(|v| v <= Rational::ZERO) {
+                        diagnostics.push(refuse(
+                            "The factor of a unit is more than zero.",
+                            "not positive",
+                            "A unit is a size to measure with. Put a sign on the quantity.",
+                        ));
+                        return None;
+                    }
+                    let next =
+                        value.and_then(|v| v.powi(power.into())).and_then(|v| found.0.mul(v));
+                    let Some(next) = next else {
+                        diagnostics.push(refuse(
+                            "The factor of this unit is out of range.",
+                            "too large",
+                            "Define it from a unit nearer its own size.",
+                        ));
+                        return None;
+                    };
+                    found.0 = next;
+                }
+                UnitPartKind::Unit(TypeHead::Error) => return None,
+                UnitPartKind::Unit(head) => {
+                    let ty = hir::Type {
+                        head: *head,
+                        args: Vec::new(),
+                        units: Vec::new(),
+                        epoch: None,
+                        standing: None,
+                        span: part.span,
+                    };
+                    let dim = match self.resolve(module, &ty, true, diagnostics) {
+                        Ty::Num(_, dim) if !dim.is_none() => dim,
+                        Ty::Error => return None,
+                        other => {
+                            let shown = self.show(&other);
+                            let message = format!("`{shown}` is not a unit.");
+                            let d =
+                                self.error(module, Code::EUnit, part.span, message, "not a unit");
+                            diagnostics.push(d);
+                            return None;
+                        }
+                    };
+                    match self.product(&found.1, &dim, power) {
+                        Some(Product { dim, factors: [Rational::ONE, Rational::ONE] }) => {
+                            found.1 = dim;
+                        }
+                        _ => {
+                            diagnostics.push(self.two_scales(module, part.span));
+                            return None;
+                        }
+                    }
+                }
+                UnitPartKind::Other => {
+                    let d = if factor {
+                        refuse(
+                            "A unit is an exact number times other units. This is a value.",
+                            "not a number or a unit",
+                            "A rate that someone measured or guessed can change, so it is a value too: `let rate = fact(1.08.USD, \"...\") / 1.EUR;`.",
+                        )
+                    } else {
+                        refuse(
+                            "`convert` takes a unit here.",
+                            "not a unit",
+                            "Write `convert(x, kWh)` or `convert(x, USD / kWh)`.",
+                        )
+                    };
+                    diagnostics.push(d);
+                    return None;
+                }
+            }
+        }
+        Some(found)
+    }
+
+    fn two_scales(&self, module: ModuleId, span: Span) -> Diagnostic {
+        let message = "This names two units of one dimension, such as `Days` and `Weeks`.";
+        self.error(module, Code::EUnit, span, message, "mixed scales")
+            .help("Use one of them throughout. A value takes the other with `convert(x, U)`.")
+    }
+
     // ---- refinements --------------------------------------------------
 
     /// Bounds every value of a type satisfies.
@@ -177,7 +426,7 @@ impl<'a> Env<'a> {
             Ty::Refined(id, base) => {
                 let mut bounds = self.interval(base);
                 if let Definition::Alias { predicate: Some(p), .. } = &self.hir.symbol(*id).def {
-                    implied(&p.value, p.this, &mut bounds);
+                    implied(&p.value, p.this, self.scales(*id), &mut bounds);
                 }
                 bounds
             }
@@ -198,15 +447,38 @@ impl<'a> Env<'a> {
         }
     }
 
+    fn scales(&self, id: SymbolId) -> &Scales {
+        static NONE: Scales = BTreeMap::new();
+        match self.sig(id) {
+            Sig::Alias(scales) => scales,
+            _ => &NONE,
+        }
+    }
+
     /// Whether a value of a refinement's base satisfies its predicate.
     pub fn satisfies(&self, id: SymbolId, info: &Info) -> Option<bool> {
         match &self.hir.symbol(id).def {
-            Definition::Alias { predicate: Some(p), .. } => holds(&p.value, p.this, info),
+            Definition::Alias { predicate: Some(p), .. } => {
+                holds(&p.value, p.this, info, self.scales(id))
+            }
             _ => Some(true),
         }
     }
 
     // ---- written types ------------------------------------------------
+
+    /// The unit that a tax basis can be about.
+    fn money(&self, ty: &Ty) -> Option<Money> {
+        let Ty::Num(Dom::Any, dim) = ty else { return None };
+        let mut units = dim.exponents();
+        match (units.next()?, units.next()) {
+            ((Unit::Usd, 1), None) => Some(Money::Usd),
+            ((Unit::Declared(id), 1), None) if !self.scaled.contains_key(&id) => {
+                Some(Money::Declared(id))
+            }
+            _ => None,
+        }
+    }
 
     /// Resolves a type. Epochs and provenance sets are left to grading, which
     /// accepts them only on the outside of parameters, results and `let`s.
@@ -318,7 +590,13 @@ impl Resolver<'_, '_> {
             }
         };
         match factor {
-            Some(factor) => *dim = dim.times(&factor, power),
+            Some(factor) => match self.env.product(dim, &factor, power) {
+                Some(Product { dim: next, factors: [Rational::ONE, Rational::ONE] }) => *dim = next,
+                _ => {
+                    let d = self.env.two_scales(self.module, span);
+                    self.diagnostics.push(d);
+                }
+            },
             None => {
                 self.error(
                     Code::EUnit,
@@ -369,6 +647,10 @@ impl Resolver<'_, '_> {
                             _ => base,
                         }
                     }
+                    Definition::Unit { .. } if args.is_empty() => match self.env.sig(id) {
+                        Sig::Unit(dim) => Ty::Num(Dom::Any, dim.clone()),
+                        _ => Ty::Error,
+                    },
                     _ if !args.is_empty() => self.error(
                         Code::EType,
                         span,
@@ -394,7 +676,7 @@ impl Resolver<'_, '_> {
             "List" | "Option" | "Dist" | "Series" | "Record" => "one type, as in `List<Bool>`",
             "Map" | "By" => "two types, as in `By<Date, Date>`",
             "Vec" => "Vec<Real, 3>",
-            "PreTax" | "AfterTax" => "a base of `USD`",
+            "PreTax" | "AfterTax" => "a money unit, as in `PreTax<USD>`",
             "RealUSD" => "a year, as in `RealUSD<2026>`",
             "Rate" => "a unit, as in `Rate<1/Year>`",
             _ => "no arguments",
@@ -418,19 +700,19 @@ impl Resolver<'_, '_> {
                 _ => None,
             },
             ("PreTax" | "AfterTax", 1) => match &args[0] {
-                Arg::Ty(ty) if *ty == Ty::quantity(Unit::Usd) => {
-                    Some(Ty::quantity(if name == "PreTax" {
-                        Unit::PreTaxUsd
-                    } else {
-                        Unit::AfterTaxUsd
-                    }))
-                }
                 Arg::Ty(Ty::Error) => Some(Ty::Error),
+                Arg::Ty(ty) if self.env.money(ty).is_some() => self.env.money(ty).map(|money| {
+                    Ty::quantity(if name == "PreTax" {
+                        Unit::PreTax(money)
+                    } else {
+                        Unit::AfterTax(money)
+                    })
+                }),
                 _ => {
                     return self.error(
                         Code::EUnit,
                         span,
-                        format!("`{name}` has only one base in edition 0: `{name}<USD>`."),
+                        format!("`{name}` is about `USD` or a declared unit without a factor."),
                         "unsupported base",
                     );
                 }
@@ -461,8 +743,29 @@ impl Resolver<'_, '_> {
     }
 }
 
+/// Operand `i` of an operator, on the scale the operator works in.
+fn scaled(value: Interval, scales: &Scales, operator: &hir::Expr, i: usize) -> Interval {
+    match scales.get(&operator.site) {
+        Some(factors) => value.mul(Interval::exactly(factors[i])),
+        None => value,
+    }
+}
+
+/// The other side of a comparison, on the scale of the left operand, or of the
+/// right one when `flipped`.
+pub(crate) fn against(
+    other: Interval,
+    scales: &Scales,
+    operator: &hir::Expr,
+    flipped: bool,
+) -> Interval {
+    let Some([left, right]) = scales.get(&operator.site) else { return other };
+    let (mine, theirs) = if flipped { (right, left) } else { (left, right) };
+    theirs.div(*mine).map_or(Interval::default(), |by| other.mul(Interval::exactly(by)))
+}
+
 /// Evaluates a pure numeric predicate operand.
-fn operand(expr: &hir::Expr, this: hir::LocalId, info: &Info) -> Interval {
+fn operand(expr: &hir::Expr, this: hir::LocalId, info: &Info, scales: &Scales) -> Interval {
     match &expr.kind {
         hir::ExprKind::Local(id) if *id == this => {
             info.konst.as_ref().and_then(Const::number).map_or(info.iv, Interval::exactly)
@@ -471,7 +774,7 @@ fn operand(expr: &hir::Expr, this: hir::LocalId, info: &Info) -> Interval {
             Rational::parse(text).map_or(Interval::default(), Interval::exactly)
         }
         hir::ExprKind::Prim { op, args } => {
-            let at = |i: usize| operand(&args[i], this, info);
+            let at = |i: usize| scaled(operand(&args[i], this, info, scales), scales, expr, i);
             match op {
                 Prim::Neg => at(0).neg(),
                 Prim::Add => at(0).add(at(1)),
@@ -486,7 +789,7 @@ fn operand(expr: &hir::Expr, this: hir::LocalId, info: &Info) -> Interval {
 }
 
 /// Three-valued truth of a refinement predicate.
-fn holds(expr: &hir::Expr, this: hir::LocalId, info: &Info) -> Option<bool> {
+fn holds(expr: &hir::Expr, this: hir::LocalId, info: &Info, scales: &Scales) -> Option<bool> {
     match &expr.kind {
         hir::ExprKind::Bool(value) => Some(*value),
         hir::ExprKind::Case { scrutinee, arms, .. } => {
@@ -495,17 +798,17 @@ fn holds(expr: &hir::Expr, this: hir::LocalId, info: &Info) -> Option<bool> {
                     hir::PatternKind::Bool(value) => value == truth,
                     _ => false,
                 })?;
-                holds(&arm.body, this, info)
+                holds(&arm.body, this, info, scales)
             };
-            match holds(scrutinee, this, info) {
+            match holds(scrutinee, this, info, scales) {
                 Some(truth) => on(truth),
                 None => on(true).filter(|a| Some(*a) == on(false)),
             }
         }
         hir::ExprKind::Prim { op, args } => {
-            let at = |i: usize| operand(&args[i], this, info);
+            let at = |i: usize| scaled(operand(&args[i], this, info, scales), scales, expr, i);
             match op {
-                Prim::Not => holds(&args[0], this, info).map(|b| !b),
+                Prim::Not => holds(&args[0], this, info, scales).map(|b| !b),
                 Prim::Lt => at(0).below(at(1), false),
                 Prim::Le => at(0).below(at(1), true),
                 Prim::Gt => at(1).below(at(0), false),
@@ -531,11 +834,11 @@ fn holds(expr: &hir::Expr, this: hir::LocalId, info: &Info) -> Option<bool> {
 }
 
 /// Narrows `bounds` with the comparisons a true predicate implies.
-fn implied(expr: &hir::Expr, this: hir::LocalId, bounds: &mut Interval) {
+fn implied(expr: &hir::Expr, this: hir::LocalId, scales: &Scales, bounds: &mut Interval) {
     match &expr.kind {
         hir::ExprKind::Case { scrutinee, arms, origin: hir::CaseOrigin::And } => {
-            implied(scrutinee, this, bounds);
-            implied(&arms[0].body, this, bounds);
+            implied(scrutinee, this, scales, bounds);
+            implied(&arms[0].body, this, scales, bounds);
         }
         hir::ExprKind::Prim { op, args } => {
             let is_self = |e: &hir::Expr| matches!(e.kind, hir::ExprKind::Local(id) if id == this);
@@ -554,7 +857,8 @@ fn implied(expr: &hir::Expr, this: hir::LocalId, bounds: &mut Interval) {
                 [a, b] if is_self(b) => (true, a),
                 _ => return,
             };
-            *bounds = bounds.meet(compared(*op, flipped, operand(other, this, &nothing)));
+            let other = operand(other, this, &nothing, scales);
+            *bounds = bounds.meet(compared(*op, flipped, against(other, scales, expr, flipped)));
         }
         _ => {}
     }

@@ -7,9 +7,9 @@ mod functions;
 
 use crate::constant::{Const, Interval};
 use crate::cover::{Cover, Shape, shape};
-use crate::env::{Env, Info, ListId, Sig, compared};
+use crate::env::{Env, Info, ListId, Scales, Sig, against, compared};
 use crate::rational::Rational;
-use crate::ty::{Dim, Dom, Ty, Unit};
+use crate::ty::{Dim, Dom, Money, Ty, Unit};
 use omen_diag::{Code, Diagnostic, Span, closest};
 use omen_hir::Builtin;
 use omen_hir::hir::{
@@ -31,6 +31,8 @@ pub struct Table {
     pub holes: BTreeMap<SiteId, Option<Ty>>,
     /// Marked numbers and constants used where a probability belongs.
     pub shares: BTreeSet<Share>,
+    /// Exact factors that operands take before their operator, by its site.
+    pub scales: BTreeMap<SiteId, [Rational; 2]>,
 }
 
 /// A number written in this scope, or a constant that it names.
@@ -66,6 +68,7 @@ pub(crate) struct Body<'e, 'a> {
     sampled: BTreeSet<SiteId>,
     holes: BTreeMap<SiteId, Option<Ty>>,
     shares: BTreeSet<Share>,
+    scales: Scales,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -81,6 +84,7 @@ fn is_zero(expr: &Expr) -> bool {
             Rational::parse(text).is_some_and(|v| v == Rational::ZERO)
         }
         ExprKind::Block { result, .. } => is_zero(result),
+        ExprKind::Case { arms, .. } => arms.iter().all(|a| is_zero(&a.body)),
         _ => false,
     }
 }
@@ -163,6 +167,7 @@ impl<'e, 'a> Body<'e, 'a> {
             sampled: BTreeSet::new(),
             holes: BTreeMap::new(),
             shares: BTreeSet::new(),
+            scales: Scales::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -182,6 +187,7 @@ impl<'e, 'a> Body<'e, 'a> {
             sampled: self.sampled,
             holes: self.holes,
             shares: self.shares,
+            scales: self.scales,
         };
         (table, self.diagnostics)
     }
@@ -217,13 +223,18 @@ impl<'e, 'a> Body<'e, 'a> {
             (Some(((_, a), (_, b))), ..) if a != b => Code::EUnit,
             _ => Code::EType,
         };
+        let unit = expected.number().map_or(String::new(), |(_, dim)| dim.show(self.env.hir));
+        let same = format!(
+            "Both measure the same thing. Operators convert, but arguments, results and annotations do not: write `convert(..., {unit})`."
+        );
         let help = match (code, expected, found) {
             (Code::EHorizon, ..) => {
                 "The event may not have happened by the bound. Use `match` with `Reached(x)` and `Pending`."
             }
             (Code::EUnit, _, Ty::Int) => "Attach the unit to the number, as in `5.USD`.",
+            (Code::EUnit, ..) if self.commensurable(expected, found) => &same,
             (Code::EUnit, ..) => {
-                "Multiply or divide by a rate, or use a named conversion such as `days(...)` or `after_tax(...)`."
+                "Multiply or divide by a rate, or use a named conversion such as `after_tax(...)`."
             }
             (_, _, Ty::Option(_)) => "Use `match` with `Some(x)` and `None`.",
             (_, Ty::Int, Ty::Num(..) | Ty::Prob(_)) => {
@@ -240,8 +251,80 @@ impl<'e, 'a> Body<'e, 'a> {
         let message = format!("Expected {}, found {}.", tick(&want), tick(&have));
         self.report(code, span, message, format!("this is {}", tick(&have)), |d| {
             let d = d.context("expected", want).context("found", have);
-            if help.is_empty() { d } else { d.help(help) }
+            if help.is_empty() { d } else { d.help(help.to_string()) }
         })
+    }
+
+    // ---- scales -------------------------------------------------------
+
+    fn commensurable(&self, a: &Ty, b: &Ty) -> bool {
+        let dims = a.number().zip(b.number());
+        dims.is_some_and(|((_, a), (_, b))| a != b && self.env.ratio(&a, &b).is_some())
+    }
+
+    /// The factors that the operator at `site` applies. An expression may be
+    /// inferred twice, and the last time counts.
+    fn scale(&mut self, site: SiteId, factors: [Rational; 2]) {
+        if factors == [Rational::ONE; 2] {
+            self.scales.remove(&site);
+        } else {
+            self.scales.insert(site, factors);
+        }
+    }
+
+    /// What is known about a quantity times an exact factor.
+    fn times(&mut self, info: Info, factor: Rational, dim: &Dim, span: Span) -> Info {
+        let Some((dom, _)) = info.ty.number() else { return info };
+        let ty = Ty::Num(dom, dim.clone());
+        if factor == Rational::ONE {
+            return Info { ty, ..info };
+        }
+        let value = info.konst.as_ref().and_then(Const::number);
+        let konst = value.and_then(|v| v.mul(factor)).map(Const::Num);
+        if value.is_some() && konst.is_none() {
+            let message = "This number is out of range in the other unit.";
+            return self.fail(Code::ENumeric, span, message, "too large");
+        }
+        let integral = info.integral && factor.is_integer();
+        Info { ty, konst, iv: info.iv.mul(Interval::exactly(factor)), integral, ..info }
+    }
+
+    /// Infers the operand to the right of `a`. A number may come in another
+    /// scale, so it is not held to the hint, even inside its branches.
+    fn beside(&mut self, a: &Info, expr: &Expr, hint: Option<&Ty>) -> Info {
+        if a.ty.number().is_none() {
+            return self.infer(expr, hint);
+        }
+        let b = self.infer(expr, None);
+        self.wanted(expr, &a.ty.base());
+        b
+    }
+
+    /// Brings `b` to the unit of `a` when both measure the same thing.
+    fn align(&mut self, site: SiteId, a: &Info, b: Info, span: Span) -> Info {
+        self.scale(site, [Rational::ONE; 2]);
+        let Some(((_, to), (_, from))) = a.ty.number().zip(b.ty.number()) else { return b };
+        if to == from {
+            return b;
+        }
+        let Some(factor) = self.env.ratio(&from, &to) else { return b };
+        self.scale(site, [Rational::ONE, factor]);
+        self.times(b, factor, &to, span)
+    }
+
+    /// `convert(x, U)`.
+    fn convert(&mut self, parts: &[hir::UnitPart], args: &[Expr], expr: &Expr) -> Info {
+        let info = self.infer(&args[0], None);
+        let to = self.env.unit_value(self.module, parts, false, &mut self.diagnostics);
+        let Some((_, to)) = to else { return self.env.info(Ty::Error) };
+        if info.ty.is_error() {
+            return info;
+        }
+        let want = Ty::Num(Dom::Any, to.clone());
+        let factor = info.ty.number().and_then(|(_, from)| self.env.ratio(&from, &to));
+        let Some(factor) = factor else { return self.mismatch(&want, &info.ty, args[0].span) };
+        self.scale(expr.site, [factor, Rational::ONE]);
+        self.times(info, factor, &to, args[0].span)
     }
 
     // ---- coercion -----------------------------------------------------
@@ -469,6 +552,7 @@ impl<'e, 'a> Body<'e, 'a> {
                 Sig::Data(ty) => self.env.info(ty.clone()),
                 _ => self.env.info(Ty::Error),
             },
+            ExprKind::Convert(_) => self.env.info(Ty::Error),
             ExprKind::CheckedNarrow(_) => self.fail(
                 Code::EType,
                 span,
@@ -491,7 +575,7 @@ impl<'e, 'a> Body<'e, 'a> {
                 self.check(epoch, &Ty::Date);
                 self.env.info(Ty::dist(value.ty))
             }
-            ExprKind::Prim { op, args } => self.prim(*op, args, span),
+            ExprKind::Prim { op, args } => self.prim(*op, args, expr),
             ExprKind::Case { scrutinee, arms, origin } => {
                 self.case(scrutinee, arms, *origin, span, hint)
             }
@@ -646,6 +730,9 @@ impl<'e, 'a> Body<'e, 'a> {
                     hir::SymbolKind::Credal => {
                         d.help(format!("Rank with it: `EAdmissible({})`.", symbol.name))
                     }
+                    hir::SymbolKind::Unit => {
+                        d.help(format!("Attach it to a number: `1.{}`.", symbol.name))
+                    }
                     hir::SymbolKind::Sensor => d.help(format!(
                         "Use it in `measure({}, key, value, release)`.",
                         symbol.name
@@ -794,7 +881,7 @@ impl<'e, 'a> Body<'e, 'a> {
 
     // ---- operators ----------------------------------------------------
 
-    fn prim(&mut self, op: Prim, args: &[Expr], span: Span) -> Info {
+    fn prim(&mut self, op: Prim, args: &[Expr], expr: &Expr) -> Info {
         match op {
             Prim::Not => {
                 let info = self.check(&args[0], &Ty::Bool);
@@ -817,15 +904,15 @@ impl<'e, 'a> Body<'e, 'a> {
                     info.konst.as_ref().and_then(Const::number).map(|v| Const::Num(v.neg()));
                 Info { konst, iv: info.iv.neg(), integral: info.integral, ..self.env.info(ty) }
             }
-            Prim::Add | Prim::Sub | Prim::Mul | Prim::Div => self.arithmetic(op, args, span),
+            Prim::Add | Prim::Sub | Prim::Mul | Prim::Div => self.arithmetic(op, args, expr),
             Prim::Index => self.index(args),
-            _ => self.compare(op, args, span),
+            _ => self.compare(op, args, expr.site),
         }
     }
 
-    fn arithmetic(&mut self, op: Prim, args: &[Expr], span: Span) -> Info {
-        let a = self.infer(&args[0], None);
-        let b = self.infer(&args[1], None);
+    fn arithmetic(&mut self, op: Prim, args: &[Expr], expr: &Expr) -> Info {
+        let mut a = self.infer(&args[0], None);
+        let mut b = self.infer(&args[1], None);
         if matches!(op, Prim::Add | Prim::Sub) {
             // A date moves by days. Everything else adds to its own kind.
             let days = Ty::quantity(Unit::Days);
@@ -865,7 +952,30 @@ impl<'e, 'a> Body<'e, 'a> {
                 return self.mismatch(&Ty::plain(Dom::Any), &info.ty, arg.span);
             }
         }
-        let ((da, ua), (db, ub)) = (a.ty.number().unwrap(), b.ty.number().unwrap());
+        let power = if op == Prim::Mul { 1 } else { -1 };
+        let mut dim = Dim::default();
+        if matches!(op, Prim::Add | Prim::Sub) {
+            b = self.align(expr.site, &a, b, args[1].span);
+        } else {
+            let ((_, ua), (_, ub)) = (a.ty.number().unwrap(), b.ty.number().unwrap());
+            let Some(product) = self.env.product(&ua, &ub, power) else {
+                let message = "The units of this product are out of range.";
+                return self.fail(Code::ENumeric, expr.span, message, "too large");
+            };
+            let [left, right] = product.factors;
+            self.scale(expr.site, product.factors);
+            if left != Rational::ONE {
+                a = self.times(a, left, &ua, args[0].span);
+            }
+            if right != Rational::ONE {
+                b = self.times(b, right, &ub, args[1].span);
+            }
+            dim = product.dim;
+        }
+        if a.ty.is_error() || b.ty.is_error() {
+            return self.env.info(Ty::Error);
+        }
+        let ((da, _), (db, _)) = (a.ty.number().unwrap(), b.ty.number().unwrap());
         let ints = a.ty.base() == Ty::Int && b.ty.base() == Ty::Int;
         let ty = match op {
             Prim::Add | Prim::Sub => {
@@ -874,14 +984,11 @@ impl<'e, 'a> Body<'e, 'a> {
                     ty => ty,
                 }
             }
-            _ => {
-                let power = if op == Prim::Mul { 1 } else { -1 };
-                match da.join(db) {
-                    _ if ints && op == Prim::Mul => Ty::Int,
-                    Some(dom) => Ty::Num(dom, ua.times(&ub, power)),
-                    None => return self.mismatch(&a.ty, &b.ty, args[1].span),
-                }
-            }
+            _ => match da.join(db) {
+                _ if ints && op == Prim::Mul => Ty::Int,
+                Some(dom) => Ty::Num(dom, dim),
+                None => return self.mismatch(&a.ty, &b.ty, args[1].span),
+            },
         };
         let number = |i: &Info| i.konst.as_ref().and_then(Const::number);
         let (x, y) = (number(&a), number(&b));
@@ -900,7 +1007,7 @@ impl<'e, 'a> Body<'e, 'a> {
             || ty == Ty::Int && matches!(value, Some(Some(v)) if v.to_i64().is_none());
         if overflow {
             let message = "This constant arithmetic overflows.";
-            return self.fail(Code::ENumeric, span, message, "out of range");
+            return self.fail(Code::ENumeric, expr.span, message, "out of range");
         }
         let iv = match op {
             Prim::Add => a.iv.add(b.iv),
@@ -928,9 +1035,10 @@ impl<'e, 'a> Body<'e, 'a> {
         Info { konst, ..self.env.info(Ty::Date) }
     }
 
-    fn compare(&mut self, op: Prim, args: &[Expr], _span: Span) -> Info {
+    fn compare(&mut self, op: Prim, args: &[Expr], site: SiteId) -> Info {
         let a = self.infer(&args[0], None);
-        let b = self.infer(&args[1], Some(&a.ty.base()));
+        let b = self.beside(&a, &args[1], Some(&a.ty.base()));
+        let b = self.align(site, &a, b, args[1].span);
         self.wanted(&args[0], &b.ty.base());
         if a.ty.is_error() || b.ty.is_error() {
             return self.env.info(Ty::Error);
@@ -1076,6 +1184,8 @@ impl<'e, 'a> Body<'e, 'a> {
                         .map_or(Interval::default(), |i| i.iv)
                 };
                 let (left, right) = (bounds(0), bounds(1));
+                let right = against(right, &self.scales, cond, false);
+                let left = against(left, &self.scales, cond, true);
                 if let Some(place) = place(&args[0]) {
                     self.facts.push((place, compared(op, false, right)));
                 }
@@ -1328,6 +1438,7 @@ impl<'e, 'a> Body<'e, 'a> {
             }
             ExprKind::Builtin(builtin) => self.builtin_call(*builtin, args, expr, hint),
             ExprKind::CheckedNarrow(head) => self.narrow(*head, args, span),
+            ExprKind::Convert(parts) => self.convert(parts, args, expr),
             ExprKind::Lambda { params, body } => {
                 if !self.arity("this lambda", args, params.len(), span) {
                     return self.env.info(Ty::Error);
@@ -1771,28 +1882,50 @@ impl<'e, 'a> Body<'e, 'a> {
                 self.check(&args[0], &Ty::Date);
                 self.env.info(Ty::Event)
             }
+            "convert" => unreachable!("lowering names its unit"),
+            // `convert(x, Days)` and `convert(x, Weeks)` by their older names.
             "days" | "weeks" => {
-                let (from, to, factor) = if name == "days" {
-                    (Unit::Weeks, Unit::Days, Rational::int(7))
-                } else {
-                    (Unit::Days, Unit::Weeks, Rational::new(1, 7).expect("nonzero"))
+                let to = if name == "days" { Unit::Days } else { Unit::Weeks };
+                let other = if name == "days" { Unit::Weeks } else { Unit::Days };
+                let other = Ty::quantity(other);
+                let mut info = self.infer(&args[0], Some(&other));
+                let dim = Dim::of(to);
+                let known = |info: &Info| {
+                    let (_, from) = info.ty.number()?;
+                    self.env.ratio(&from, &dim)
                 };
-                let info = self.check(&args[0], &Ty::quantity(from));
-                let konst = info
-                    .konst
-                    .as_ref()
-                    .and_then(Const::number)
-                    .and_then(|v| v.mul(factor))
-                    .map(Const::Num);
-                let iv = info.iv.mul(Interval::exactly(factor));
-                let integral = info.integral && name == "days";
-                Info { konst, iv, integral, ..self.env.info(Ty::quantity(to)) }
+                let mut factor = known(&info);
+                if factor.is_none() {
+                    // Reports the mismatch, or gives a literal zero its unit.
+                    info = self.coerce(info, &other, &args[0]);
+                    factor = self
+                        .env
+                        .ratio(&info.ty.number().unwrap_or((Dom::Any, Dim::default())).1, &dim);
+                }
+                let Some(factor) = factor.filter(|_| !info.ty.is_error()) else {
+                    return self.env.info(Ty::Error);
+                };
+                self.scale(expr.site, [factor, Rational::ONE]);
+                self.times(info, factor, &dim, args[0].span)
             }
             "after_tax" => {
-                let gross = self.check(&args[0], &Ty::quantity(Unit::PreTaxUsd));
+                let usd = Ty::quantity(Unit::PreTax(Money::Usd));
+                let mut gross = self.infer(&args[0], Some(&usd));
                 let rate = self.check(&args[1], &Ty::Prob(Dom::Any));
+                let money = gross.ty.number().and_then(|(_, dim)| {
+                    let mut units = dim.exponents();
+                    match (units.next()?, units.next()) {
+                        ((Unit::PreTax(money), 1), None) => Some(money),
+                        _ => None,
+                    }
+                });
+                if money.is_none() {
+                    gross = self.coerce(gross, &usd, &args[0]);
+                }
+                let money = money.unwrap_or(Money::Usd);
                 let keep = Interval::exactly(Rational::ONE).add(rate.iv.neg());
-                Info { iv: gross.iv.mul(keep), ..self.env.info(Ty::quantity(Unit::AfterTaxUsd)) }
+                let net = Ty::quantity(Unit::AfterTax(money));
+                Info { iv: gross.iv.mul(keep), ..self.env.info(net) }
             }
             "as_of_cut" => {
                 let info = self.infer(&args[0], None);
@@ -1875,7 +2008,8 @@ impl<'e, 'a> Body<'e, 'a> {
             "map" => self.map(args, hint),
             "max" | "min" => {
                 let a = self.infer(&args[0], hint);
-                let b = self.infer(&args[1], hint);
+                let b = self.beside(&a, &args[1], hint);
+                let b = self.align(expr.site, &a, b, args[1].span);
                 let ty = self.join_exprs((&a.ty, &args[0]), (&b.ty, &args[1]));
                 if ty.is_error() {
                     return self.env.info(ty);
@@ -2838,7 +2972,21 @@ impl<'e, 'a> Body<'e, 'a> {
         let info = if actual.is_error() || actual.has(&|t| *t == Ty::Hole) {
             self.infer(expr, None)
         } else {
-            self.check(expr, actual)
+            // An expected value may use another scale of the same unit.
+            let info = self.infer(expr, Some(actual));
+            let to = actual.number().map(|(_, to)| to);
+            let factor = to.as_ref().zip(info.ty.number()).and_then(|(to, (_, from))| {
+                (from != *to).then(|| self.env.ratio(&from, to)).flatten()
+            });
+            let info = match (factor, to) {
+                (Some(factor), Some(to)) => {
+                    let info = self.times(info, factor, &to, expr.span);
+                    self.infos[expr.site.0 as usize] = Some(info.clone());
+                    info
+                }
+                _ => info,
+            };
+            self.coerce(info, actual, expr)
         };
         if info.konst.is_none() && self.diagnostics.len() == mark {
             self.fail(

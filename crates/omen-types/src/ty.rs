@@ -23,39 +23,66 @@ impl Dom {
     }
 }
 
-/// Nominal unit atoms. Tax and price bases never convert implicitly.
+/// Nominal unit atoms. Tax and price bases never convert implicitly. Units of
+/// one dimension, such as `Days` and `Weeks`, are different atoms related by
+/// [`crate::env::Env::base`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Unit {
     Usd,
-    PreTaxUsd,
-    AfterTaxUsd,
+    PreTax(Money),
+    AfterTax(Money),
     RealUsd(u32),
-    Share,
+    Seconds,
+    Minutes,
+    Hours,
     Days,
     Weeks,
     Month,
     Year,
+    /// A base or scaled unit that the program declares.
+    Declared(SymbolId),
+}
+
+/// What a tax basis is about: a unit that stands alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Money {
+    Usd,
+    Declared(SymbolId),
+}
+
+impl Money {
+    pub fn unit(self) -> Unit {
+        match self {
+            Money::Usd => Unit::Usd,
+            Money::Declared(id) => Unit::Declared(id),
+        }
+    }
 }
 
 impl Unit {
-    pub fn name(self) -> String {
+    pub fn name(self, program: &Program) -> String {
         match self {
             Unit::Usd => "USD".into(),
-            Unit::PreTaxUsd => "PreTax<USD>".into(),
-            Unit::AfterTaxUsd => "AfterTax<USD>".into(),
+            Unit::PreTax(money) => format!("PreTax<{}>", money.unit().name(program)),
+            Unit::AfterTax(money) => format!("AfterTax<{}>", money.unit().name(program)),
             Unit::RealUsd(year) => format!("RealUSD<{year}>"),
-            Unit::Share => "Share".into(),
+            Unit::Seconds => "Seconds".into(),
+            Unit::Minutes => "Minutes".into(),
+            Unit::Hours => "Hours".into(),
             Unit::Days => "Days".into(),
             Unit::Weeks => "Weeks".into(),
             Unit::Month => "Month".into(),
             Unit::Year => "Year".into(),
+            Unit::Declared(id) => program.unit_name(id).into(),
         }
     }
 
     pub fn of(builtin: Builtin) -> Option<Unit> {
         Some(match builtin.name() {
             "USD" => Unit::Usd,
-            "Share" => Unit::Share,
+            "Seconds" => Unit::Seconds,
+            "Minutes" => Unit::Minutes,
+            "Hours" => Unit::Hours,
             "Days" | "Duration" => Unit::Days,
             "Weeks" => Unit::Weeks,
             "Month" => Unit::Month,
@@ -95,10 +122,21 @@ impl Dim {
         self.0.iter().map(|(u, e)| (*u, *e))
     }
 
-    /// Canonical text such as `USD/Share`. A plain number is `1`.
-    pub fn show(&self) -> String {
-        let repeat = |unit: Unit, n: i32| vec![unit.name(); n.unsigned_abs() as usize];
-        let (above, below): (Vec<_>, Vec<_>) = self.exponents().partition(|(_, e)| *e > 0);
+    pub fn power(&self, unit: Unit) -> i32 {
+        self.0.get(&unit).copied().unwrap_or(0)
+    }
+
+    /// Canonical text such as `USD/Share`. A plain number is `1`. Declared units
+    /// follow the prelude's in the order of their names, not of declaration.
+    pub fn show(&self, program: &Program) -> String {
+        let declared = |unit: &Unit| match unit {
+            Unit::Declared(_) => unit.name(program),
+            _ => String::new(),
+        };
+        let mut all: Vec<(Unit, i32)> = self.exponents().collect();
+        all.sort_by_cached_key(|(unit, _)| declared(unit));
+        let repeat = |unit: Unit, n: i32| vec![unit.name(program); n.unsigned_abs() as usize];
+        let (above, below): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, e)| *e > 0);
         let above: Vec<String> = above.into_iter().flat_map(|(u, e)| repeat(u, e)).collect();
         let below: Vec<String> = below.into_iter().flat_map(|(u, e)| repeat(u, e)).collect();
         let mut text = if above.is_empty() { "1".to_string() } else { above.join("*") };
@@ -228,16 +266,16 @@ impl Ty {
             let symbol = program.symbol(*id);
             if symbol.module == program.entry { symbol.name.clone() } else { symbol.id.clone() }
         };
-        self.print(&name)
+        self.print(program, &name)
     }
 
     /// Canonical schema text with nominal names qualified.
     pub fn schema(&self, program: &Program) -> String {
-        self.print(&|id| program.symbol(*id).id.clone())
+        self.print(program, &|id| program.symbol(*id).id.clone())
     }
 
-    fn print(&self, name: &dyn Fn(&SymbolId) -> String) -> String {
-        let p = |t: &Ty| t.print(name);
+    fn print(&self, program: &Program, name: &dyn Fn(&SymbolId) -> String) -> String {
+        let p = |t: &Ty| t.print(program, name);
         match self {
             Ty::Error | Ty::Hole => "_".into(),
             Ty::Unit => "Unit".into(),
@@ -255,8 +293,8 @@ impl Ty {
                 };
                 match (dim.is_none(), dom) {
                     (true, _) => scalar.into(),
-                    (false, Dom::Any) => dim.show(),
-                    (false, _) => format!("{scalar}*{}", dim.show()),
+                    (false, Dom::Any) => dim.show(program),
+                    (false, _) => format!("{scalar}*{}", dim.show(program)),
                 }
             }
             Ty::Prob(_) => "Prob".into(),

@@ -139,6 +139,11 @@ pub fn label(policy: &Policy, table: &[usize]) -> String {
     rows.join(", ")
 }
 
+/// How many of the smallest unit one of this type is.
+fn grain(ty: &Ty) -> Rat {
+    Rat::int(if *ty == Ty::Case { 12 } else { 1 })
+}
+
 impl Run<'_> {
     fn eval(&mut self, e: &Expr, env: &mut Vec<(String, V)>) -> V {
         match &*e.kind {
@@ -185,6 +190,27 @@ impl Run<'_> {
             }
             Kind::And(a, b) => V::Bool(self.eval(a, env).truth() && self.eval(b, env).truth()),
             Kind::Or(a, b) => V::Bool(self.eval(a, env).truth() || self.eval(b, env).truth()),
+            Kind::Convert(a) => V::Num(self.eval(a, env).num() * grain(&a.ty) / grain(&e.ty)),
+            // Count in the smallest unit, and give the answer in the node's own.
+            Kind::Bin(op, a, b) if [&a.ty, &b.ty].contains(&&Ty::Case) => {
+                let x = self.eval(a, env).num() * grain(&a.ty);
+                let y = self.eval(b, env).num() * grain(&b.ty);
+                let number = |v: Rat| V::Num(v / grain(&e.ty));
+                match op {
+                    Bin::Add => number(x + y),
+                    Bin::Sub => number(x - y),
+                    Bin::Mul => number(x * y),
+                    Bin::Div => number(x / y),
+                    Bin::Max => number(x.max(y)),
+                    Bin::Min => number(x.min(y)),
+                    Bin::Lt => V::Bool(x < y),
+                    Bin::Le => V::Bool(x <= y),
+                    Bin::Gt => V::Bool(x > y),
+                    Bin::Ge => V::Bool(x >= y),
+                    Bin::Eq => V::Bool(x == y),
+                    Bin::Ne => V::Bool(x != y),
+                }
+            }
             Kind::Bin(op, a, b) => {
                 let (a, b) = (self.eval(a, env), self.eval(b, env));
                 match op {

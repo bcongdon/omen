@@ -5,6 +5,7 @@ raised for branches that leave different live resources, a lambda capturing a re
 or replaying or checkpointing while one is live.
 
 ```omn-fragment
+unit Share;
 linear struct Lot { shares: Share }
 fn sell(l: Lot) -> USD {
     let Lot { shares } = l;
@@ -18,6 +19,7 @@ fn twice() -> USD {
 
 Consume it once:
 ```omn
+unit Share;
 linear struct Lot { shares: Share }
 fn sell(l: Lot) -> USD {
     let Lot { shares } = l;
@@ -29,6 +31,7 @@ fn once() -> USD { sell(Lot { shares: 1.Share }) }
 Reading a plain field does not use the value up, so read before you consume:
 
 ```omn
+unit Share;
 linear struct Lot { shares: Share, basis: USD }
 fn gain(lot: Lot) -> USD {
     let cost = peek(lot).basis;
