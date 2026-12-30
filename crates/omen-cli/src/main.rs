@@ -4,14 +4,14 @@
 mod args;
 mod files;
 
-use args::{Backend, Cache, Command, Format};
+use args::{Backend, Cache, Command, Data, Format};
 use omen_diag::{Code, Diagnostic, Op, Phase, Response, SourceMap, guide, render_human_all};
 use omen_infer::plan::{Kernel, Plan};
 use omen_infer::{
     Host, Scalar, Soa64, Stop, Store, WorldExecutor, human, report::RunReport,
     snapshot::parse_strict,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::ExitCode;
@@ -101,7 +101,7 @@ fn run(raw: &[String]) -> (Response, SourceMap) {
             ),
         },
         Ok(Command::Simulate { op, entry, options, data, cache, backend }) => {
-            simulate(op, &entry, &options, data.as_deref(), &cache, backend)
+            simulate(op, &entry, &options, &data, &cache, backend)
         }
         Ok(Command::Check { entry }) => match files::with_imports(&entry) {
             Err(diagnostic) => (Response::new(Op::Check, vec![*diagnostic], None), none),
@@ -117,12 +117,11 @@ fn simulate(
     op: Op,
     entry: &str,
     options: &omen_infer::Options,
-    data: Option<&str>,
+    data: &[Data],
     cache: &Cache,
     backend: Backend,
 ) -> (Response, SourceMap) {
-    let loaded = files::with_imports(entry)
-        .and_then(|project| Ok((project, data.map(snapshot).transpose()?.unwrap_or_default())));
+    let loaded = files::with_imports(entry).and_then(|project| Ok((project, providers(data)?)));
     let (project, data) = match loaded {
         Ok(loaded) => loaded,
         Err(diagnostic) => {
@@ -257,17 +256,44 @@ fn kept<T>(cache: &Cache, run: impl FnOnce(Option<&dyn Store>) -> T) -> T {
     run(None)
 }
 
-/// Reads the `--data` file: one JSON array of snapshot entries.
-fn snapshot(path: &str) -> Result<Vec<Value>, Box<Diagnostic>> {
-    let bytes = std::fs::read(path).map_err(|error| {
+/// The request's `data` for the `--data` files: each JSON array's entries, and
+/// each table as its own text for the engine to type.
+fn providers(data: &[Data]) -> Result<Vec<Value>, Box<Diagnostic>> {
+    let mut items = Vec::new();
+    for source in data {
+        match source.table {
+            Some(format) => items.push(table(source, format)?),
+            None => items.append(&mut snapshot(&source.path)?),
+        }
+    }
+    Ok(items)
+}
+
+fn bytes(path: &str) -> Result<Vec<u8>, Box<Diagnostic>> {
+    std::fs::read(path).map_err(|error| {
         let message = format!("Cannot read `{path}`: {}.", error.kind());
         Box::new(Diagnostic::new(Code::ERequest, message).context("path", path))
-    })?;
-    let invalid = |message: String| {
-        let d = Diagnostic::in_phase(Code::EData, Phase::Data, message).context("path", "");
-        Box::new(d.context("file", path))
-    };
-    match parse_strict(&bytes) {
+    })
+}
+
+fn invalid(path: &str, message: String) -> Box<Diagnostic> {
+    let d = Diagnostic::in_phase(Code::EData, Phase::Data, message).context("path", "");
+    Box::new(d.context("file", path))
+}
+
+fn table(source: &Data, format: &str) -> Result<Value, Box<Diagnostic>> {
+    let path = &source.path;
+    let text = String::from_utf8(bytes(path)?)
+        .map_err(|_| invalid(path, format!("`{path}` is not UTF-8 text.")))?;
+    // Only the name travels, so an answer does not depend on where the file is.
+    let file = std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy();
+    Ok(json!({"hook": source.hook, "format": format, "file": file, "text": text}))
+}
+
+/// Reads a JSON data file: one array of snapshot entries.
+fn snapshot(path: &str) -> Result<Vec<Value>, Box<Diagnostic>> {
+    let invalid = |message| invalid(path, message);
+    match parse_strict(&bytes(path)?) {
         Ok(Value::Array(entries)) => Ok(entries),
         Ok(_) => Err(invalid("The data file holds an array of snapshot entries.".into())),
         Err(error) => Err(invalid(format!("The data file is not valid JSON: {error}."))),

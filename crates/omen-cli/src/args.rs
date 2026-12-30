@@ -23,8 +23,8 @@ pub enum Command {
         op: Op,
         entry: String,
         options: omen_infer::Options,
-        /// Path of the snapshot array.
-        data: Option<String>,
+        /// Snapshot arrays and tables, in the order given.
+        data: Vec<Data>,
         cache: Cache,
         backend: Backend,
     },
@@ -32,6 +32,16 @@ pub enum Command {
         topic: Option<String>,
     },
     Version,
+}
+
+/// One `--data`: a JSON snapshot, or a CSV or TSV table.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Data {
+    /// The hook a table is for, when the line says.
+    pub hook: Option<String>,
+    pub path: String,
+    /// `csv` or `tsv` by extension. Anything else is read as JSON.
+    pub table: Option<&'static str>,
 }
 
 /// Where results are kept between runs.
@@ -117,7 +127,7 @@ pub fn parse(raw: &[String]) -> Parse<Command> {
     Ok(match op {
         Op::Fmt => Command::Fmt { entry, check },
         Op::Run | Op::Test | Op::Xray => {
-            check_options(op, &simulation, data.is_some())?;
+            check_options(op, &simulation, !data.is_empty())?;
             Command::Simulate { op, entry, options: simulation, data, cache, backend }
         }
         _ => Command::Check { entry },
@@ -130,7 +140,7 @@ struct Flags {
     /// `fmt --check`.
     check: bool,
     simulation: omen_infer::Options,
-    data: Option<String>,
+    data: Vec<Data>,
     cache: Cache,
     backend: Backend,
 }
@@ -205,7 +215,8 @@ fn options(raw: &[String], op: Op) -> Parse<Flags> {
         if name != "--format" && !flags(op).contains(&name) {
             return Err(Box::new(unknown(op, arg)));
         }
-        if seen.contains(&name) {
+        // Each `--data` adds to the run.
+        if seen.contains(&name) && name != "--data" {
             let d = request(format!("`{name}` is given twice.")).context("flag", name);
             return Err(Box::new(d));
         }
@@ -253,7 +264,7 @@ fn set(found: &mut Flags, name: &str, value: String) -> Parse<()> {
         "--seed" => simulation.seed = Some(value),
         "--replay" => simulation.replay = Some(value),
         "--root" => simulation.root = Some(value),
-        "--data" => found.data = Some(value),
+        "--data" => found.data.push(data(&value)?),
         "--cache-dir" if value.is_empty() => {
             let d = request("`--cache-dir` needs a directory.").context("flag", name);
             return Err(Box::new(d));
@@ -287,6 +298,33 @@ fn set(found: &mut Flags, name: &str, value: String) -> Parse<()> {
     Ok(())
 }
 
+/// `PATH` or `Hook=PATH`. Only a dotted name before the first `=` is a hook,
+/// so `./a=b.csv` is a path.
+fn data(value: &str) -> Parse<Data> {
+    let name = |part: &str| {
+        part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let (hook, path) = match value.split_once('=') {
+        Some((hook, path)) if hook.split('.').all(name) => (Some(hook.to_string()), path),
+        _ => (None, value),
+    };
+    let extension = std::path::Path::new(path).extension().and_then(|e| e.to_str());
+    let table = match extension.map(str::to_ascii_lowercase).as_deref() {
+        Some("csv") => Some("csv"),
+        Some("tsv") => Some("tsv"),
+        _ => None,
+    };
+    if hook.is_some() && table.is_none() {
+        let d = request(format!(
+            "`--data Hook=PATH` takes a .csv or .tsv file, not `{path}`. A JSON snapshot names \
+             its own hooks."
+        ));
+        return Err(Box::new(d.context("data", value).help(format!("Write `--data {path}`."))));
+    }
+    Ok(Data { hook, path: path.into(), table })
+}
+
 fn unknown(op: Op, arg: &str) -> Diagnostic {
     let flags = [&["--format"], flags(op)].concat().join(", ");
     request(format!("`omen {}` has no flag `{arg}`.", op.as_str()))
@@ -317,18 +355,18 @@ mod tests {
 
     #[test]
     fn reads_simulation_flags() {
-        let simulate = |op, options, data: Option<&str>| Command::Simulate {
+        let simulate = |op, options, paths: &[&str]| Command::Simulate {
             op,
             entry: "a.omn".into(),
             options,
-            data: data.map(Into::into),
+            data: paths.iter().map(|p| data(p).unwrap()).collect(),
             cache: Cache::Off,
             backend: Backend::Soa,
         };
         let root = omen_infer::Options { root: Some("choice".into()), ..Default::default() };
         assert_eq!(
             parse(&line("xray a.omn --root choice")).unwrap(),
-            simulate(Op::Xray, root, None)
+            simulate(Op::Xray, root, &[])
         );
         let options = omen_infer::Options {
             as_of: Some("2030-01-01".into()),
@@ -337,15 +375,32 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            parse(&line("run a.omn --as-of=2030-01-01 --seed 7 --worlds=100 --data d.json"))
-                .unwrap(),
-            simulate(Op::Run, options, Some("d.json"))
+            parse(&line(
+                "run a.omn --as-of=2030-01-01 --seed 7 --worlds=100 --data d.json --data=H=t.CSV"
+            ))
+            .unwrap(),
+            simulate(Op::Run, options, &["d.json", "H=t.CSV"])
         );
         let replay = omen_infer::Options { replay: Some("om0_x".into()), ..Default::default() };
         assert_eq!(
             parse(&line("test a.omn --replay om0_x")).unwrap(),
-            simulate(Op::Test, replay, None)
+            simulate(Op::Test, replay, &[])
         );
+    }
+
+    #[test]
+    fn data_names_a_hook_before_the_first_equals() {
+        let read = |value| data(value).map(|d| (d.hook, d.path, d.table));
+        let found = |hook: Option<&str>, path: &str, table| {
+            Ok((hook.map(String::from), path.to_string(), table))
+        };
+        assert_eq!(
+            read("plans.Returns=a=b.tsv"),
+            found(Some("plans.Returns"), "a=b.tsv", Some("tsv"))
+        );
+        assert_eq!(read("./a=b.csv"), found(None, "./a=b.csv", Some("csv")));
+        assert_eq!(read("data.txt"), found(None, "data.txt", None));
+        assert_eq!(read("H=d.json").unwrap_err().code, Code::ERequest);
     }
 
     #[test]

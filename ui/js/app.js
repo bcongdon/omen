@@ -18,7 +18,7 @@ const PANELS = [['outcomes', 'Outcomes'], ['decisions', 'Decisions'], ['leverage
 
 const pristine = {};
 let loads = 0;
-/** The data file in use for each model: its name, its text, its hook names, whether tests use it, and whether it may hold hooks the model never reads. */
+/** The data in use for each model: its badge, the text of the request's `data`, what it holds, whether tests use it, and whether it may hold hooks the model never reads. */
 const snapshots = new Map();
 const snapshot = () => snapshots.get(S.entry);
 const issue = (code, message) => ({ code, severity: 'error', message, primary: null, related: [], fixes: [], guide: code });
@@ -134,15 +134,30 @@ async function simulate() {
 
 // ---- Data file --------------------------------------------------------------
 
-/** Reads a snapshot file. Only its outer shape is checked here: what the entries mean is the engine's to judge. */
-async function attach(file) {
+/** Reads snapshots and tables. Only the outer shape of JSON is checked here: what any of it means is the engine's to judge. */
+async function attach(files) {
   const entry = S.entry, refuse = message => { if (entry === S.entry) { S.problems.data = [issue('E-DATA', message)]; drawAll(); } };
-  if (file.size > LIMIT) return refuse(`\`${file.name}\` is ${(file.size / (1 << 20)).toFixed(1)} MiB. The engine takes at most 16 MiB, source included.`);
-  let text, list;
-  try { text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); } catch { return refuse(`\`${file.name}\` is not UTF-8 text.`); }
-  try { list = JSON.parse(text); } catch (e) { return refuse(`\`${file.name}\` is not valid JSON: ${e.message}`); }
-  if (!Array.isArray(list)) return refuse(`\`${file.name}\` does not hold an array of snapshot entries.`);
-  snapshots.set(entry, { id: ++loads, name: file.name, text, hooks: [...new Set(list.map(e => e?.hook).filter(k => typeof k === 'string'))], tests: snapshots.get(entry)?.tests ?? false, extra: snapshots.get(entry)?.extra ?? false });
+  const size = files.reduce((sum, f) => sum + f.size, 0), names = files.map(f => f.name);
+  if (size > LIMIT) return refuse(`\`${names.join('`, `')}\` is ${(size / (1 << 20)).toFixed(1)} MiB. The engine takes at most 16 MiB, source included.`);
+  const items = [], hooks = [];
+  let tables = 0, alone;
+  for (const file of files) {
+    let text, list;
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); } catch { return refuse(`\`${file.name}\` is not UTF-8 text.`); }
+    const format = /\.(csv|tsv)$/i.exec(file.name)?.[1].toLowerCase();
+    if (format) { tables++; items.push(JSON.stringify({ hook: null, format, file: file.name, text })); continue; }
+    try { list = JSON.parse(text); } catch (e) { return refuse(`\`${file.name}\` is not valid JSON: ${e.message}`); }
+    if (!Array.isArray(list)) return refuse(`\`${file.name}\` does not hold an array of snapshot entries.`);
+    hooks.push(...list.map(e => e?.hook).filter(k => typeof k === 'string'));
+    alone = text;
+    // The entries' own text, so numbers and repeated keys reach the engine as written.
+    if (list.length) items.push(text.trim().slice(1, -1));
+  }
+  // One JSON file goes as it is, so the engine's line numbers are the file's.
+  const text = files.length === 1 && !tables ? alone : `[${items.join(',')}]`;
+  const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`, unique = [...new Set(hooks)];
+  const label = `${tables ? count(files.length, 'file') : count(unique.length, 'hook')} · ${names.join(', ')}`;
+  snapshots.set(entry, { id: ++loads, label, text, holds: [...names, ...unique.slice(0, 20)], tests: snapshots.get(entry)?.tests ?? false, extra: snapshots.get(entry)?.extra ?? false });
   if (entry === S.entry) await rebase();
 }
 function detach() { snapshots.delete(S.entry); return rebase(); }
@@ -157,12 +172,12 @@ async function rebase() {
   if (await check()) await simulate();
 }
 function drawData() {
-  const file = snapshot(), n = file?.hooks.length;
+  const file = snapshot();
   $('data-pick').textContent = file ? 'Replace…' : 'Choose…';
   $('data-row').hidden = !file;
   if (!file) return;
-  fill($('data-badge'), `${n} hook${n === 1 ? '' : 's'} · ${file.name}`);
-  $('data-badge').title = [file.name, ...file.hooks.slice(0, 20)].join('\n');
+  fill($('data-badge'), file.label);
+  $('data-badge').title = file.holds.join('\n');
   $('data-tests').firstElementChild.checked = file.tests;
   $('data-extra').firstElementChild.checked = file.extra;
 }
@@ -421,7 +436,7 @@ async function main() {
   for (const id of ['asof', 'seed']) $(id).addEventListener('change', e => { if (e.target.reportValidity() && S.valid) simulate(); });
   $('worlds').addEventListener('change', () => { if (S.valid) simulate(); });
   $('data-pick').addEventListener('click', () => $('data-file').click());
-  $('data-file').addEventListener('change', e => { const [file] = e.target.files; e.target.value = ''; if (file) void attach(file); });
+  $('data-file').addEventListener('change', e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) void attach(files); });
   $('data-clear').addEventListener('click', () => { $('data-pick').focus(); void detach(); });
   $('data-tests').addEventListener('change', e => { snapshot().tests = e.target.checked; S.tests = null; S.problems.test = []; drawAll(); if (S.valid) void test(); });
   $('data-extra').addEventListener('change', e => { snapshot().extra = e.target.checked; void rebase(); });

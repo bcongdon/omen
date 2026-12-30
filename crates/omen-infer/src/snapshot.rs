@@ -1,6 +1,8 @@
 //! What a host hands a run: snapshot entries and options, validated before any
 //! world starts. The rules are in `docs/spec/HOST_ABI.md`, "Hooks and fixtures".
 
+mod table;
+
 use crate::Options;
 use omen_diag::{Code, Diagnostic, Op, Phase};
 use omen_mir::{CodeId, Domain, Hook, HookId, Layout, Module, TypeId};
@@ -36,7 +38,8 @@ pub struct Entry {
     pub value: Val,
     pub standing: Standing,
     pub source_uri: String,
-    pub synced_at: String,
+    /// A table says nothing about when it was read, so it never goes stale.
+    pub synced_at: Option<String>,
     pub stale: bool,
     pub max_age_days: Option<u64>,
 }
@@ -59,9 +62,9 @@ fn data_error(message: impl Into<String>, path: &str) -> Diagnostic {
     Diagnostic::in_phase(Code::EData, Phase::Data, message).context("path", path)
 }
 
-/// Chooses a provider for every reachable hook: the host's entry, or else the
-/// fixture. `as_of` counts days since 1970-01-01. `ignore_unused` skips entries
-/// for hooks that are not reachable, which then reach neither values nor digest.
+/// Chooses a provider for every reachable hook: the host's entry or table, or
+/// else the fixture. `as_of` counts days since 1970-01-01. `ignore_unused` skips
+/// what is supplied for hooks that are not reachable, which then reach neither values nor digest.
 ///
 /// # Errors
 /// Returns every independent problem, at most one per entry.
@@ -81,6 +84,16 @@ pub fn bind(
     let decoder = Decoder { module, refine };
     for (index, item) in data.iter().enumerate() {
         let path = format!("/{index}");
+        if item.get("format").is_some() {
+            let found =
+                decoder.table(&reachable, &mut offered, &mut ignored, ignore_unused, item, &path);
+            match found {
+                Ok(Some((id, entry))) => entries[id.index()] = Some(entry),
+                Ok(None) => {}
+                Err(problem) => problems.push(*problem),
+            }
+            continue;
+        }
         if ignore_unused {
             match decoder.unused(&reachable, &mut ignored, item, &path) {
                 Ok(false) => {}
@@ -121,7 +134,7 @@ fn stale_warning(entry: &Entry) -> Diagnostic {
     let message = format!("`{}` is older than its limit of {limit} days.", entry.hook);
     Diagnostic::new(Code::WStaleFact, message)
         .context("hook", entry.hook.clone())
-        .context("synced_at", entry.synced_at.clone())
+        .context("synced_at", entry.synced_at.clone().unwrap_or_default())
         .context("max_age_days", limit.to_string())
 }
 
@@ -135,11 +148,11 @@ struct Decoder<'a> {
 impl Decoder<'_> {
     /// Whether a well-formed entry names a hook that nothing here reads. Its
     /// value has no type to check against, but it may not be named twice.
-    fn unused<'v>(
+    fn unused(
         &self,
         reachable: &BTreeSet<HookId>,
-        ignored: &mut BTreeSet<&'v str>,
-        item: &'v Value,
+        ignored: &mut BTreeSet<String>,
+        item: &Value,
         path: &str,
     ) -> Decoded<bool> {
         let fields = exact(item, &FIELDS, path)?;
@@ -153,7 +166,7 @@ impl Decoder<'_> {
         {
             return Ok(false);
         }
-        if !ignored.insert(name) {
+        if !ignored.insert(name.to_string()) {
             let d = data_error(format!("`{name}` is supplied twice."), &format!("{path}/hook"));
             return Err(Box::new(d.context("hook", name)));
         }
@@ -237,7 +250,7 @@ impl Decoder<'_> {
             value,
             standing,
             source_uri: source_uri.into(),
-            synced_at: synced_at.into(),
+            synced_at: Some(synced_at.into()),
             stale,
             max_age_days,
         })
@@ -267,7 +280,7 @@ impl Decoder<'_> {
             value,
             standing: Standing::Fact,
             source_uri: format!("urn:fixture:{}", hook.id),
-            synced_at: format!("{}T00:00:00Z", show_date(as_of)),
+            synced_at: Some(format!("{}T00:00:00Z", show_date(as_of))),
             stale: false,
             max_age_days: None,
         })
@@ -379,14 +392,7 @@ impl Decoder<'_> {
         let weights = items.iter().enumerate();
         let weights = weights.map(|(i, w)| probability(Domain::Open, w, &format!("{path}/{i}")));
         let weights = weights.collect::<Decoded<Vec<_>>>()?;
-        let numbers = || weights.iter().filter_map(Val::number);
-        let exact =
-            numbers().try_fold(Rational::ZERO, |sum, w| w.exact().ok().and_then(|w| sum.add(w)));
-        let one = match exact {
-            Some(sum) => sum == Rational::ONE,
-            None => (numbers().map(Num::to_f64).sum::<f64>() - 1.0).abs() <= 1e-12,
-        };
-        if !one {
+        if !sum_to_one(&weights) {
             return Err(Box::new(data_error("The weights do not sum to one.", path)));
         }
         Ok(Val::List(weights.into()))
@@ -440,6 +446,17 @@ impl Decoder<'_> {
         let parts = parts.collect::<Decoded<Vec<_>>>()?;
         let payload = (!parts.is_empty()).then(|| parts.into());
         Ok(Val::Variant(index as u32, payload))
+    }
+}
+
+/// Exactly when the weights are exact, and else within rounding.
+fn sum_to_one(weights: &[Val]) -> bool {
+    let numbers = || weights.iter().filter_map(Val::number);
+    let exact =
+        numbers().try_fold(Rational::ZERO, |sum, w| w.exact().ok().and_then(|w| sum.add(w)));
+    match exact {
+        Some(sum) => sum == Rational::ONE,
+        None => (numbers().map(Num::to_f64).sum::<f64>() - 1.0).abs() <= 1e-12,
     }
 }
 
@@ -663,7 +680,9 @@ fn digest(module: &Module, entries: &[Option<Entry>]) -> Option<String> {
             Standing::Fact => 0,
             Standing::Calibrated { n } => n,
         };
-        for text in [&entry.hook, schema, &entry.source_uri, &entry.synced_at] {
+        // No time frames as empty text, which no stated time is.
+        let synced_at = entry.synced_at.as_deref().unwrap_or_default();
+        for text in [&entry.hook, schema, &entry.source_uri, synced_at] {
             frame(text.as_bytes(), &mut bytes);
         }
         bytes.extend(n.to_le_bytes());
@@ -1080,7 +1099,7 @@ mod tests {
         let chosen = bound.entries[0].as_ref().unwrap();
         assert_eq!(chosen.value, rat(3, 1));
         assert_eq!(chosen.source_uri, format!("urn:fixture:{}", chosen.hook));
-        assert_eq!(chosen.synced_at, "2030-01-01T00:00:00Z");
+        assert_eq!(chosen.synced_at.as_deref(), Some("2030-01-01T00:00:00Z"));
         assert!(!chosen.stale);
         let host = try_bind(&with, &[entry(&with, json!(4))]).unwrap();
         assert_eq!(host.values[0], Some(rat(4, 1)));

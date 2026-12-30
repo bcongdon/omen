@@ -405,6 +405,29 @@ report r = (price + toll + pair + sum) * order * share * third;
     await load(json(`[${' '.repeat(16 << 20)}]`), false); t.ok('a larger file is not read', /E-DATA.*outages\.json is 16\.0 MiB/.test(await t.text('.problem.error')), await t.text('.problem.error'));
     await t.page.click('#data-clear'); await t.rerun(); t.ok('clearing recovers', await t.page.locator('.problem.error').count() === 0 && await t.page.locator('.orow').count() > 2);
   }),
+  session('data file, tables', async t => {
+    const load = async (files, wait = true) => { await t.page.setInputFiles('#data-file', files); if (wait) await t.rerun(); else await t.page.waitForTimeout(400); };
+    const file = (name, text) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(text) });
+    const ledger = async () => { await t.panel('sources'); const text = await t.text('#panel'); await t.panel('outcomes'); return text; };
+    const days = OUTAGES.value.map(String);
+    await t.open('offshore_commissioning');
+    const fixture = await t.text('.orow .stat');
+    await load(json([OUTAGES]));
+    const wire = await t.text('.orow .stat');
+    for (const [name, eol] of [['outages.csv', '\r\n'], ['Outages.tsv', '\n']]) {
+      await t.page.click('#data-clear'); await t.rerun();
+      await load(file(name, ['down', ...days].join(eol)));
+      const seen = await t.text('.orow .stat');
+      t.ok(`${name} gives what the JSON gives`, seen === wire && seen !== fixture && await t.page.locator('.problem.error').count() === 0, seen);
+      t.ok('and is cited by name', (await ledger()).includes(`urn:omen:file:${name}`) && (await t.text('#data-badge')) === `1 file · ${name}`, await t.text('#data-badge'));
+    }
+    await t.shot('data-table');
+    await load(file('outages.csv', ['down', 'true', 'n/a'].join('\n')));
+    t.ok('a bad cell names file, row and column', /E-DATA outages\.csv row 3, column down: n\/a is not a Bool\./.test(await t.text('.problem.error')), await t.text('.problem.error'));
+    await load([json([OUTAGES]), file('outages.csv', 'down\ntrue')]);
+    t.ok('several files are read together', /supplied twice/.test(await t.text('.problem.error')) && (await t.text('#data-badge')) === '2 files · outages.json, outages.csv', await t.text('#data-badge'));
+    await stray(t);
+  }),
   // The fan chart from the engine itself, on a model that declares it.
   session('endowment_trajectory', async t => {
     await listen(t.page);

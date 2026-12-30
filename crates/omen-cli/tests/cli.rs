@@ -718,6 +718,135 @@ fn bad_data_files_are_data_errors() {
     }
 }
 
+const TABLES: &str = "struct Month { month: Int, bonds: Real }
+data MonthlyReturns: List<Month>;
+data Outages: List<Bool>;
+report bonds = fold(MonthlyReturns, 0.0, |total, m| total + m.bonds);
+report outages = fold(Outages, 0, |n, x| if x { n + 1 } else { n });
+";
+
+fn run_tables(project: &Project, flags: &[&str]) -> Value {
+    let entry = project.path("m.omn");
+    let head = ["run", &entry, "--as-of", "2030-01-01", "--worlds", "20"];
+    json(&[&head[..], flags].concat())
+}
+
+#[test]
+fn tables_give_what_json_gives() {
+    let returns = json!({"hook": "m.MonthlyReturns", "schema": "List<m.Month>", "standing": "Fact",
+        "source_uri": "urn:test:r", "synced_at": "2029-12-31T00:00:00Z", "max_age_days": null,
+        "n": null, "value": [{"month": 1, "bonds": 0.01}, {"month": 2, "bonds": -0.02}]});
+    let mut outages = returns.clone();
+    outages["hook"] = json!("m.Outages");
+    outages["schema"] = json!("List<Bool>");
+    outages["value"] = json!([true, false, true]);
+    let both = json!([returns, outages]).to_string();
+    let project = Project::new(
+        "tables",
+        &[
+            ("m.omn", TABLES),
+            ("both.json", &both),
+            ("outages.json", &json!([outages]).to_string()),
+            ("monthly_returns.CSV", "\u{feff}bonds,month\r\n\"0.01\",1\r\n-0.02,2\r\n"),
+            ("flags.tsv", "down\nTRUE\nfalse\ntrue"),
+        ],
+    );
+    let data = |name: &str| project.path(name);
+    let wire = run_tables(&project, &["--data", &data("both.json")]);
+    assert_eq!(wire["exit"], 0, "{wire:#}");
+    let named = format!("Outages={}", data("flags.tsv"));
+    let csv = data("monthly_returns.CSV");
+    let tables = run_tables(&project, &["--data", &csv, "--data", &named]);
+    assert_eq!(tables["exit"], 0, "{tables:#}");
+    assert_eq!(tables["report"]["outcomes"], wire["report"]["outcomes"]);
+    // A table is an undated fact, cited by its name alone.
+    let sources = tables["report"]["sources"].as_array().unwrap();
+    let cited = sources.iter().find(|s| s["id"] == "m.Outages").unwrap();
+    assert_eq!(cited["sourceUri"], "urn:omen:file:flags.tsv");
+    assert_eq!((&cited["kind"], &cited["syncedAt"]), (&json!("Fact"), &Value::Null));
+    let again = run_tables(&project, &["--data", &csv, "--data", &named]);
+    assert_eq!(again, tables);
+    // JSON and tables mix.
+    let mixed = run_tables(&project, &["--data", &csv, "--data", &data("outages.json")]);
+    assert_eq!(mixed["report"]["outcomes"], wire["report"]["outcomes"]);
+}
+
+#[test]
+fn tables_find_their_hooks_or_say_why_not() {
+    let project = Project::new(
+        "binding",
+        &[
+            ("m.omn", TABLES),
+            ("one.omn", "data Outages: List<Bool>;\nreport n = fold(Outages, 0, |n, x| n + 1);\n"),
+            ("monthly-returns.csv", "month,bonds\n1,0.01\n"),
+            ("Outages.csv", "down\ntrue\n"),
+            ("mystery.csv", "down\ntrue\n"),
+            ("a=b.csv", "down\ntrue\n"),
+            ("Spare.csv", "not,\"a table"),
+        ],
+    );
+    let data = |name: &str| project.path(name);
+    let run = |entry: &str, flags: &[&str]| {
+        let entry = project.path(entry);
+        let head = ["run", &entry, "--as-of", "2030-01-01", "--worlds", "20"];
+        json(&[&head[..], flags].concat())
+    };
+    // The only hook takes any file.
+    assert_eq!(run("one.omn", &["--data", &data("mystery.csv")])["exit"], 0);
+    assert_eq!(run("one.omn", &["--data", &data("a=b.csv")])["exit"], 0);
+    let lost = run("m.omn", &["--data", &data("mystery.csv")]);
+    assert_eq!((&lost["exit"], &lost["diagnostics"][0]["code"]), (&json!(2), &json!("E-DATA")));
+    let message = lost["diagnostics"][0]["message"].as_str().unwrap();
+    for part in ["m.MonthlyReturns, m.Outages", "--data Hook=mystery.csv"] {
+        assert!(message.contains(part), "{message}");
+    }
+    let twice = format!("Outages={}", data("mystery.csv"));
+    let both = run("m.omn", &["--data", &data("Outages.csv"), "--data", &twice]);
+    assert!(both["diagnostics"].to_string().contains("supplied twice"), "{both:#}");
+    let wrong = run("m.omn", &["--data", "Outages=d.json"]);
+    assert_eq!(wrong["diagnostics"][0]["code"], "E-REQUEST");
+
+    // A table nothing reads is not even parsed when that is allowed.
+    let spare = format!("Spare={}", data("Spare.csv"));
+    let unread = "data Spare: Int;\ndata Outages: List<Bool>;\n\
+        report n = fold(Outages, 0, |n, x| n + 1);\n";
+    std::fs::write(project.path("spare.omn"), unread).unwrap();
+    let flags = ["--data", &data("Outages.csv"), "--data", &spare];
+    assert_eq!(run("spare.omn", &flags)["exit"], 2);
+    assert_eq!(run("spare.omn", &[&flags[..], &["--allow-unused-data"]].concat())["exit"], 0);
+    // By file name alone, too.
+    let flags = ["--data", &data("Outages.csv"), "--data", &data("Spare.csv")];
+    assert_eq!(run("spare.omn", &[&flags[..], &["--allow-unused-data"]].concat())["exit"], 0);
+    let typo = format!("Nope={}", data("Outages.csv"));
+    let typo = run("spare.omn", &["--data", &typo, "--allow-unused-data"]);
+    assert_eq!(typo["exit"], 2);
+}
+
+#[test]
+fn table_problems_name_file_row_and_column() {
+    let project = Project::new(
+        "cells",
+        &[
+            ("m.omn", TABLES),
+            ("returns.tsv", "month\tbonds\n1\t0.01\n2\tn/a\n"),
+            ("Outages.csv", "down\ntrue\n"),
+        ],
+    );
+    let returns = format!("MonthlyReturns={}", project.path("returns.tsv"));
+    let flags = ["--data", &returns, "--data", &project.path("Outages.csv")];
+    let response = run_tables(&project, &flags);
+    assert_eq!(response["exit"], 2);
+    let found = &response["diagnostics"][0];
+    assert_eq!(found["code"], "E-DATA");
+    assert_eq!(found["message"], "returns.tsv row 3, column `bonds`: `n/a` is not a Real.");
+    for (key, value) in [("file", "returns.tsv"), ("row", "3"), ("column", "bonds")] {
+        assert_eq!(found["context"][key], value, "{found:#}");
+    }
+    std::fs::write(project.path("bad.csv"), b"down\n\xff\n").unwrap();
+    let bad = run_tables(&project, &["--data", &project.path("bad.csv")]);
+    assert_eq!(bad["diagnostics"][0]["code"], "E-DATA");
+}
+
 /// What runs the worlds is said on stderr when asked, and never in an answer.
 #[test]
 fn backends_answer_alike() {

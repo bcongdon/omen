@@ -14,7 +14,8 @@ The project root is the nearest directory at or above the entry file that holds 
 `provide` is an in-source fixture. A host snapshot entry replaces it by qualified hook ID:
 module path with `/` as `.`, then the name (`offshore_commissioning.Outages`).
 
-`--data PATH` is a JSON array of entries with exactly these fields:
+`--data PATH` adds data and repeats. A `.csv` or `.tsv` file is a table, described below.
+Any other file is a JSON array of entries with exactly these fields:
 
 ```json
 {"hook":"offshore_commissioning.Outages","schema":"List<Bool>","standing":"Fact",
@@ -34,6 +35,33 @@ module path with `/` as `.`, then the name (`offshore_commissioning.Outages`).
 - `--allow-unused-data` (`allowUnusedData`) on run, test and xray ignores entries for hooks
   nothing here reads. The data digest covers only the entries used.
 
+## Tables
+
+```text
+omen run plan.omn --as-of 2030-01-01 --data Returns=history.csv --data monthly_costs.tsv
+```
+
+`Hook=path` names the hook by qualified ID, or by bare name if only one hook has it. Without
+it the file name picks the hook: exactly, then ignoring case, `_` and `-`, and failing that
+the only hook the run reads.
+
+- RFC 4180 quoting; TSV is the same with tabs. A header row is required. Cells are not trimmed.
+- `List<Record>`, `Vec`: one column per field, any order, nested fields as `cost.low`.
+  `List<scalar>`, `Simplex` and a single scalar: one column of any name. A record: one row.
+- `Map`: `key` and `value` or `value.field`. `Series`: `id`, `event`, `available`,
+  `revision`, `value`, and optionally `deleted` (then `value` is empty).
+- Cells: numbers as JSON writes them, `true`/`false`/`TRUE`/`FALSE`, ISO dates, text as
+  is, enum variants without payload by name, empty for `None`.
+- Units: a plain number in the schema's unit. A header may say it: `price [USD/Seat]`.
+- A table is an undated `Fact` from `urn:omen:file:NAME`: never stale. For `Calibrated` data
+  or freshness limits use JSON.
+- Problems are E-DATA with file, row and column. The header is row 1.
+
+On the wire a table is an item of `data` with exactly `hook` (string or null), `format`
+(`csv` or `tsv`), `file` (a name without directories) and `text`.
+
+## Other flags
+
 - `--no-sweeps` (`noSweeps`) on run and weighted xray skips sensitivity trials. The default runs them.
 - `--cache` or `--cache-dir DIR` on run, test and xray keeps results between runs in a
   private SQLite file (`~/.cache/omen` or DIR). Answers are the same bytes, sooner after
@@ -45,7 +73,8 @@ module path with `/` as `.`, then the name (`offshore_commissioning.Outages`).
 ## ABI omen/0
 
 Request: `abi` "omen/0", `op`, `entry` (relative file, null for guide), `files` (path to
-source text), `options` (camelCase flag names; `seed` is a decimal string), `data`.
+source text), `options` (camelCase flag names; `seed` is a decimal string), `data`
+(entries and tables).
 Response: `abi`, `op`, `exit`, `diagnostics`, `report`, `graph`, `text`; unused are null.
 
 ```text

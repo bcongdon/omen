@@ -20,9 +20,9 @@
     <label><input type="radio" name="worlds" value="10000"><span>10k</span></label>
   </fieldset>
   <label class="field seed"><span>Seed</span><input id="seed" inputmode="numeric" pattern="[0-9]+" value="0"></label>
-  <div class="field data" id="data" role="group" aria-label="Data JSON"><span>Data<i> JSON</i></span>
-    <button id="data-pick" title="Use a snapshot file, as `omen run --data` does">Choose…</button>
-    <input id="data-file" type="file" accept=".json,application/json" aria-label="Data JSON file" hidden>
+  <div class="field data" id="data" role="group" aria-label="Data files"><span>Data<i> files</i></span>
+    <button id="data-pick" title="Use JSON snapshots and CSV or TSV tables, as `omen run --data` does">Choose…</button>
+    <input id="data-file" type="file" multiple accept=".json,.csv,.tsv,application/json,text/csv,text/tab-separated-values" aria-label="Data files" hidden>
   </div>
   <div class="actions">
     <button id="run" class="primary" title="Simulate the reports (⌘ Enter)">Run</button>

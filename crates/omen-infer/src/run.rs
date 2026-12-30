@@ -804,7 +804,7 @@ pub fn sources<'r>(session: &Session, roots: impl Iterator<Item = &'r Root>) -> 
             kind,
             detail: source.detail.clone(),
             source_uri: entry.map(|e| e.source_uri.clone()),
-            synced_at: entry.map(|e| e.synced_at.clone()),
+            synced_at: entry.and_then(|e| e.synced_at.clone()),
             n,
             stale: entry.is_some_and(|e| e.stale),
         }

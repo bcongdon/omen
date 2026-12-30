@@ -33,9 +33,11 @@ is that of the last full run while it moves.
 **Edge weight.** Width grows with the edge's explained variance over its target's variance. Edges the
 engine leaves unweighted keep their plain style.
 
-**Data files.** "Data JSON" takes the same snapshot array as `omen run --data`. The file's own text goes to
-the engine, so it still catches repeated keys and names the line. Runs, drafts and the weighted X-ray use
-the file; checks and the static X-ray never do, and tests only when asked. Each model keeps its own file
+**Data files.** "Data files" takes what `omen run --data` takes: JSON snapshot arrays and `.csv` or `.tsv`
+tables, several at once. A table finds its hook by its file name, or because the model reads only one. There
+is no `Hook=` choice here, so rename the file. A single JSON file's own text goes to the engine, which still
+catches repeated keys and names the line. Runs, drafts and the weighted X-ray use
+the files; checks and the static X-ray never do, and tests only when asked. Each model keeps its own files
 until the page is reloaded. The engine refuses entries for hooks the model never reads, unless "Allow extra data
 hooks" is on, which is `--allow-unused-data`.
 

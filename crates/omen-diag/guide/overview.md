@@ -2,8 +2,8 @@
 
 ```text
 omen check ENTRY [--format human|json]
-omen run ENTRY --as-of DATE [--data PATH] [--seed U64] [--worlds N]
-omen test ENTRY [--as-of DATE] [--data PATH] [--seed U64] [--worlds N] [--replay TOKEN]
+omen run ENTRY --as-of DATE [--data [Hook=]PATH]... [--seed U64] [--worlds N]
+omen test ENTRY [--as-of DATE] [--data [Hook=]PATH]... [--seed U64] [--worlds N] [--replay TOKEN]
 omen xray ENTRY [--root NAME] [--as-of DATE --worlds N]
 omen guide [TOPIC|CODE] [--format human|json]
 omen fmt ENTRY [--check]

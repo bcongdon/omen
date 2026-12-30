@@ -21,6 +21,10 @@ For snapshot errors compare the entry with `omen guide host`: exact field names,
 canonical `schema` string, no coercions (`"true"` is not a Bool), enum values as `tag`
 and `args`, quantities as `amount` and `unit`.
 
+A table problem names file, row and column, with the header as row 1. Fix the cell: numbers
+are plain (`1200`, `0.05`, not `$1,200` or `5%`), columns are the field names, and a file that
+names no hook needs `--data Hook=path.csv`.
+
 A guard failure means the model's premise about the run date is false:
 
 ```omn

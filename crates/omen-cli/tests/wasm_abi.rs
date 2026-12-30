@@ -200,6 +200,22 @@ fn simulations_match_the_command_line() {
     let mut allowing = options.clone();
     allowing["allowUnusedData"] = json!(true);
     cases.push(case("run", allowing, json!([entry, spare]), &[&flags[..], &extra].concat()));
+    // The same table text reaches both, so both type it and name it alike.
+    let tables = [
+        ("csv", "down\r\nfalse\r\nTRUE\r\nfalse\r\n"),
+        ("tsv", "down\nfalse\ntrue\n"),
+        ("csv", "down\nfalse\nn/a\n"),
+    ];
+    for (index, (format, text)) in tables.into_iter().enumerate() {
+        let file = format!("Outages.{format}");
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("wasm-abi-table-{index}"));
+        std::fs::create_dir_all(&path).unwrap();
+        let path = path.join(&file);
+        std::fs::write(&path, text).unwrap();
+        let item = json!({"hook": null, "format": format, "file": file, "text": text});
+        let flags = [&flags[..], &["--data", path.to_str().unwrap()]].concat();
+        cases.push(case("run", options.clone(), json!([item]), &flags));
+    }
     for name in programs("tests/corpus") {
         for op in ["run", "test", "xray"] {
             // The forecasting model has two reports, so a graph must name one.
