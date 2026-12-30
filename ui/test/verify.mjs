@@ -8,7 +8,7 @@ import { MODEL, patch, trajectories } from './fixture.mjs';
 
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT ?? 'playwright-core');
 const root = new URL('..', import.meta.url).pathname, shots = process.argv[2];
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm' };
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml' };
 const server = createServer(async (req, res) => {
   const path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname));
   const fake = path.startsWith('/fixture/'), file = (fake ? path.slice(8) : path).replace(/\/$/, '/index.html');
@@ -79,12 +79,12 @@ await Promise.all([
     await t.shot('power-decisions'); await t.page.locator('.deltas').scrollIntoViewIfNeeded(); await t.page.evaluate(() => { document.getElementById('panel').scrollTop = 260; }); await t.shot('power-deltas');
     await t.panel('leverage'); await t.shot('power-leverage'); await stray(t);
     const ends = await t.page.locator('.sweep').evaluateAll(all => Object.entries(Object.groupBy(all, e => e.dataset.status)).map(([k, v]) => `${v.length} ${k}`).sort().join(', '));
-    t.ok('says how every sweep ended', ends === '1 failed, 2 flips, 7 stable', ends);
-    t.ok('a stopped sweep names the range that ran and the error', /no flip from ×0\.5 to ×1\.25, and a run beyond that stopped with E-NUMERIC/.test(await t.text('.sweep[data-status=failed]')), await t.text('.sweep[data-status=failed]'));
+    t.ok('says how every sweep ended', ends === '2 flips, 8 stable', ends);
+    const rho = (await t.page.locator('.sweep').allInnerTexts()).find(s => s.includes('rho'))?.replace(/\s+/g, ' ') ?? '';
+    t.ok('a persistence is swept only below 1', /no flip from ×0\.5 to ×1\.25$/.test(rho.trim()), rho);
     t.ok('a flip gives the value now', /At 1\.39–1\.41 \(now 1\.5\) the choice moves/.test(await t.text('.sweep[data-status=flips]')), (await t.text('.sweep[data-status=flips]')).slice(0, 130));
     t.ok('an input with no value says why', /1 input not valued: information value needs expected utility/.test(await t.text('.untold')), await t.text('.untold summary'));
     t.ok('sliders say so too', /Choice: no flip from ×0\.5 to ×2/.test(await t.text('.whatif')));
-    await t.page.click('.sweep[data-status=failed] .ends .link'); await t.page.waitForSelector('#drawer h2'); t.ok('and the code opens its guide card', /E-NUMERIC/.test(await t.text('#drawer h2'))); await t.page.keyboard.press('Escape');
     await t.panel('sources'); t.ok('ledger', await t.page.locator('.panel tbody tr').count() >= 19, await t.text('.counts'));
     await t.panel('tests'); t.ok('tests pass', /1 pass/.test(await t.text('.tally')), await t.text('.tally'));
     await t.page.locator('.node[data-id^="decision:"]').dispatchEvent('click');
@@ -174,6 +174,12 @@ await Promise.all([
   }),
 ]);
 
+// A die whose lowest face passes its highest when doubled.
+const DIE = `let lowest = guess(3, "lowest face");
+policy Bet(view: Unit) -> Bool { false }
+fn face() -> Int { sample("face", UniformInt(lowest, fact(5, "die")), latent) }
+report choice = compare_actions(EU, Bet, if decide @ now Bet(()) && face() > 0 { 1 } else { 0 });
+`;
 const json = value => ({ name: 'outages.json', mimeType: 'application/json', buffer: Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)) });
 const OUTAGES = { hook: 'offshore_commissioning.Outages', schema: 'List<Bool>', standing: 'Fact', source_uri: 'urn:fixture:harbor-log', synced_at: '2029-12-31T00:00:00Z', max_age_days: 7, n: null, value: Array(8).fill(true) };
 
@@ -214,6 +220,60 @@ await Promise.all([
     await t.panel('decisions'); t.ok('and ranks them', /TwoBox CDT.*OneBox EDT.*OneBox FDT/.test(await t.text('.verdict')), await t.text('.verdict'));
     await t.page.click('text=lifted from checks'); t.ok('explains the lifted reports', (await t.text('#drawer')).includes('report causal')); await t.page.keyboard.press('Escape');
     t.ok('leaves the source alone', !(await t.source()).includes('report '));
+  }),
+  session('a sweep that stops', async t => {
+    await t.open('prediction_market_kelly');
+    await t.edit(() => DIE); await t.rerun(); await t.panel('leverage');
+    const failed = t.page.locator('.sweep[data-status=failed]');
+    t.ok('names the range that ran and the error', await failed.count() === 1 && /no flip from ×0\.667 to ×1\.33, and a run beyond that stopped with E-NUMERIC/.test(await t.text('.sweep[data-status=failed]')), await t.text('.sweeps'));
+    await failed.locator('.ends .link').click(); await t.page.waitForSelector('#drawer h2');
+    t.ok('and the code opens its guide card', /E-NUMERIC/.test(await t.text('#drawer h2')));
+  }),
+  session('the top bar', async t => {
+    await t.open('prediction_market_kelly');
+    const mark = await t.page.locator('h1 img').evaluate(i => ({ drawn: i.complete && i.naturalWidth > 0, size: i.getBoundingClientRect().width }));
+    t.ok('shows the icon beside the name', mark.drawn && mark.size === 22 && await t.text('h1') === 'Omen', JSON.stringify(mark));
+    t.ok('and in the tab', await t.page.evaluate(async () => { const r = await fetch(document.querySelector('link[rel=icon]').href); return r.ok && (await r.text()).startsWith('<svg'); }));
+    for (const width of [1280, 1366, 1440, 1512]) {
+      await t.page.setViewportSize({ width, height: 800 });
+      // Every height the bar has while it works, and then with the longest texts it can show.
+      const seen = await t.page.evaluate(async () => {
+        const bar = document.querySelector('body > header'), box = document.getElementById('status'), heights = new Set(), texts = new Set();
+        const look = () => { heights.add(bar.offsetHeight); texts.add(box.textContent.replace(/[\d.,]+/g, '#')); };
+        const watch = new MutationObserver(look); watch.observe(box, { childList: true, characterData: true, subtree: true });
+        document.getElementById('run').click();
+        await new Promise(ok => { const wait = () => { look(); /worlds in/.test(box.textContent) && texts.size > 2 ? ok() : setTimeout(wait, 20); }; wait(); });
+        watch.disconnect();
+        const was = box.textContent;
+        for (const text of ['Ready', 'Simulating 10,000 worlds 12.3 s', 'Edited since the last run', 'x'.repeat(300), was]) { box.textContent = text; look(); }
+        return { heights: [...heights], texts: texts.size };
+      });
+      t.ok(`keeps its height at ${width}`, seen.heights.length === 1 && (width < 1440 || seen.heights[0] < 60), JSON.stringify(seen));
+    }
+  }),
+  session('a slider inside a node', async t => {
+    await t.open('forecast_sizing'); await t.settled(); await t.page.waitForTimeout(500);
+    const ids = await t.page.locator('.node.k-source').evaluateAll(all => all.map(n => n.dataset.id));
+    for (const id of ids) { await t.page.locator(`.node[data-id="${id}"]`).dispatchEvent('click'); if (await t.page.locator('#inspector .inline input[type=range]').count()) break; }
+    const bar = t.page.locator('#inspector .inline input[type=range]'); await bar.scrollIntoViewIfNeeded();
+    const box = await bar.boundingBox(), y = box.y + box.height / 2;
+    await bar.evaluate(e => { const pane = document.getElementById('inspector'); globalThis.track = { bar: e, tops: new Set(), heights: new Set() }; const look = () => { track.tops.add(Math.round(e.getBoundingClientRect().top)); track.heights.add(pane.offsetHeight); track.frame = requestAnimationFrame(look); }; look(); });
+    const from = await bar.inputValue();
+    await t.page.mouse.move(box.x + box.width * .5, y); await t.page.mouse.down();
+    for (let i = 1; i <= 12; i++) { await t.page.mouse.move(box.x + box.width * (.5 + i * .03), y); await t.page.waitForTimeout(60); }
+    await t.page.waitForTimeout(400);
+    const live = await t.page.evaluate(() => ({ same: track.bar.isConnected, tops: [...track.tops], heights: [...track.heights], value: track.bar.value }));
+    t.ok('stays in place under the pointer', live.same && live.tops.length === 1 && live.heights.length === 1 && live.value !== from, JSON.stringify(live));
+    t.ok('and still drafts as it moves', /draft/.test(await t.text('#panels')));
+    await t.page.mouse.up(); await t.page.waitForTimeout(150); await t.settled(); await t.page.waitForTimeout(300);
+    t.ok('is up to date once the run is done', await bar.inputValue() === live.value && await t.page.evaluate(() => { cancelAnimationFrame(track.frame); return !track.bar.isConnected; }) && await bar.evaluate(e => e === document.activeElement), await bar.inputValue());
+    // Another node's slider, with a drawn node open: its numbers change without its text coming and going.
+    await t.page.locator('.node.k-believe').first().dispatchEvent('click');
+    await t.page.evaluate(() => { const pane = document.getElementById('inspector'); globalThis.seen = new Set(); new MutationObserver(() => seen.add(/Run the model for|No pooled/.test(pane.textContent) ? 'bare' : /Across [\d,]+ draws/.exec(pane.textContent)?.[0])).observe(pane, { childList: true, subtree: true }); });
+    await t.drag(t.page.locator('#whatif input[type=range]').first(), .5, .7); await t.page.waitForTimeout(500);
+    const seen = await t.page.evaluate(() => [...globalThis.seen]); await t.page.mouse.up(); await t.page.waitForTimeout(150); await t.settled();
+    t.ok('an open node never loses its summary to a drag', seen.length > 0 && !seen.includes('bare'), seen.join());
+    await stray(t);
   }),
   session('typed holes', async t => {
     await t.open('05_clairvoyance_and_real_options');

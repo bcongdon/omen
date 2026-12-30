@@ -24,7 +24,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
-body { display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--page); color: var(--ink); font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+body { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); background: var(--page); color: var(--ink); font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
 h1, h2, h3, h4, p, ul { margin: 0; }
 h2 { font-size: 13px; font-weight: 650; } h3 { font-size: 14px; font-weight: 650; } h4 { font-size: 12px; font-weight: 600; color: var(--ink2); }
 .dim { color: var(--ink2); font-weight: 400; } .mono, code { font-family: var(--mono); font-size: .92em; } small { color: var(--ink2); font-size: 11px; }
@@ -39,7 +39,7 @@ button.link:hover { text-decoration-color: currentColor; } button.link:focus-vis
 
 /* Top bar */
 body > header { display: flex; align-items: center; gap: 14px; padding: 9px 14px; background: var(--surface); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-h1 { font-size: 17px; font-weight: 700; letter-spacing: -.02em; }
+h1 { display: flex; align-items: center; gap: 7px; font-size: 17px; font-weight: 700; letter-spacing: -.02em; } h1 img { flex: none; width: 22px; height: 22px; }
 .field { display: flex; align-items: center; gap: 7px; border: 0; padding: 0; margin: 0; } .field > span, .field > legend { color: var(--ink2); float: left; padding: 0; }
 .model select { max-width: 230px; } .seed input { width: 58px; }
 #worlds label { cursor: pointer; } #worlds input { position: absolute; opacity: 0; } #worlds span { display: block; padding: 3px 10px; border: 1px solid var(--line2); margin-left: -1px; }
@@ -47,11 +47,15 @@ h1 { font-size: 17px; font-weight: 700; letter-spacing: -.02em; }
 #worlds :checked + span { background: var(--ink); color: var(--surface); border-color: var(--ink); } #worlds :focus-visible + span { outline: 2px solid var(--accent); }
 #data-row { order: 1; flex-basis: 100%; display: flex; align-items: center; gap: 8px; min-width: 0; } .loaded { overflow: hidden; text-overflow: ellipsis; color: color-mix(in srgb, var(--fact) 75%, var(--ink)); } #data-clear { height: 24px; min-height: 0; padding: 0 7px; } #data-row label { margin-left: 8px; white-space: nowrap; display: flex; align-items: center; gap: 5px; color: var(--ink2); cursor: pointer; } #data-row input { height: auto; accent-color: var(--accent); }
 .actions { display: flex; gap: 6px; }
-#status { margin-left: auto; color: var(--ink2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The status changes ten times a second, so its text must not decide where the bar wraps. */
+.end { flex: 1 1 310px; min-width: 0; display: flex; align-items: center; gap: 6px; }
+#status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; color: var(--ink2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 #status::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--line2); margin-right: 7px; }
 #status.good::before { background: var(--chance); } #status.bad { color: var(--bad); } #status.bad::before { background: var(--measure); } #status.stale::before { background: var(--scenario); }
 #status.busy::before { background: var(--accent); animation: beat .7s ease-in-out infinite alternate; }
 @keyframes beat { to { opacity: .25; } }
+
+@media (max-width: 1600px) { body > header { column-gap: 9px; } .model > span { position: absolute; clip-path: inset(50%); } .model select { max-width: 180px; } }
 
 /* Frame */
 main { display: grid; grid-template-columns: var(--left) 7px minmax(0, 1fr); min-height: 0; }
@@ -158,6 +162,6 @@ table { border-collapse: collapse; width: 100%; margin-top: 6px; } th { text-ali
 
 @media (max-width: 900px) {
   html, body { height: auto; } body { display: block; } main { display: flex; flex-direction: column-reverse; } .split { display: none; } .right { display: block; } .xray { height: 62vh; } .panel { max-height: none; } .left { display: block; } .editor { height: 46vh; } .whatif, .problems { max-height: none; }
-  #status { margin-left: 0; } #inspector { width: auto; left: 10px; top: auto; bottom: 10px; max-height: 60%; } .minimap { display: none; } .orow, .score { grid-template-columns: 1fr auto; } .facets { grid-template-columns: minmax(0, 1fr); } .sweep { grid-template-columns: 1fr 1fr; } .sweep > :last-child { grid-column: 1 / -1; } #data-row { flex-wrap: wrap; } .orow .plot, .orow .mass, .orow .bar { grid-column: 1 / -1; grid-row: 2; } button, select, body > header input { min-height: 34px; } .legend { max-height: 60px; overflow: auto; }
+  #status { text-align: left; } #inspector { width: auto; left: 10px; top: auto; bottom: 10px; max-height: 60%; } .minimap { display: none; } .orow, .score { grid-template-columns: 1fr auto; } .facets { grid-template-columns: minmax(0, 1fr); } .sweep { grid-template-columns: 1fr 1fr; } .sweep > :last-child { grid-column: 1 / -1; } #data-row { flex-wrap: wrap; } .orow .plot, .orow .mass, .orow .bar { grid-column: 1 / -1; grid-row: 2; } button, select, body > header input { min-height: 34px; } .legend { max-height: 60px; overflow: auto; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

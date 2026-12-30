@@ -19,6 +19,7 @@ It must be served over HTTP. Modules, workers and `fetch` do not work from `file
 | `js/trajectory.js` | fan charts with sample worlds, for a quantity over time |
 | `js/scale.js` | grouping, axis placement and ticks shared by the two above |
 | `js/editor.js`, `js/guide.js`, `js/app.js` | editor, guide cards, state and wiring |
+| `icon.svg` | the sailboat, in the tab and beside the title |
 
 **Lifted reports.** `run` and `xray` refuse a file that holds checks and no report. For such a file the explorer copies each `under(...)` or `compare_actions(...)` out of its checks into a
 `report`, appended after the author's text so byte offsets still hold. The page says so and shows the
@@ -26,7 +27,8 @@ lines. `check` and `test` always get the source as written.
 
 **Drafts.** A run first asks for 250 worlds, then the chosen count. Dragging a slider shows drafts and
 labels them. A draft sets `noSweeps`, because a sweep reruns the model at every point it tries. Flip points
-come back with the full run.
+come back with the full run. A slider inside an open node stays where it is until then, so the text above it
+is that of the last full run while it moves.
 
 **Edge weight.** Width grows with the edge's explained variance over its target's variance. Edges the
 engine leaves unweighted keep their plain style.

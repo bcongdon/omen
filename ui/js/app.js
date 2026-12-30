@@ -39,7 +39,7 @@ const errors = r => r.diagnostics.some(d => d.severity === 'error');
 
 const busy = new Map();
 let clock = null;
-function status(text, tone = '') { $('status').textContent = text; $('status').className = tone; }
+function status(text, tone = '') { const box = $('status'); box.textContent = box.title = text; box.className = tone; }
 function pulse() {
   const job = [...busy.values()].at(-1);
   if (!job) { clearInterval(clock); clock = null; settle(); return; }
@@ -169,6 +169,7 @@ function drawData() {
 
 let timer = null;
 function edited(text) {
+  sliding = false;
   S.files[S.tab] = text;
   S.stale = true;
   S.tests = null;
@@ -178,7 +179,7 @@ function edited(text) {
 }
 
 // Dragging: one draft at a time, always ending on the newest value.
-let dragging = false, queued = false;
+let dragging = false, queued = false, sliding = false;
 async function preview() {
   if (dragging) { queued = true; return; }
   dragging = true;
@@ -187,6 +188,7 @@ async function preview() {
 }
 function slide(k, value, done) {
   clearTimeout(timer);
+  sliding = true;
   const live = S.knobs.find(o => o.file === k.file && o.nth === k.nth) ?? k;
   S.files[k.file] = setKnob(S.files[k.file], live, value);
   S.knobs = Object.entries(S.files).flatMap(([f, t]) => knobs(f, t));
@@ -258,7 +260,7 @@ let held = false;
 function drawKnobs() {
   // Never replace a slider while it is being dragged or typed in.
   if (held || $('whatif').contains(document.activeElement) && document.activeElement.type === 'range' && S.stale) return;
-  const focus = document.activeElement?.closest?.('[data-knob]')?.dataset.knob, range = document.activeElement?.type;
+  const focus = $('whatif').contains(document.activeElement) && document.activeElement.closest('[data-knob]')?.dataset.knob, range = document.activeElement?.type;
   const byFile = Map.groupBy(S.knobs, k => k.file), many = byFile.size > 1;
   fill($('whatif'), h('h2', null, 'What if'), ...(S.knobs.length ? [...byFile].sort(([a], [b]) => (b === S.entry) - (a === S.entry)).flatMap(([f, list]) => [many && h('h3', null, f), ...list.map(slider)].filter(Boolean)) : [h('p.empty', null, 'This model has no numeric guesses or preferences to move.')]));
   if (focus) $('whatif').querySelector(`[data-knob="${CSS.escape(focus)}"] input[type=${range}]`)?.focus();
@@ -328,6 +330,12 @@ function inspect(n, trail) {
   const box = $('inspector');
   box.hidden = !n;
   if (!n) return;
+  // While a slider moves, a slider in here stays under the pointer until the full run. Without one, each draft
+  // brings new values, and the bare graph in between would only make the text jump.
+  if (!S.stale) sliding = false;
+  if (sliding && box.dataset.node === n.id && (!S.dynamic || box.querySelector('.inline'))) return;
+  const scrolled = box.dataset.node === n.id ? box.scrollTop : 0, focus = box.querySelector('.inline')?.contains(document.activeElement) && document.activeElement.type;
+  box.dataset.node = n.id;
   const files = lifted(), d = describe(n, files), at = site(files, n.site), mine = at && site(S.files, n.site), [phys, pub] = epoch(n.epoch), sum = n.summary;
   const ledger = new Map((S.report?.sources ?? []).map(r => [r.id, r])), graph = S.dynamic ?? S.static;
   const knob = mine && n.kind === 'source' && S.knobs.find(k => k.file === mine.file && k.call[0] === mine.start);
@@ -341,6 +349,8 @@ function inspect(n, trail) {
     n.kind !== 'source' && n.provenance.length > 0 && [h('h4', null, `Rests on ${n.provenance.length} source${n.provenance.length > 1 ? 's' : ''}`), h('ul.plain', null, n.provenance.map(p => { const g = graph.nodes.find(k => k.id === p), kind = g?.unit ?? ledger.get(p)?.kind; return h('li', null, kind && view.chip(kind), h('button.link', { onclick: () => openNode(p) }, nodeName(p))); }))],
     graph.flips.filter(f => f.source === n.id || f.node === n.id).map(f => h('p.flip', null, f.node === n.id && `${nodeName(f.source)}: `, `at ${num(f.lo)}–${num(f.hi)}${where(f) && `, when ${where(f)},`} the choice moves between `, h('b', null, f.a), ' and ', h('b', null, f.b), '.')),
     verdicts(n.id).map(v => h('p.dim', null, `Choice: ${v}`)), knob && h('div.inline', null, slider(knob)));
+  box.scrollTop = scrolled;
+  if (focus) box.querySelector(`.inline input[type=${focus}]`)?.focus();
 }
 
 async function openGuide(topic) {

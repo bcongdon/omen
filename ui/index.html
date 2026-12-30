@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Omen model explorer</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='%239887ef' stroke-width='2.4'/%3E%3Ccircle cx='8' cy='8' r='2' fill='%239887ef'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
 <link rel="stylesheet" href="style.css">
 <script>try { const t = localStorage.getItem('omen-theme'); if (t) document.documentElement.dataset.theme = t; } catch {}</script>
 <script type="module" src="js/app.js"></script>
 </head>
 <body>
 <header>
-  <h1>Omen</h1>
+  <h1><img src="icon.svg" alt="" width="22" height="22">Omen</h1>
   <label class="field model"><span>Model</span><select id="model"></select></label>
   <label class="field"><span>As of</span><input id="asof" type="date" value="2030-01-01" required></label>
   <fieldset class="field" id="worlds"><legend>Worlds</legend>
@@ -29,15 +29,17 @@
     <button id="test" title="Run the checks and reject blocks">Test</button>
     <button id="format" title="Rewrite this file in canonical form">Format</button>
   </div>
-  <output id="status" aria-live="polite">Loading the engine…</output>
+  <div class="end">
+    <output id="status" aria-live="polite">Loading the engine…</output>
+    <button id="guide" class="quiet">Guide</button>
+    <button id="theme" class="quiet" title="Switch between light and dark" aria-label="Switch between light and dark">◐</button>
+  </div>
   <div id="data-row" role="group" aria-label="Loaded data" hidden>
     <span class="dim">Using</span><span id="data-badge" class="pill loaded"></span>
     <button id="data-clear" class="quiet" title="Go back to the fixtures in the source" aria-label="Clear the data file">✕</button>
     <label id="data-tests" title="Off, tests keep using the fixtures in the source"><input type="checkbox"> Use loaded data in tests</label>
     <label id="data-extra" title="Pass over entries for hooks this model never reads, as `--allow-unused-data` does"><input type="checkbox"> Allow extra data hooks</label>
   </div>
-  <button id="guide" class="quiet">Guide</button>
-  <button id="theme" class="quiet" title="Switch between light and dark" aria-label="Switch between light and dark">◐</button>
 </header>
 <main>
   <section class="left" aria-label="Source">
