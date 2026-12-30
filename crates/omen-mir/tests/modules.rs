@@ -139,14 +139,16 @@ fn comparisons_keep_the_theory_apart_from_the_rule() {
     let compiled = all().into_iter().find(|(n, _)| n == "01_newcomb.omn").unwrap().1;
     let module = &compiled.module;
     let theories: Vec<Theory> = module.comparisons.iter().map(|c| c.theory).collect();
-    assert_eq!(theories, [Theory::Cdt, Theory::Edt, Theory::Fdt]);
+    // Once in the checks and once in the reports.
+    let each = [Theory::Cdt, Theory::Edt, Theory::Fdt];
+    assert_eq!(theories, [each, each].concat());
     for comparison in &module.comparisons {
         assert_eq!((comparison.acts.len(), comparison.shadows.len()), (1, 1));
         assert_eq!(comparison.search, Search::Tables);
     }
     assert_eq!(module.policies[0].id, "01_newcomb.Pick");
     let ranks: Vec<&Op> = ops(module).filter(|op| matches!(op, Op::Rank(_))).collect();
-    assert_eq!(ranks, [&Op::Rank(Rank::ExpectedUtility); 3]);
+    assert_eq!(ranks, [&Op::Rank(Rank::ExpectedUtility); 6]);
 }
 
 #[test]
@@ -448,7 +450,7 @@ fn the_verifier_refuses_what_would_break_the_machine() {
             }
         }
     }
-    let cases: [(Change, &str); 14] = [
+    let cases: [(Change, &str); 15] = [
         (
             |m| {
                 replace(
@@ -518,6 +520,7 @@ fn the_verifier_refuses_what_would_break_the_machine() {
             "a constant law",
         ),
         (|m| constant(m, Value::Date(i64::MIN)), "a constant date"),
+        (|m| m.keys.push(None), "the key table has the wrong length"),
         (|m| code(m, "m.flip").namespace = "omen/sensor:town".into(), "reserved namespace"),
         (
             |m| {

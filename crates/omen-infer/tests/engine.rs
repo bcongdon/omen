@@ -234,10 +234,12 @@ fn evidential_ranking_needs_support() {
     let sampled = format!("{HITCHHIKER}\nreport lost = under(EDT, EU, Settle, ride(1));\n");
     let (report, codes) = run(&sampled);
     assert!(codes.contains(&"W-INCONCLUSIVE".to_string()));
-    let [ranking] = report.rankings.as_slice() else { panic!("one ranking") };
+    let ranking = report.rankings.iter().find(|r| r.root.ends_with(".lost")).unwrap();
     assert!(ranking.best.is_empty(), "nothing is certified");
-    let refuse = report.outcomes.iter().find(|o| o.policy.as_deref() == Some("Refuse")).unwrap();
-    assert_eq!(refuse.mean, None);
+    let refuse = |o: &&omen_infer::report::Outcome| {
+        o.root == ranking.root && o.policy.as_deref() == Some("Refuse")
+    };
+    assert_eq!(report.outcomes.iter().find(refuse).unwrap().mean, None);
 }
 
 #[test]
