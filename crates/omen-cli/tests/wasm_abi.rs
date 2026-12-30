@@ -210,6 +210,7 @@ fn simulations_match_the_command_line() {
         for op in ["check", "test"] {
             cases.push(case_of(&name, op, json!({}), json!([]), &[]));
         }
+        cases.push(case_of(&name, "run", options.clone(), json!([]), &flags));
     }
     compare(&cases);
 }
