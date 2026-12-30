@@ -8,13 +8,13 @@ use crate::compare::{Laws, Study};
 use crate::engine::{Beliefs, Engine, REPLICATE_GRAIN, Scenario, parallel};
 use crate::report::{Flip, Leverage, Sweep, Variance};
 use crate::run::{Reporter, counts, no_scales};
+use crate::worth::{Bins, Cell, FOLDS, Goal, Tail, gain, sums};
 use omen_mir::{Constant, Op, Rank, SourceId, SourceKind, Theory};
 use omen_types::Rational;
 use omen_vm::{Group, Run, Scales};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const FOLDS: usize = 5;
 const BINS: usize = 32;
 const REPLICATES: usize = 200;
 
@@ -48,14 +48,10 @@ struct Factor {
 
 const SEVERAL: &str = "several draws per world";
 const ABSENT: &str = "some worlds never draw this input";
-const NO_STUDY: &str = "information value needs expected utility under CDT or FDT, \
-                        one scenario cell, paired worlds and at most 256 candidates";
+const VARIES: &str = "its value depends on the scenario";
+const NO_STUDY: &str = "information value needs `EU`, `CVaR` or `MinimaxRegret` under CDT or \
+                        FDT, paired worlds and at most 256 candidates";
 const UNRANKED: &str = "this report ranks nothing";
-
-struct Bins {
-    of: Vec<u32>,
-    count: usize,
-}
 
 /// Cuts values into groups of equal size, or one per distinct value when there
 /// are few.
@@ -73,21 +69,40 @@ fn bins(values: &[f64]) -> Bins {
     Bins { of: values.iter().map(place).collect(), count: edges.len() }
 }
 
+/// The hidden draws of each world in any scenario. Draws are addressed without
+/// the scenario, so cells that read one input agree on it.
+fn across(laws: &Laws) -> Vec<Beliefs> {
+    let mut all = laws.tables[0].beliefs.clone();
+    for table in &laws.tables[1..] {
+        for (own, more) in all.iter_mut().zip(&table.beliefs) {
+            own.extend(more);
+        }
+    }
+    all
+}
+
 fn factors(reporter: &Reporter<'_>, beliefs: &[Beliefs]) -> Vec<Factor> {
     let module = &reporter.session.program.module;
-    let mut found: BTreeMap<Group, (bool, Vec<Option<f64>>)> = BTreeMap::new();
+    /// Why the group cannot be learned, and its values by world.
+    type Found = (Option<&'static str>, Vec<Option<f64>>);
+    let mut found: BTreeMap<Group, Found> = BTreeMap::new();
     for (world, own) in beliefs.iter().enumerate() {
         let mut seen: BTreeMap<Group, u64> = BTreeMap::new();
         for belief in own {
-            let (several, values) =
-                found.entry(belief.group).or_insert_with(|| (false, vec![None; beliefs.len()]));
-            *several |=
-                seen.insert(belief.group, belief.address).is_some_and(|a| a != belief.address);
+            let (unfit, values) =
+                found.entry(belief.group).or_insert_with(|| (None, vec![None; beliefs.len()]));
+            match seen.insert(belief.group, belief.address) {
+                Some(address) if address != belief.address => *unfit = Some(SEVERAL),
+                Some(_) if values[world] != Some(belief.value) => {
+                    unfit.get_or_insert(VARIES);
+                }
+                _ => {}
+            }
             values[world] = Some(belief.value);
         }
     }
     let trace = reporter.session.compiled.trace(&reporter.root.id);
-    let describe = |(group, (several, values)): (Group, (bool, Vec<Option<f64>>))| {
+    let describe = |(group, (unfit, values)): (Group, Found)| {
         let (name, site) = match group {
             Group::Latent(id) => {
                 let id = module.latents[id.index()].id.clone();
@@ -117,10 +132,10 @@ fn factors(reporter: &Reporter<'_>, beliefs: &[Beliefs]) -> Vec<Factor> {
         sources.sort();
         sources.dedup();
         let drawn: Option<Vec<f64>> = values.into_iter().collect();
-        let bins = match drawn {
-            _ if several => Err(SEVERAL),
-            Some(values) => Ok(bins(&values)),
-            None => Err(ABSENT),
+        let bins = match (unfit, drawn) {
+            (Some(why), _) => Err(why),
+            (None, Some(values)) => Ok(bins(&values)),
+            (None, None) => Err(ABSENT),
         };
         Factor { name, sources, part: matches!(group, Group::Part(..)), bins }
     };
@@ -192,66 +207,6 @@ fn explained(bins: &Bins, weights: &[f64], scores: &[f64]) -> (f64, f64) {
     (mean, se.unwrap_or(0.0))
 }
 
-struct Sums {
-    /// By fold and bin.
-    mass: Vec<Vec<f64>>,
-    /// By fold, then bin and candidate.
-    sums: Vec<Vec<f64>>,
-}
-
-fn sums(bins: &Bins, weights: &[f64], scores: &[&[f64]], counts: Option<&[u32]>) -> Sums {
-    let width = scores.len();
-    let mut table = Sums {
-        mass: vec![vec![0.0; bins.count]; FOLDS],
-        sums: vec![vec![0.0; bins.count * width]; FOLDS],
-    };
-    for (row, bin) in bins.of.iter().enumerate() {
-        let weight = weights[row] * counts.map_or(1.0, |c| f64::from(c[row]));
-        if weight == 0.0 {
-            continue;
-        }
-        let (fold, bin) = (row % FOLDS, *bin as usize);
-        table.mass[fold][bin] += weight;
-        for (cell, scores) in table.sums[fold][bin * width..].iter_mut().zip(scores) {
-            *cell += weight * scores[row];
-        }
-    }
-    table
-}
-
-/// Gain in realized utility on held-out worlds from choosing within each bin,
-/// over one choice for all. Negative values are sampling error.
-fn gain(bins: &Bins, weights: &[f64], scores: &[&[f64]], counts: Option<&[u32]>) -> f64 {
-    let width = scores.len();
-    let table = sums(bins, weights, scores, counts);
-    let total: f64 = table.mass.iter().flatten().sum();
-    let mut gained = 0.0;
-    for fold in 0..FOLDS {
-        let mut train = vec![0.0; bins.count * width];
-        for (_, other) in table.sums.iter().enumerate().filter(|(f, _)| *f != fold) {
-            train.iter_mut().zip(other).for_each(|(t, v)| *t += v);
-        }
-        let mut whole = vec![0.0; width];
-        for (cell, value) in train.iter().enumerate() {
-            whole[cell % width] += value;
-        }
-        let base = top(&whole, 0);
-        for bin in 0..bins.count {
-            let row = bin * width..(bin + 1) * width;
-            let pick = top(&train[row.clone()], base);
-            let held = &table.sums[fold][row];
-            gained += held[pick] - held[base];
-        }
-    }
-    if total > 0.0 { gained / total } else { 0.0 }
-}
-
-/// The largest entry. `favorite` wins ties.
-fn top(values: &[f64], favorite: usize) -> usize {
-    let better = |best: usize, k: usize| if values[k] > values[best] { k } else { best };
-    (0..values.len()).fold(favorite, better)
-}
-
 /// Attribution, information value and sensitivity for a ranking.
 pub fn study(
     reporter: &mut Reporter<'_>,
@@ -278,17 +233,22 @@ pub fn study(
             outcome(reporter, &rows, &laws.tables[index].beliefs, &own, policy, false);
         }
     }
-    let factors = factors(reporter, &laws.tables[0].beliefs);
+    let factors = factors(reporter, &across(laws));
+    // A robust rule other than regret leaves several cells without one value.
+    let covered = match study.rule {
+        Rank::ExpectedUtility | Rank::CVaR => laws.cells.len() == 1,
+        Rank::MinimaxRegret => true,
+        Rank::Maximin | Rank::EAdmissible(_) => false,
+    };
     let usable = best.is_some()
-        && study.rule == Rank::ExpectedUtility
+        && covered
         && laws.theory != Theory::Edt
-        && laws.cells.len() == 1
-        && laws.paired(0)
+        && (0..laws.cells.len()).all(|cell| laws.paired(cell))
         && laws.candidates.len() <= 256;
     let mut rows = Vec::new();
     if usable {
         let first = best.as_ref().map_or(0, |b| b.0);
-        rows = evpi(reporter, laws, first, &factors, stratum, &unit);
+        rows = evpi(reporter, study, first, &factors, stratum, &unit);
     } else {
         for factor in &factors {
             let mut row = blank(reporter, stratum, factor_name(reporter, factor), &unit);
@@ -305,22 +265,39 @@ pub fn study(
 /// What each input is worth to know before choosing, most valuable first.
 fn evpi(
     reporter: &Reporter<'_>,
-    laws: &Laws,
+    study: &Study,
     best: usize,
     factors: &[Factor],
     stratum: &[String],
     unit: &str,
 ) -> Vec<Leverage> {
-    let weights = laws.tables[0].weights[0].real();
-    let scores: Vec<Vec<f64>> =
-        (0..laws.candidates.len()).map(|k| laws.values(0, k).real()).collect();
-    let scores: Vec<&[f64]> = scores.iter().map(Vec::as_slice).collect();
+    let laws = &*study.laws;
+    let weights: Vec<Vec<f64>> = laws.tables.iter().map(|t| t.weights[0].real()).collect();
+    let column = |cell: usize| (0..laws.candidates.len()).map(move |k| laws.values(cell, k).real());
+    let scores: Vec<Vec<Vec<f64>>> =
+        (0..laws.cells.len()).map(|cell| column(cell).collect()).collect();
+    let cells: Vec<Cell<'_>> = weights
+        .iter()
+        .zip(&scores)
+        .map(|(weights, scores)| {
+            let scores = scores.iter().map(Vec::as_slice).collect();
+            Cell { weights, scores }
+        })
+        .collect();
+    let goal = match study.rule {
+        Rank::CVaR => {
+            let share = study.share.map_or(1.0, omen_vm::Num::to_f64);
+            Goal::Tail(Tail::new(share, &cells[0].scores))
+        }
+        Rank::MinimaxRegret => Goal::Regret,
+        _ => Goal::Mean,
+    };
     let known: Vec<&Bins> = factors.iter().filter_map(|f| f.bins.as_ref().ok()).collect();
     let (seed, name) = (reporter.engine.inputs.seed, format!("{}/evpi", reporter.root.id));
-    let worlds = weights.len() as u64;
+    let worlds = weights[0].len() as u64;
     let replicate = |index: usize| {
         let counts = counts(seed, &name, index, worlds);
-        known.iter().map(|b| gain(b, &weights, &scores, Some(&counts))).collect::<Vec<_>>()
+        known.iter().map(|b| gain(&goal, b, &cells, Some(&counts))).collect::<Vec<_>>()
     };
     let draws: Vec<Vec<f64>> =
         parallel(if known.is_empty() { 0 } else { REPLICATES }, REPLICATE_GRAIN, |from, to| {
@@ -329,10 +306,15 @@ fn evpi(
         .into_iter()
         .flatten()
         .collect();
-    let total: f64 = weights.iter().sum();
-    let mean = mean_error(&weights, scores[best]).0;
-    let square = weights.iter().zip(scores[best]).map(|(w, y)| w * (y - mean).powi(2));
-    let material = MATERIAL * (square.sum::<f64>() / total).sqrt();
+    // The spread of the best candidate, in the scenario where it is widest.
+    let spread = |cell: &Cell<'_>| {
+        let (weights, scores) = (cell.weights, cell.scores[best]);
+        let total: f64 = weights.iter().sum();
+        let mean = mean_error(weights, scores).0;
+        let square = weights.iter().zip(scores).map(|(w, y)| w * (y - mean).powi(2));
+        (square.sum::<f64>() / total).sqrt()
+    };
+    let material = MATERIAL * cells.iter().map(spread).fold(0.0, f64::max);
     let mut position = 0;
     let mut rows = Vec::new();
     for factor in factors {
@@ -341,7 +323,7 @@ fn evpi(
             Ok(bins) => {
                 let (lower, upper) = interval(draws.iter().map(|d| d[position]).collect(), 0.05);
                 position += 1;
-                row.evpi = Some(gain(bins, &weights, &scores, None));
+                row.evpi = Some(gain(&goal, bins, &cells, None));
                 (row.lower, row.upper) = (Some(lower), Some(upper));
                 row.action = if lower > 0.0 {
                     "Research"
@@ -672,10 +654,11 @@ mod tests {
             |sign: f64| x.iter().map(|v| f64::from(u8::from(v * sign > 0.0))).collect::<Vec<_>>();
         let (a, b) = (wins(1.0), wins(-1.0));
         let weights = vec![1.0; n as usize];
-        let value = gain(&bins(&x), &weights, &[&a, &b], None);
+        let cells = [Cell { weights: &weights, scores: vec![&a, &b] }];
+        let value = gain(&Goal::Mean, &bins(&x), &cells, None);
         assert!((value - 0.5).abs() < 0.02, "{value}");
         let noise: Vec<f64> = (0..n).map(|i| f64::from(i % 11)).collect();
-        assert!(gain(&bins(&noise), &weights, &[&a, &b], None).abs() < 0.05);
+        assert!(gain(&Goal::Mean, &bins(&noise), &cells, None).abs() < 0.05);
         assert!((explains(&x, &a, &weights) - 0.25).abs() < 0.01);
     }
 

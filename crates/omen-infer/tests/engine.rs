@@ -565,8 +565,74 @@ fn leverage_separates_what_to_learn_from_what_to_decide() {
     assert!(flip.lo <= 0.51 && 0.49 <= flip.hi, "{flip:?}");
 }
 
+/// The row of an input that must have a value, and checks its interval.
+fn worth(report: &RunReport, part: &str) -> (f64, f64, String) {
+    let row = report.leverage.iter().find(|l| l.source.contains(part)).unwrap();
+    let (evpi, lower, upper) = (row.evpi.unwrap(), row.lower.unwrap(), row.upper.unwrap());
+    assert!(lower <= evpi + 1e-9 && evpi <= upper + 1e-9, "{evpi} in [{lower}, {upper}]");
+    (evpi, upper, row.action.clone())
+}
+
+/// `Y = max(0, q - 1/2)` with the input and 0 without it. The worst 0.8 of `Y`
+/// is half a unit of zeros and `q` from 1/2 to 0.8.
 #[test]
-fn robust_rules_get_no_information_value() {
+fn a_tail_values_an_input_by_the_tail_of_the_whole_plan() {
+    let source = r#"
+let half = fact(0.5, "made up");
+fn good() -> Prob { believe("quality", Beta(guess(1, "a"), guess(1, "b"))) }
+fn noise() -> Prob { believe("noise", Beta(guess(1, "a"), guess(1, "b"))) }
+policy Buy(view: Unit) -> Bool { false }
+fn gain() -> Real {
+    let chatter = sample("chatter", Bernoulli(noise()), latent);
+    if decide @ now Buy(()) { good() - half } else { if chatter { 0 } else { 0 } }
+}
+report choice = compare_actions(CVaR(fact(0.8, "made up")), Buy, gain());
+report worst = compare_actions(CVaR(fact(0.4, "made up")), Buy, gain());
+"#;
+    let (report, _) = run(source);
+    let of = |root: &str| RunReport {
+        leverage: report.leverage.iter().filter(|l| l.root.ends_with(root)).cloned().collect(),
+        ..report.clone()
+    };
+    let (evpi, _, action) = worth(&of("choice"), "good");
+    near(evpi, 0.3 * 0.3 / 2.0 / 0.8, 0.004);
+    assert_eq!(action, "Research");
+    let (evpi, _, action) = worth(&of("choice"), "noise");
+    near(evpi, 0.0, 0.002);
+    assert_eq!(action, "Ignore");
+    // Half the worlds stay at zero whatever is learned.
+    near(worth(&of("worst"), "good").0, 0.0, 0.002);
+}
+
+/// Buying gains `q - 0.2` when calm and `q - 0.8` when wild. An even coin has
+/// regret 0.15, and buying above 1/2 has 0.025.
+#[test]
+fn regret_values_an_input_against_the_best_coin() {
+    let source = r#"
+enum Mood { Calm, Wild }
+let low = fact(0.2, "made up");
+let high = fact(0.8, "made up");
+fn good() -> Prob { believe("quality", Beta(guess(1, "a"), guess(1, "b"))) }
+fn noise() -> Prob { believe("noise", Beta(guess(1, "a"), guess(1, "b"))) }
+policy Buy(view: Unit) -> Bool { false }
+fn gain() -> Real {
+    let chatter = sample("chatter", Bernoulli(noise()), latent);
+    let bar = if scenario(Mood) == Calm { low } else { high };
+    if decide @ now Buy(()) { good() - bar } else { if chatter { 0 } else { 0 } }
+}
+report choice = compare_actions(MinimaxRegret, Buy, gain());
+"#;
+    let (report, _) = run(source);
+    let (evpi, _, action) = worth(&report, "good");
+    near(evpi, 0.125, 0.006);
+    assert_eq!(action, "Research");
+    let (evpi, upper, _) = worth(&report, "noise");
+    near(evpi, 0.0, 0.004);
+    assert!(upper < 0.02, "a coin is worth nothing: {upper}");
+}
+
+#[test]
+fn the_worst_scenario_and_admissibility_get_no_information_value() {
     let source = RESEARCH.replace("compare_actions(EU,", "compare_actions(Maximin,");
     let (report, _) = run(&source);
     assert!(report.leverage.iter().all(|l| l.evpi.is_none() && l.rank.is_none()));

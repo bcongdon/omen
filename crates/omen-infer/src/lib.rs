@@ -16,6 +16,7 @@ mod run;
 mod session;
 pub mod snapshot;
 mod trajectory;
+mod worth;
 
 /// For tests that no result depends on how work is divided.
 #[doc(hidden)]
