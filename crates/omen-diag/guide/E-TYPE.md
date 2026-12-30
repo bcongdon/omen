@@ -33,6 +33,8 @@ its type and unit, the date by which it must be public, the sources and effects 
 and any resource it must use up.
 
 ```omn-fragment
+enum Trade { Buy, Pass }
+policy Enter(good: Bool) -> Trade { if good { Buy } else { Pass } }
 fn survey() -> Bool { sample("survey", Bernoulli(guess(0.5, "even")), now) }
 fn go() -> Trade { decide @ now Enter(?) }
 ```
@@ -51,4 +53,4 @@ Traps:
 
 - A `_` arm silences this and also silently absorbs variants added later.
 - Choosing a result just to satisfy the checker is a modeling decision. Confirm it.
-- Int widens to Real where needed and `/` returns Real. There is no narrowing back.
+- Int widens to Real where needed and `/` returns Real. `floor`, `ceil` and `round` give an Int back.
