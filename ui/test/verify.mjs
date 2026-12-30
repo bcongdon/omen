@@ -259,7 +259,7 @@ await Promise.all([
     for (const id of ids) { await t.page.locator(`.node[data-id="${id}"]`).dispatchEvent('click'); if (await t.page.locator('#inspector .inline input[type=range]').count()) break; }
     const bar = t.page.locator('#inspector .inline input[type=range]'); await bar.scrollIntoViewIfNeeded();
     const box = await bar.boundingBox(), y = box.y + box.height / 2;
-    await bar.evaluate(e => { const pane = document.getElementById('inspector'); globalThis.track = { bar: e, tops: new Set(), heights: new Set() }; const look = () => { track.tops.add(Math.round(e.getBoundingClientRect().top)); track.heights.add(pane.offsetHeight); track.frame = requestAnimationFrame(look); }; look(); });
+    await bar.evaluate(e => { const pane = document.getElementById('inspector'); globalThis.track = { bar: e, tops: new Set(), heights: new Set() }; const look = () => { const at = e.getBoundingClientRect(); track.tops.add(`${Math.round(at.left)},${Math.round(at.top)}`); track.heights.add(pane.offsetHeight); track.frame = requestAnimationFrame(look); }; look(); });
     const from = await bar.inputValue();
     await t.page.mouse.move(box.x + box.width * .5, y); await t.page.mouse.down();
     for (let i = 1; i <= 12; i++) { await t.page.mouse.move(box.x + box.width * (.5 + i * .03), y); await t.page.waitForTimeout(60); }
@@ -275,6 +275,28 @@ await Promise.all([
     await t.drag(t.page.locator('#whatif input[type=range]').first(), .5, .7); await t.page.waitForTimeout(500);
     const seen = await t.page.evaluate(() => [...globalThis.seen]); await t.page.mouse.up(); await t.page.waitForTimeout(150); await t.settled();
     t.ok('an open node never loses its summary to a drag', seen.length > 0 && !seen.includes('bare'), seen.join());
+    await stray(t);
+  }),
+  session('a slider used while a run ends', async t => {
+    await t.open('port_buffer'); await t.settled(); await t.page.waitForTimeout(500);
+    const ids = await t.page.locator('.node.k-source').evaluateAll(all => all.map(n => n.dataset.id)), wide = []; let sliders = 0;
+    for (const id of ids) {
+      await t.page.locator(`.node[data-id="${id}"]`).dispatchEvent('click');
+      const over = await t.page.evaluate(() => { const pane = document.getElementById('inspector'), top = pane.querySelector('.inline .top'); return top && [pane.scrollWidth - pane.clientWidth, top.scrollWidth - top.clientWidth, top.offsetHeight > 26]; });
+      if (over) { sliders++; if (over.some(Boolean)) wide.push(id); }
+    }
+    t.ok('no slider is wider than its panel', sliders > 5 && !wide.length, wide.join());
+    await t.page.evaluate(id => document.querySelector(`.node[data-id="${id}"]`).dispatchEvent(new MouseEvent('click', { bubbles: true })), ids.find(id => id.includes('air_premium')));
+    const finish = async () => { await t.settled(); await t.page.waitForTimeout(500); }, pick = type => t.page.locator(`#inspector .inline input[type=${type}]`), kept = () => t.page.evaluate(() => globalThis.kept.isConnected);
+    // Where the runs find their control: pressed but not moved, then half typed.
+    await pick('range').evaluate(e => { globalThis.kept = e; e.scrollIntoView(); e.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); document.getElementById('run').click(); }); await t.page.waitForTimeout(50); await finish();
+    t.ok('a pressed slider is not replaced', await kept());
+    await pick('range').evaluate(e => e.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))); await t.page.waitForTimeout(100);
+    t.ok('and is brought up to date when released', !await kept() && await pick('range').count() === 1);
+    await pick('number').click(); await pick('number').press('ControlOrMeta+a'); await t.page.keyboard.type('13'); await pick('number').evaluate(e => { globalThis.kept = e; document.getElementById('run').click(); }); await t.page.waitForTimeout(50); await finish();
+    t.ok('a half typed number survives a run', await kept() && await pick('number').inputValue() === '13');
+    await t.page.keyboard.type('00'); await t.page.keyboard.press('Enter'); await t.page.waitForTimeout(150); await finish();
+    t.ok('and counts once it is entered', !await kept() && await pick('number').inputValue() === '1300' && /air_premium = guess\(1300\.USD/.test(await t.source()), await pick('number').inputValue());
     await stray(t);
   }),
   session('typed holes', async t => {

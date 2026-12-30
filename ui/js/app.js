@@ -250,16 +250,22 @@ function slider(k) {
   const base = knobs(k.file, pristine[k.file])[k.nth], comparable = base && base.note === k.note && base.unit === k.unit;
   const min = Math.min(k.min, k.value), max = Math.max(k.max, k.value), x = v => `${Math.max(0, Math.min(1, (v - min) / (max - min))) * 100}%`;
   const { node, flips } = k.whole ? flipsFor(k) : { node: null, flips: [] }, told = node && !flips.length ? verdicts(node.id).filter(v => !v.startsWith('not')) : [];
-  const name = clip(k.name ?? k.note), note = clip(k.note), box = h('input.value', { type: 'number', step: 'any', value: String(Number(k.value.toPrecision(6))), 'aria-label': `${name} value`, onchange: e => { if (e.target.value !== '' && Number.isFinite(e.target.valueAsNumber)) slide(k, e.target.valueAsNumber, true); } });
-  const bar = h('input', { type: 'range', min, max, step: k.step, value: k.value, 'aria-label': name, oninput: e => { box.value = e.target.value; slide(k, e.target.value, false); }, onchange: e => { held = false; slide(k, e.target.value, true); }, onpointerdown: () => { held = true; }, onpointerup: () => { held = false; }, onpointercancel: () => { held = false; } });
+  const name = clip(k.name ?? k.note), note = clip(k.note), box = h('input.value', { type: 'number', step: 'any', value: String(Number(k.value.toPrecision(6))), 'aria-label': `${name} value`, oninput: e => { held = e.target; }, onblur: release, onchange: e => { release(); if (e.target.value !== '' && Number.isFinite(e.target.valueAsNumber)) slide(k, e.target.valueAsNumber, true); } });
+  const bar = h('input', { type: 'range', min, max, step: k.step, value: k.value, 'aria-label': name, oninput: e => { box.value = e.target.value; slide(k, e.target.value, false); }, onchange: e => { release(); slide(k, e.target.value, true); }, onpointerdown: e => { held = e.target; }, onpointerup: release, onpointercancel: release });
   return h('div.knob', { 'data-knob': `${k.file}#${k.nth}` }, h('div.top', null, h('span.name', { title: note }, h(`i.swatch.f-${k.kind}`), name, k.part && h('span.dim', null, ` ${k.part}`)), box, h('span.unit', null, k.unit)),
     h('div.rail', null, flips.map(f => h('i.band', { style: `left:${x(f.lo)};width:max(3px, calc(${x(f.hi)} - ${x(f.lo)}))`, title: `Between ${num(f.lo)} and ${num(f.hi)} the choice moves between ${f.a} and ${f.b}` })), comparable && base.value !== k.value && h('i.was', { style: `left:${x(base.value)}`, title: `Was ${num(base.value)}` }), bar),
     k.name && k.note && h('div.dim.note', null, note), flips.length > 0 && h('div.dim.note', null, `Choice flips near ${flips.map(f => num((f.lo + f.hi) / 2) + (where(f) && ` (${where(f)})`)).join(' and ')}`), told.map(v => h('div.dim.note', null, `Choice: ${v}`)));
 }
-let held = false;
+// The control that is pressed or half typed. Nothing replaces it, and what was due meanwhile is drawn after.
+let held = null, owed = false;
+const holding = pane => !!held && pane.contains(held) && (owed = true);
+function release() {
+  held = null;
+  // A change event may still follow, and brings a run that draws everything.
+  if (owed) setTimeout(() => { if (held || !owed) return; owed = false; if (!S.stale) { drawKnobs(); drawGraph(); } });
+}
 function drawKnobs() {
-  // Never replace a slider while it is being dragged or typed in.
-  if (held || $('whatif').contains(document.activeElement) && document.activeElement.type === 'range' && S.stale) return;
+  if (holding($('whatif')) || $('whatif').contains(document.activeElement) && document.activeElement.type === 'range' && S.stale) return;
   const focus = $('whatif').contains(document.activeElement) && document.activeElement.closest('[data-knob]')?.dataset.knob, range = document.activeElement?.type;
   const byFile = Map.groupBy(S.knobs, k => k.file), many = byFile.size > 1;
   fill($('whatif'), h('h2', null, 'What if'), ...(S.knobs.length ? [...byFile].sort(([a], [b]) => (b === S.entry) - (a === S.entry)).flatMap(([f, list]) => [many && h('h3', null, f), ...list.map(slider)].filter(Boolean)) : [h('p.empty', null, 'This model has no numeric guesses or preferences to move.')]));
@@ -333,6 +339,7 @@ function inspect(n, trail) {
   // While a slider moves, a slider in here stays under the pointer until the full run. Without one, each draft
   // brings new values, and the bare graph in between would only make the text jump.
   if (!S.stale) sliding = false;
+  if (box.dataset.node === n.id && holding(box)) return;
   if (sliding && box.dataset.node === n.id && (!S.dynamic || box.querySelector('.inline'))) return;
   const scrolled = box.dataset.node === n.id ? box.scrollTop : 0, focus = box.querySelector('.inline')?.contains(document.activeElement) && document.activeElement.type;
   box.dataset.node = n.id;
