@@ -5,6 +5,14 @@
 
 use crate::module::*;
 use std::collections::BTreeSet;
+use std::rc::Rc;
+
+/// Days either side of 1970 that date arithmetic supports.
+const FARTHEST_DAY: u64 = 400_000_000;
+
+/// Draw address prefixes the machine keeps for itself. A block that claimed one
+/// could read what another kind of draw stored there.
+const RESERVED: [&str; 4] = ["omen/sensor:", "omen/latent:", "omen/prior:", "omen/ar1:"];
 
 /// Checks a whole module and lists every defect.
 pub fn module(module: &Module) -> Result<(), Vec<String>> {
@@ -62,9 +70,9 @@ fn tables(module: &Module, problems: &mut Vec<String>) {
         }
     };
     let ty = |t: &TypeId| t.index() < module.types.len();
-    let arity = |c: CodeId, n: u32| module.codes.get(c.index()).is_some_and(|c| c.params == n);
+    let takes = |c: CodeId, n: u32| module.codes.get(c.index()).is_some_and(|c| c.params == n);
     // Definitions are closed: they take parameters and capture nothing.
-    let closed = |c: CodeId, n: u32| arity(c, n) && module.codes[c.index()].captures.is_empty();
+    let closed = |c: CodeId, n: u32| takes(c, n) && module.codes[c.index()].captures.is_empty();
     for (index, entry) in module.types.iter().enumerate() {
         let earlier = |t: &TypeId| t.index() < index;
         let policy = |p: &PolicyId| p.index() < module.policies.len();
@@ -85,6 +93,13 @@ fn tables(module: &Module, problems: &mut Vec<String>) {
     for code in &module.codes {
         let fits = code.params as usize <= code.slots.len();
         need(fits, format!("`{}` has more parameters than slots", code.name));
+        let open = !RESERVED.iter().any(|prefix| code.namespace.starts_with(prefix));
+        need(open, format!("`{}` draws in a reserved namespace", code.name));
+    }
+    for (index, value) in module.constants.iter().enumerate() {
+        if let Err(problem) = constant(value) {
+            need(false, format!("constant {index} holds {problem}"));
+        }
     }
     let source = |s: SourceId| s.index() < module.sources.len();
     for policy in &module.policies {
@@ -125,6 +140,7 @@ fn tables(module: &Module, problems: &mut Vec<String>) {
             .iter()
             .try_fold(1usize, |n, a| n.checked_mul(module.axes.get(a.index())?.members.len()));
         let fine = !credal.axes.is_empty()
+            && cells.is_some()
             && source(credal.source)
             && credal.bounds.iter().all(|b| Some(b.coefficients.len()) == cells);
         need(fine, format!("credal set `{}` is malformed", credal.id));
@@ -135,12 +151,71 @@ fn tables(module: &Module, problems: &mut Vec<String>) {
             Search::Grid { candidate, param } => closed(candidate, 2) && ty(&param),
         };
         let sites = comparison.acts.iter().chain(&comparison.shadows).chain([&comparison.site]);
-        let fine = arity(comparison.model, 0)
+        let fine = takes(comparison.model, 0)
             && ty(&comparison.outcome)
             && comparison.policy.index() < module.policies.len()
             && candidate
             && sites.into_iter().all(|s| s.index() < module.sites.len());
         need(fine, format!("comparison {index} is malformed"));
+    }
+}
+
+/// What the machine assumes of a constant: it computes with dates and reads a
+/// law's parameters without checking them again.
+fn constant(value: &Value) -> Result<(), &'static str> {
+    match value {
+        Value::Date(day) if day.unsigned_abs() > FARTHEST_DAY => {
+            Err("a constant date outside the calendar")
+        }
+        Value::Variant(_, items) | Value::Product(items) | Value::List(items) => {
+            items.iter().try_for_each(constant)
+        }
+        Value::Law(law, args) if !valid(*law, args) => Err("a constant law with bad parameters"),
+        Value::Law(_, args) => args.iter().try_for_each(constant),
+        _ => Ok(()),
+    }
+}
+
+fn arity(law: Law) -> u32 {
+    match law {
+        Law::Uniform01 => 0,
+        Law::Bernoulli | Law::Poisson => 1,
+        _ => 2,
+    }
+}
+
+fn valid(law: Law, args: &[Value]) -> bool {
+    let number = |v: &Value| match v {
+        Value::Number(n) => Some(*n),
+        _ => None,
+    };
+    let positive = |v: &Value| number(v).is_some_and(|n| n.signum() > 0);
+    let share = |n: omen_types::Rational| n.signum() >= 0 && n <= omen_types::Rational::ONE;
+    if args.len() != arity(law) as usize {
+        return false;
+    }
+    match law {
+        Law::Uniform01 => true,
+        Law::Bernoulli => number(&args[0]).is_some_and(share),
+        Law::Poisson => positive(&args[0]),
+        Law::Beta | Law::Gamma => args.iter().all(positive),
+        Law::Normal => number(&args[0]).is_some() && positive(&args[1]),
+        Law::UniformInt => {
+            let end = |v| number(v).and_then(|n| n.to_i64());
+            end(&args[0]).zip(end(&args[1])).is_some_and(|(a, b)| a <= b)
+        }
+        Law::Uniform | Law::LogNormal90 => {
+            let ends = number(&args[0]).zip(number(&args[1]));
+            ends.is_some_and(|(a, b)| a < b) && (law == Law::Uniform || positive(&args[0]))
+        }
+        Law::Categorical => match (&args[0], &args[1]) {
+            (Value::List(outcomes), Value::List(weights)) => {
+                !outcomes.is_empty()
+                    && outcomes.len() == weights.len()
+                    && weights.iter().all(|w| number(w).is_some_and(|n| n.signum() >= 0))
+            }
+            _ => false,
+        },
     }
 }
 
@@ -214,12 +289,76 @@ pub(crate) fn reachable(module: &Module, from: CodeId) -> BTreeSet<CodeId> {
     found
 }
 
+/// How many parts a value has, where the code that made it says. The machine
+/// takes values apart by position.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Shape {
+    /// A parameter, a result or a sum, whose parts depend on its type or tag.
+    Unknown,
+    /// A record or tuple, with its depth. Anything with no parts has none.
+    Parts(Rc<[Shape]>, u8),
+}
+
+/// Nesting that is followed. Deeper parts are unknown, which bounds the work
+/// that shared shapes can cause.
+const DEEPEST_SHAPE: u8 = 4;
+
+impl Shape {
+    fn of(parts: Vec<Shape>) -> Shape {
+        let shallow = |part: Shape| match part {
+            Shape::Parts(_, depth) if depth + 1 >= DEEPEST_SHAPE => Shape::Unknown,
+            part => part,
+        };
+        let parts: Rc<[Shape]> = parts.into_iter().map(shallow).collect();
+        let depths = parts.iter().map(|p| match p {
+            Shape::Unknown => 0,
+            Shape::Parts(_, depth) => depth + 1,
+        });
+        let depth = depths.max().unwrap_or(0);
+        Shape::Parts(parts, depth)
+    }
+
+    fn scalar() -> Shape {
+        Shape::of(Vec::new())
+    }
+
+    fn constant(value: &Value) -> Shape {
+        match value {
+            Value::Product(fields) => Shape::of(fields.iter().map(Shape::constant).collect()),
+            Value::Variant(..) => Shape::Unknown,
+            _ => Shape::scalar(),
+        }
+    }
+
+    /// `None` where the value is known to have no such part.
+    fn part(&self, index: usize) -> Option<Shape> {
+        match self {
+            Shape::Unknown => Some(Shape::Unknown),
+            Shape::Parts(parts, _) => parts.get(index).cloned(),
+        }
+    }
+
+    /// What two paths agree on.
+    fn join(&self, other: &Shape) -> Shape {
+        match (self, other) {
+            (Shape::Parts(a, _), Shape::Parts(b, _)) if a.len() == b.len() => {
+                if self == other {
+                    self.clone()
+                } else {
+                    Shape::of(a.iter().zip(b.iter()).map(|(a, b)| a.join(b)).collect())
+                }
+            }
+            _ => Shape::Unknown,
+        }
+    }
+}
+
 /// Operand stack and local contents at one instruction.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct State {
-    stack: Vec<Use>,
-    /// Whether each slot holds a value.
-    full: Vec<bool>,
+    stack: Vec<(Use, Shape)>,
+    /// What each slot holds, if anything.
+    slots: Vec<Option<Shape>>,
 }
 
 struct Walk<'m> {
@@ -235,20 +374,20 @@ type Step<T> = Result<T, String>;
 impl Walk<'_> {
     fn run(&mut self) -> Option<(u32, Use)> {
         let count = self.code.ops.len();
-        let mut full = vec![false; self.code.slots.len()];
-        if self.code.params as usize > full.len() {
+        let mut slots = vec![None; self.code.slots.len()];
+        if self.code.params as usize > slots.len() {
             self.problems.push("has more parameters than slots".into());
             return None;
         }
-        full[..self.code.params as usize].fill(true);
+        slots[..self.code.params as usize].fill(Some(Shape::Unknown));
         for capture in &self.code.captures {
             match self.code.slots.get(capture.inner.index()) {
-                Some(Use::Free) => full[capture.inner.index()] = true,
+                Some(Use::Free) => slots[capture.inner.index()] = Some(Shape::Unknown),
                 _ => self.problems.push("captures a resource".into()),
             }
         }
         let mut states: Vec<Option<State>> = vec![None; count + 1];
-        states[0] = Some(State { stack: Vec::new(), full });
+        states[0] = Some(State { stack: Vec::new(), slots });
         let mut deepest = 0;
         for at in 0..count {
             let Some(mut state) = states[at].clone() else {
@@ -282,12 +421,12 @@ impl Walk<'_> {
             return None;
         };
         for (slot, usage) in self.code.slots.iter().enumerate() {
-            if end.full[slot] && *usage == Use::Linear {
+            if end.slots[slot].is_some() && *usage == Use::Linear {
                 self.problems.push(format!("slot {slot} still holds a resource at the end"));
             }
         }
         match end.stack.as_slice() {
-            [result] => Some((deepest as u32, *result)),
+            [(result, _)] => Some((deepest as u32, *result)),
             [] => {
                 if self.code.result.is_some() && self.own < self.module.codes.len() {
                     self.problems.push("ends without a result".into());
@@ -306,17 +445,22 @@ impl Walk<'_> {
             *known = Some(new.clone());
             return Ok(());
         };
-        if known.stack != new.stack {
+        let uses = |state: &State| state.stack.iter().map(|(u, _)| *u).collect::<Vec<_>>();
+        if uses(known) != uses(new) {
             return Err("stacks differ".into());
         }
+        for ((_, known), (_, new)) in known.stack.iter_mut().zip(&new.stack) {
+            *known = known.join(new);
+        }
         for (slot, usage) in self.code.slots.iter().enumerate() {
-            if known.full[slot] != new.full[slot] {
-                if *usage == Use::Linear {
-                    return Err(format!("slot {slot} holds a resource on one path only"));
-                }
-                // Readable only if both paths filled it.
-                known.full[slot] = false;
+            let both = known.slots[slot].as_ref().zip(new.slots[slot].as_ref());
+            let joined = both.map(|(a, b)| a.join(b));
+            let one = known.slots[slot].is_some() != new.slots[slot].is_some();
+            if one && *usage == Use::Linear {
+                return Err(format!("slot {slot} holds a resource on one path only"));
             }
+            // Readable only if both paths filled it.
+            known.slots[slot] = joined;
         }
         Ok(())
     }
@@ -324,7 +468,7 @@ impl Walk<'_> {
     fn step(&self, op: &Op, state: &mut State) -> Step<()> {
         let module = self.module;
         let pop = |state: &mut State| state.stack.pop().ok_or("the stack is empty".to_string());
-        let free = |state: &mut State| match pop(state)? {
+        let free = |state: &mut State| match pop(state)?.0 {
             Use::Free => Ok(()),
             _ => Err("uses a resource as plain data".to_string()),
         };
@@ -336,9 +480,10 @@ impl Walk<'_> {
             Some(Some(ty)) => exists(ty.index(), module.types.len(), "key type"),
             _ => Err("draws without a key type".to_string()),
         };
-        let slot = |state: &State, slot: Slot| -> Step<Use> {
+        let slot = |state: &State, slot: Slot| -> Step<(Use, Shape)> {
             let usage = *self.code.slots.get(slot.index()).ok_or("no such slot")?;
-            if state.full[slot.index()] { Ok(usage) } else { Err("the slot is empty".into()) }
+            let shape = state.slots[slot.index()].clone().ok_or("the slot is empty")?;
+            Ok((usage, shape))
         };
         // Blocks run many times, so they borrow only plain values.
         let block = |state: &State, id: CodeId, params: u32| -> Step<()> {
@@ -350,7 +495,7 @@ impl Walk<'_> {
                 return Err("passes the wrong number of values".into());
             }
             for capture in &code.captures {
-                if slot(state, capture.outer)? != Use::Free {
+                if slot(state, capture.outer)?.0 != Use::Free {
                     return Err("captures a resource".into());
                 }
             }
@@ -360,65 +505,90 @@ impl Walk<'_> {
             Some(Use::Free) => Ok(()),
             _ => Err("a replayed model returns a resource".to_string()),
         };
-        let push = |state: &mut State, usage: Use| state.stack.push(usage);
+        let push = |state: &mut State, usage: Use| state.stack.push((usage, Shape::Unknown));
+        let scalar = |state: &mut State| state.stack.push((Use::Free, Shape::scalar()));
         match op {
             Op::Const(id) => {
                 exists(id.index(), module.constants.len(), "constant")?;
-                push(state, Use::Free);
+                let shape = Shape::constant(&module.constants[id.index()]);
+                state.stack.push((Use::Free, shape));
             }
-            Op::Now | Op::Pi | Op::Euler => push(state, Use::Free),
+            Op::Now | Op::Pi | Op::Euler => scalar(state),
             Op::Copy(at) => match slot(state, *at)? {
-                Use::Free => push(state, Use::Free),
+                (Use::Free, shape) => state.stack.push((Use::Free, shape)),
                 _ => return Err("copies a resource".into()),
             },
             Op::Move(at) => {
-                let usage = slot(state, *at)?;
-                state.full[at.index()] = false;
-                push(state, usage);
+                let value = slot(state, *at)?;
+                state.slots[at.index()] = None;
+                state.stack.push(value);
             }
             Op::Store(at) => {
                 let usage = *self.code.slots.get(at.index()).ok_or("no such slot")?;
-                if state.full[at.index()] && usage == Use::Linear {
+                if state.slots[at.index()].is_some() && usage == Use::Linear {
                     return Err("overwrites a resource".into());
                 }
-                if pop(state)? > usage {
+                let (held, shape) = pop(state)?;
+                if held > usage {
                     return Err("stores a resource in a plain slot".into());
                 }
-                state.full[at.index()] = true;
+                state.slots[at.index()] = Some(shape);
             }
             Op::Drop => {
-                if pop(state)? == Use::Linear {
+                if pop(state)?.0 == Use::Linear {
                     return Err("discards a resource".into());
                 }
             }
             Op::Peek(at) => {
-                slot(state, *at)?;
-                push(state, Use::Free);
+                let (_, shape) = slot(state, *at)?;
+                state.stack.push((Use::Free, shape));
             }
-            Op::Field(_) => {
-                free(state)?;
-                push(state, Use::Free);
+            Op::Field(index) => {
+                let (usage, shape) = pop(state)?;
+                if usage != Use::Free {
+                    return Err("uses a resource as plain data".into());
+                }
+                let part = shape.part(*index as usize).ok_or("there is no such field")?;
+                state.stack.push((Use::Free, part));
             }
             Op::Product { count, .. } | Op::List(count) | Op::Variant { count, .. } => {
                 let mut widest = match op {
                     Op::Product { usage, .. } => *usage,
                     _ => Use::Free,
                 };
+                let mut parts = Vec::new();
                 for _ in 0..*count {
-                    widest = widest.max(pop(state)?);
+                    let (usage, shape) = pop(state)?;
+                    widest = widest.max(usage);
+                    parts.push(shape);
                 }
-                push(state, widest);
+                parts.reverse();
+                let shape = match op {
+                    Op::Product { .. } => Shape::of(parts),
+                    Op::List(_) => Shape::scalar(),
+                    _ => Shape::Unknown,
+                };
+                state.stack.push((widest, shape));
             }
             Op::Unpack(parts) => {
-                let whole = pop(state)?;
+                let (whole, shape) = pop(state)?;
                 if parts.iter().any(|p| *p > whole) {
                     return Err("finds a resource inside plain data".into());
                 }
-                state.stack.extend(parts);
+                if matches!(&shape, Shape::Parts(known, _) if known.len() != parts.len()) {
+                    return Err("takes apart a value with another number of parts".into());
+                }
+                for (index, usage) in parts.iter().enumerate() {
+                    let part = shape.part(index).unwrap_or(Shape::Unknown);
+                    state.stack.push((*usage, part));
+                }
             }
-            Op::Test { slot: at, .. } => {
-                slot(state, *at)?;
-                push(state, Use::Free);
+            Op::Test { slot: at, path, .. } => {
+                let (_, mut shape) = slot(state, *at)?;
+                for index in path {
+                    shape = shape.part(*index as usize).ok_or("there is no such part to test")?;
+                }
+                scalar(state);
             }
             Op::Jump(_) => {}
             Op::JumpUnless(_) => free(state)?,
@@ -431,7 +601,7 @@ impl Walk<'_> {
                     return Err("calls a block".into());
                 }
                 for param in (0..code.params as usize).rev() {
-                    if pop(state)? > code.slots[param] {
+                    if pop(state)?.0 > code.slots[param] {
                         return Err("passes a resource as plain data".into());
                     }
                 }
@@ -439,18 +609,21 @@ impl Walk<'_> {
             }
             Op::Not | Op::Negate(_) => {
                 free(state)?;
-                push(state, Use::Free);
+                scalar(state);
             }
             Op::Binary(..) => {
                 free(state)?;
                 free(state)?;
-                push(state, Use::Free);
+                scalar(state);
             }
             Op::Pure(op) => {
                 (0..op.operands()).try_for_each(|_| free(state))?;
                 push(state, Use::Free);
             }
-            Op::Law(_, count) => {
+            Op::Law(law, count) => {
+                if *count != arity(*law) {
+                    return Err("builds a law with another number of parameters".into());
+                }
                 (0..*count).try_for_each(|_| free(state))?;
                 push(state, Use::Free);
             }
@@ -462,6 +635,14 @@ impl Walk<'_> {
             }
             Op::Narrow(ty) => {
                 exists(ty.index(), module.types.len(), "type")?;
+                // Types refer to earlier types, so the chain ends.
+                let mut at = *ty;
+                while let Layout::Refined { base, predicate } = module.types[at.index()].layout {
+                    if predicate.index() >= self.own {
+                        return Err("narrows with a predicate that is not earlier".into());
+                    }
+                    at = base;
+                }
                 free(state)?;
                 push(state, Use::Free);
             }
@@ -471,8 +652,8 @@ impl Walk<'_> {
                 push(state, Use::Free);
             }
             Op::Fold(step) => {
-                let start = pop(state)?;
-                let list = pop(state)?;
+                let (start, _) = pop(state)?;
+                let (list, _) = pop(state)?;
                 block(state, *step, 2)?;
                 let code = &module.codes[step.index()];
                 let result = code.result.ok_or("folds over a check")?;
@@ -558,6 +739,9 @@ impl Walk<'_> {
             }
             Op::Belief(model, at) | Op::Prior(_, model, at) => {
                 site(at)?;
+                if let Op::Prior(axis, ..) = op {
+                    exists(axis.index(), module.axes.len(), "scenario")?;
+                }
                 free(state)?;
                 block(state, *model, 0)?;
                 replayed(*model)?;

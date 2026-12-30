@@ -389,3 +389,148 @@ fn corrupt_bytes_never_panic() {
         }
     }
 }
+
+/// One of everything an instruction can index or take apart.
+const INDEXED: &str = "type Small = Int where self <= 3;
+struct Pair { a: Int, b: Int }
+enum Mix { Low, High }
+credal C(Mix) because \"records\" { High >= 1 / 4 }
+policy P(v: Unit) -> Bool { false }
+fn narrow(x: Int) -> Bool { match Small.check(x) { Some(_) => true, None => false } }
+fn parts() -> Int { let p = Pair { a: 1, b: 2 }; let (x, y) = (p.a, p.b); x + y }
+fn deep() -> Int { match (1, Some(2)) { (x, Some(y)) => x + y, (x, _) => x } }
+fn flip() -> Bool { sample(\"k\", Bernoulli(guess(0.5, \"coin\")), latent) }
+fn mixed() -> Rat { if decide @ now P(()) && scenario(Mix) == High { 1 } else { 0 } }
+let weights = guess(simplex([1 / 3, 2 / 3]), \"illustrative prior\");
+report a = narrow(parts() + deep()) && flip();
+report b = probability(assume_prior(Mix, weights, scenario(Mix) == High));
+report c = best(under(CDT, EAdmissible(C), P, mixed()));";
+
+/// Instruction tables that each break one thing the machine relies on.
+#[test]
+fn the_verifier_refuses_what_would_break_the_machine() {
+    use omen_mir::{AxisId, CodeId, ConstId, Layout, TypeId};
+    type Change = fn(&mut Module);
+    fn replace(m: &mut Module, name: &str, from: fn(&Op) -> bool, to: fn(&mut Op)) {
+        let code = code(m, name);
+        let at = find(code, from);
+        to(&mut code.ops[at]);
+    }
+    fn constant(m: &mut Module, value: Value) {
+        m.constants[0] = value;
+    }
+    fn number(n: i64) -> Value {
+        Value::Number(Rational::int(n))
+    }
+    fn later_predicate(m: &mut Module) {
+        // A predicate that is the very code that narrows.
+        let own = m.codes.iter().position(|c| c.name == "m.narrow").unwrap();
+        for ty in &mut m.types {
+            if let Layout::Refined { predicate, .. } = &mut ty.layout {
+                *predicate = CodeId(own as u32);
+            }
+        }
+    }
+    let cases: [(Change, &str); 14] = [
+        (
+            |m| {
+                replace(
+                    m,
+                    "report:m.b#value/arg0",
+                    |op| matches!(op, Op::Prior(..)),
+                    |op| {
+                        let Op::Prior(axis, ..) = op else { unreachable!() };
+                        *axis = AxisId(7);
+                    },
+                )
+            },
+            "no such scenario",
+        ),
+        (
+            |m| {
+                replace(
+                    m,
+                    "m.narrow",
+                    |op| matches!(op, Op::Narrow(_)),
+                    |op| {
+                        *op = Op::Narrow(TypeId(999));
+                    },
+                )
+            },
+            "no such type",
+        ),
+        (later_predicate, "predicate that is not earlier"),
+        (
+            |m| {
+                replace(
+                    m,
+                    "m.parts",
+                    |op| matches!(op, Op::Unpack(_)),
+                    |op| {
+                        *op = Op::Unpack(vec![Use::Free; 3]);
+                    },
+                )
+            },
+            "another number of parts",
+        ),
+        (
+            |m| replace(m, "m.parts", |op| matches!(op, Op::Field(_)), |op| *op = Op::Field(2)),
+            "no such field",
+        ),
+        (
+            |m| {
+                replace(
+                    m,
+                    "m.deep",
+                    |op| matches!(op, Op::Test { .. }),
+                    |op| {
+                        let Op::Test { path, .. } = op else { unreachable!() };
+                        *path = vec![5];
+                    },
+                )
+            },
+            "no such part",
+        ),
+        (|m| constant(m, Value::Law(Law::Beta, vec![number(1)])), "a constant law"),
+        (
+            |m| constant(m, Value::Law(Law::UniformInt, vec![number(2), number(1)])),
+            "a constant law",
+        ),
+        (
+            |m| constant(m, Value::List(vec![Value::Law(Law::Categorical, vec![])])),
+            "a constant law",
+        ),
+        (|m| constant(m, Value::Date(i64::MIN)), "a constant date"),
+        (|m| code(m, "m.flip").namespace = "omen/sensor:town".into(), "reserved namespace"),
+        (
+            |m| {
+                m.credals[0].axes = vec![AxisId(7)];
+                m.credals[0].bounds.clear();
+            },
+            "credal set",
+        ),
+        (
+            |m| {
+                let code = code(m, "m.parts");
+                code.ops = vec![Op::Const(ConstId(0)), Op::Law(Law::Beta, 1)];
+            },
+            "another number of parameters",
+        ),
+        (
+            |m| {
+                // The number of parts follows a value through a local.
+                let code = code(m, "m.parts");
+                let field = find(code, |op| matches!(op, Op::Field(_)));
+                assert!(matches!(code.ops[field - 1], Op::Copy(_)));
+                code.ops[field] = Op::Unpack(vec![Use::Free]);
+            },
+            "another number of parts",
+        ),
+    ];
+    for (change, why) in cases {
+        let mut module = compile(INDEXED).module;
+        change(&mut module);
+        let problems = verify::module(&module).expect_err(why).join("\n");
+        assert!(problems.contains(why), "wanted `{why}`:\n{problems}");
+    }
+}
