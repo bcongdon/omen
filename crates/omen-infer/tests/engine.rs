@@ -779,3 +779,19 @@ report choice = compare_actions(EU, Go, gain());
     let conjugate = report.inference.iter().filter(|i| i.method == "conjugate");
     assert!(conjugate.count() >= 2, "{:?}", report.inference);
 }
+
+#[test]
+fn a_fold_over_data_runs_inside_another_fold() {
+    let (report, _) = run(r#"
+data Holidays: List<Date>;
+provide Holidays = [date("2030-01-07")];
+let start = date("2030-01-01");
+let end = guess(date("2030-02-01"), "horizon");
+report r = fold(weekdays(start, end, [Mon, Thu]), 0, |n, day| {
+    let open = fold(Holidays, true, |ok, slot| ok && slot != day);
+    if open { n + 1 } else { n }
+});
+"#);
+    // Nine Mondays and Thursdays, one of them a holiday.
+    near(report.outcomes[0].mean.unwrap(), 8.0, 0.0);
+}

@@ -246,6 +246,23 @@ fn credal_sets_lower_with_the_last_axis_fastest() {
     assert!(ops(module).any(|op| matches!(op, Op::Rank(Rank::EAdmissible(Some(_))))));
 }
 
+/// The inner step is guarded by the outer one, whose sources it must carry.
+#[test]
+fn a_nested_fold_keeps_the_sources_of_its_guard() {
+    let compiled = compile(
+        r#"data Holidays: List<Date>;
+provide Holidays = [date("2030-01-07")];
+let start = date("2030-01-01");
+let end = guess(date("2030-02-01"), "horizon");
+report r = fold(weekdays(start, end, [Mon, Thu]), 0, |n, day| {
+    let open = fold(Holidays, true, |ok, slot| ok && slot != day);
+    if open { n + 1 } else { n }
+});"#,
+    );
+    let graph = compiled.xray(&compiled.module.roots[0].id).unwrap();
+    graph.validate().unwrap();
+}
+
 // ---- the verifier ----------------------------------------------------------
 
 const RESOURCES: &str = "linear struct Lot { shares: Share, basis: USD }
