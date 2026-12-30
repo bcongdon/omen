@@ -205,10 +205,8 @@ fn fold(expr: &Expr, found: &mut Vec<(Rational, Span)>) -> Option<Rational> {
             // The written power of something computed is part of the formula,
             // as `x * x * x` is. A constant base still needs sources.
             if b.name() == "pow" && written_integer(&args[1]) {
-                match fold(&args[0], found) {
-                    None => return None,
-                    Some(base) => flag(base, &args[0], found),
-                }
+                let base = fold(&args[0], found)?;
+                flag(base, &args[0], found);
                 let exponent = fold(&args[1], found)?;
                 flag(exponent, &args[1], found);
                 return None;

@@ -850,7 +850,7 @@ fn put(number: usize, out: &mut Vec<u8>) {
 fn put_closure(model: &Closure, out: &mut Vec<u8>) -> bool {
     put(model.code.index(), out);
     put(model.captured.len(), out);
-    model.captured.iter().fold(true, |known, value| laws::encode(value, out) && known)
+    model.captured.iter().all(|value| laws::encode(value, out))
 }
 
 /// Where a question is asked from.
@@ -902,7 +902,7 @@ fn fit_digest(fit: &Fit<'_>) -> Option<Digest> {
     }
     laws::descriptor(fit.prior, &mut out);
     put(fit.log.len(), &mut out);
-    let known = fit.log.iter().fold(true, |known, x| laws::encode(x, &mut out) && known);
+    let known = fit.log.iter().all(|x| laws::encode(x, &mut out));
     known.then(|| blake3::hash(&out).into())
 }
 

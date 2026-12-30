@@ -323,7 +323,7 @@ pub fn encode(value: &Val, out: &mut Vec<u8>) -> bool {
     fn list(tag: u8, items: &[Val], out: &mut Vec<u8>) -> bool {
         out.push(tag);
         count(items.len(), out);
-        items.iter().fold(true, |known, item| encode(item, out) && known)
+        items.iter().all(|item| encode(item, out))
     }
     fn optional(value: Option<&Val>, out: &mut Vec<u8>) -> bool {
         out.push(u8::from(value.is_some()));

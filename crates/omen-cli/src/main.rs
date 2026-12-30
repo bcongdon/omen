@@ -63,7 +63,7 @@ fn portable(file: &str) -> &str {
         return file;
     }
     // Keep the crate's directory and what is inside it.
-    let inside = file.rfind("/src/").map_or(file.len(), |at| at);
+    let inside = file.rfind("/src/").unwrap_or(file.len());
     let from = file[..inside].rfind('/').map_or(0, |at| at + 1);
     &file[from..]
 }

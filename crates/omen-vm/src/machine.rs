@@ -1152,11 +1152,11 @@ impl<'p> Machine<'p> {
                 Some(known)
             } else {
                 // Another scenario is another set of worlds, so it may differ.
-                let same = entry.iter_mut().find(|d| alike(&law, d));
-                same.map(|known| {
+                let mut same = entry.iter_mut().find(|d| alike(&law, d));
+                if let Some(known) = &mut same {
                     known.cells.insert(cell);
-                    known
-                })
+                }
+                same
             };
             if let Some(known) = found {
                 let fresh = std::mem::replace(&mut known.scope, scope) != scope;
