@@ -147,10 +147,11 @@ fn corpus_models_run_and_draw() {
         // site to record.
         let weighted = edges.iter().any(|e| !e["variance"].is_null());
         assert_eq!(weighted, !name.contains("kelly"), "{name}");
-        for op in ["run", "xray"] {
+        // Human `run` names roots without their kind.
+        for (op, wanted) in [("run", first.trim_start_matches("report:")), ("xray", first)] {
             let output = omen(&[&[op, &name][..], &flags].concat());
             assert!(output.status.success());
-            assert!(String::from_utf8(output.stdout).unwrap().contains(first));
+            assert!(String::from_utf8(output.stdout).unwrap().contains(wanted));
         }
     }
 }
@@ -596,7 +597,7 @@ fn report_types_match_the_schema() {
             "horizon": null, "completedMass": null, "pending": null, "mean": 1.0, "se": 0.0,
             "quantiles": [{"p": 0.5, "value": 1.0, "pending": false, "conditional": false}],
             "sources": []}],
-        "rankings": [{"root": "r", "theory": "CDT", "rule": "EU", "best": ["a"],
+        "rankings": [{"root": "r", "stratum": stratum, "theory": "CDT", "rule": "EU", "best": ["a"],
             "scores": [{"policy": "a", "score": 1.0, "dominated": false}]}],
         "deltas": [{"root": "r", "stratum": stratum, "a": "a", "b": "b", "mean": 0.0,
             "se": 0.0, "win": 0.0, "tie": 1.0, "pairs": 1, "method": "crn"}],
@@ -604,7 +605,9 @@ fn report_types_match_the_schema() {
             "sources": [], "estimate": null, "se": null, "method": "none"}],
         "leverage": [{"root": "r", "stratum": stratum, "source": "s", "rank": null,
             "action": "Unresolved", "evpi": null, "lower": null, "upper": null, "unit": "1",
-            "flips": [{"a": "a", "b": "b", "lo": 0.0, "hi": 1.0, "unit": "1"}]}],
+            "flips": [{"a": "a", "b": "b", "lo": 0.0, "hi": 1.0, "unit": "1", "value": 0.5}],
+            "reason": null,
+            "sweep": {"status": "flips", "lo": 0.5, "hi": 2.0, "worlds": 1, "reason": null}}],
         "checks": [{"root": "r", "stratum": stratum, "policy": null, "mode": "exact",
             "status": "pass", "visits": 1, "eligible": 1, "hits": 1, "violations": 0,
             "replay": null}],

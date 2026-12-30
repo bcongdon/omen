@@ -1,19 +1,29 @@
 //! Terminal text for a [`RunReport`]. No color, aligned columns, and numbers
 //! rounded for reading. The JSON response keeps the full values.
 
-use crate::report::{CheckRow, Leverage, Outcome, Quantile, RunReport, SourceRow};
+use crate::report::{
+    CheckRow, Flip, Inference, Leverage, Outcome, Quantile, Ranking, RunReport, SourceRow, Sweep,
+};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 
 const WIDTH: usize = 100;
+/// Widest source ID or candidate inside a table. Flips and the ledger spell
+/// IDs out.
+const LABEL: usize = 40;
+/// Most fits shown for one site and stratum.
+const FITS: usize = 8;
 
 /// Text for `omen run`.
 pub fn run(report: &RunReport) -> String {
     let mut out = header("run", report);
+    let names = Names::of(report);
+    headlines(&mut out, report, &names);
     outcomes(&mut out, &report.outcomes);
     rankings(&mut out, report);
     deltas(&mut out, report);
-    leverage(&mut out, &report.leverage);
-    variance(&mut out, report);
+    leverage(&mut out, &report.leverage, &names);
+    variance(&mut out, report, &names);
     inference(&mut out, report);
     sources(&mut out, &report.sources);
     out
@@ -53,21 +63,314 @@ fn check_row(out: &mut String, check: &CheckRow) {
         _ => "????",
     };
     let policy = check.policy.as_ref().map(|p| format!(" {p}")).unwrap_or_default();
-    out.push_str(&format!(
-        "{status:<4}  {}{}{policy}  ({}, {}/{}/{}/{})\n",
-        check.root,
-        stratum(&check.stratum),
-        check.mode,
-        check.visits,
-        check.eligible,
-        check.hits,
-        check.violations,
-    ));
+    let name = format!("{}{}{policy}", name(&check.root), stratum(&check.stratum));
+    let line = format!("{status:<4}  {name}  ({})", counts(check));
+    if line.chars().count() <= WIDTH {
+        out.push_str(&line);
+        out.push('\n');
+    } else {
+        out.push_str(&format!("{status:<4}  {name}\n      ({})\n", counts(check)));
+    }
     if check.status == "fail"
         && let Some(replay) = &check.replay
     {
         out.push_str(&format!("      replay {replay}\n"));
     }
+}
+
+/// What a check looked at, with every number named.
+fn counts(check: &CheckRow) -> String {
+    let count = |n: u64, one: &str, many: &str| {
+        format!("{} {}", grouped(&n.to_string()), if n == 1 { one } else { many })
+    };
+    let mode = check.mode.as_str();
+    let eligible = format!("{} eligible", grouped(&check.eligible.to_string()));
+    let violations = count(check.violations, "violation", "violations");
+    let mut parts = vec![mode.to_string()];
+    match mode {
+        "reject" => {}
+        "exact" => {
+            parts.push(count(check.visits, "branch", "branches"));
+            if check.eligible < check.visits {
+                parts.push(eligible);
+            }
+            if check.violations > 0 {
+                parts.push(violations);
+            }
+        }
+        _ => {
+            parts.push(count(check.visits, "world", "worlds"));
+            match mode {
+                "always" => parts.extend([eligible, violations]),
+                "possible" => parts.extend([eligible, count(check.hits, "hit", "hits")]),
+                _ => {}
+            }
+        }
+    }
+    parts.join(", ")
+}
+
+/// Source IDs as a reader would say them: the declaration alone where only one
+/// source has that name, else with its rationale, else the whole ID. The ledger
+/// at the end of a run spells every ID out.
+struct Names(BTreeMap<String, String>);
+
+impl Names {
+    fn of(report: &RunReport) -> Names {
+        let ledger = report.sources.iter().map(|s| s.id.as_str());
+        let used = report.leverage.iter().map(|l| l.source.as_str());
+        let groups = report.variance.iter().map(|v| v.group.as_str());
+        let ids: BTreeSet<&str> = ledger.chain(used).chain(groups).collect();
+        let bare = |id: &str| {
+            let id = id.split_once('#').map_or(id, |(name, _)| name);
+            id.rsplit('.').next().unwrap_or(id).to_string()
+        };
+        // The source that is a whole declaration owns its name.
+        let whole = |id: &str| id.ends_with("#body") || id.ends_with("#value") || !id.contains('#');
+        let shared = |name: &str| ids.iter().filter(|id| bare(id) == name).count();
+        let owners = |name: &str| ids.iter().filter(|id| bare(id) == name && whole(id)).count();
+        let why = |id: &str| {
+            let detail = report.sources.iter().find(|s| s.id == id).map(|s| s.detail.as_str());
+            detail.filter(|d| !d.is_empty() && d.chars().count() <= 30)
+        };
+        let short = |id: &&str| {
+            let name = bare(id);
+            let alone = shared(&name) == 1 || (whole(id) && owners(&name) == 1);
+            let shown = match why(id) {
+                _ if alone => name,
+                Some(detail) if ids.iter().filter(|o| why(o) == Some(detail)).count() == 1 => {
+                    format!("{name} ({detail})")
+                }
+                _ => id.to_string(),
+            };
+            (id.to_string(), shown)
+        };
+        Names(ids.iter().map(short).collect())
+    }
+
+    fn get<'a>(&'a self, id: &'a str) -> &'a str {
+        self.0.get(id).map_or(id, String::as_str)
+    }
+}
+
+/// A rule over one yes-or-no view, said as a rule. Other labels stand.
+fn said(label: &str) -> String {
+    let one = |label: &str| {
+        let rule = label.strip_prefix("false: ").and_then(|l| l.split_once(", true: "));
+        match rule {
+            Some((no, yes)) if no == yes => format!("always {no}"),
+            Some((no, yes)) => format!("{yes} if true else {no}"),
+            None => label.to_string(),
+        }
+    };
+    label.split(" or ").map(one).collect::<Vec<_>>().join(" or ")
+}
+
+/// A root ID without its kind, which the context already says.
+fn name(root: &str) -> &str {
+    root.split_once(':').map_or(root, |(_, name)| name)
+}
+
+/// The verdict of each ranking, what is worth learning first and the nearest
+/// thing that would change the verdict.
+fn headlines(out: &mut String, report: &RunReport, names: &Names) {
+    for ranking in &report.rankings {
+        out.push_str(&format!("\n{}{}\n", name(&ranking.root), stratum(&ranking.stratum)));
+        wrap(out, "  ", &verdict(report, ranking));
+        if let Some(line) = worth_learning(&report.leverage, ranking, names) {
+            wrap(out, "  ", &line);
+        }
+        wrap(out, "  ", &nearest_flip(&report.leverage, ranking, names));
+    }
+}
+
+fn about<'a>(all: &'a [Leverage], ranking: &'a Ranking) -> impl Iterator<Item = &'a Leverage> {
+    all.iter().filter(|l| l.root == ranking.root && l.stratum == ranking.stratum)
+}
+
+/// `None` when the outcome rests on no hidden input.
+fn worth_learning(all: &[Leverage], ranking: &Ranking, names: &Names) -> Option<String> {
+    let inputs: Vec<&Leverage> = about(all, ranking).filter(|l| l.sweep.is_none()).collect();
+    let first = inputs.first()?;
+    let mut research: Vec<&&Leverage> = inputs.iter().filter(|l| l.action == "Research").collect();
+    research.sort_by_key(|l| l.rank);
+    if !research.is_empty() {
+        let worth = |l: &&&Leverage| {
+            let value = l.evpi.map_or_else(|| "-".to_string(), number);
+            format!("{} (worth about {value}{})", names.get(&l.source), unit(&l.unit))
+        };
+        let shown: Vec<String> = research.iter().take(3).map(worth).collect();
+        return Some(format!("Worth learning first: {}", shown.join(", ")));
+    }
+    let ignored = inputs.iter().filter(|l| l.action == "Ignore").count();
+    Some(match inputs.iter().find_map(|l| l.reason.as_deref()) {
+        _ if ignored == inputs.len() => {
+            "Nothing uncertain is worth learning before choosing".into()
+        }
+        Some(why) => {
+            format!("Value of learning {} not estimated: {why}", names.get(&first.source))
+        }
+        None => "Value of learning is unclear, see leverage below".into(),
+    })
+}
+
+/// Units that read as one after a number.
+fn unit(unit: &str) -> String {
+    let plain = matches!(unit, "" | "1" | "Int" | "Rat" | "Real" | "Number" | "Bool");
+    if plain || unit.starts_with("Prob") { String::new() } else { format!(" {unit}") }
+}
+
+fn verdict(report: &RunReport, ranking: &Ranking) -> String {
+    let best = &ranking.best;
+    let (count, rule) = (ranking.scores.len(), ranking.rule.as_str());
+    let Some(first) = best.first() else {
+        return "No best: some candidates have no matching worlds".into();
+    };
+    let all = |best: &[String]| best.iter().map(|b| said(b)).collect::<Vec<_>>().join("; ");
+    let shown = said(first);
+    if count == 1 {
+        return format!("Best: {shown} (the only candidate)");
+    }
+    if rule == "EAdmissible" {
+        return match best.len() {
+            1 => format!("Best: {shown}, the only admissible candidate"),
+            n if n == count => format!("Admissible: all {n} candidates, so no single best"),
+            _ => format!("Admissible: {}, so no single best", all(best)),
+        };
+    }
+    let score =
+        |policy: &str| ranking.scores.iter().find(|s| s.policy == policy).and_then(|s| s.score);
+    let mine = score(first);
+    if best.len() > 1 {
+        let at = mine.map(|s| format!(", each scoring {}", number(s))).unwrap_or_default();
+        return match best.len() == count {
+            true => format!("No difference: all {count} candidates tie{at}"),
+            false => format!("Tied: {}{at}", all(best)),
+        };
+    }
+    // A regret is a loss, so the runner-up has the least of it.
+    let sign = if rule == "MinimaxRegret" { -1.0 } else { 1.0 };
+    let others = ranking.scores.iter().filter(|s| !best.contains(&s.policy));
+    let runner = others
+        .filter_map(|s| Some((s, s.score?)))
+        .max_by(|a, b| (sign * a.1).total_cmp(&(sign * b.1)));
+    let (Some(mine), Some((runner, theirs))) = (mine, runner) else {
+        return format!("Best: {shown}");
+    };
+    let outcome = report.outcomes.iter().find(|o| o.root == ranking.root);
+    let unit = outcome.map(|o| unit(&o.unit)).unwrap_or_default();
+    let by = format!("{}{unit}", number((mine - theirs).abs()));
+    let other = said(&runner.policy);
+    match rule {
+        "Maximin" => format!("Best: {shown}, its worst case beats that of {other} by {by}"),
+        "MinimaxRegret" => {
+            format!("Best: {shown}, its largest regret is {by} less than that of {other}")
+        }
+        "EU" => {
+            let delta = report.deltas.iter().find(|d| {
+                (&d.root, &d.stratum, &d.a, &d.b)
+                    == (&ranking.root, &ranking.stratum, first, &runner.policy)
+            });
+            let win = delta.and_then(|d| d.win);
+            let win = win.map(|w| format!(" (win {})", percent(w))).unwrap_or_default();
+            format!("Best: {shown}, beats {other} by {by}{win}")
+        }
+        _ => format!("Best: {shown}, beats {other} by {by} in {rule}"),
+    }
+}
+
+/// The closest flip in relative terms, or how far the sweeps looked. Either way
+/// it names what was not tested, so that silence never reads as safety.
+fn nearest_flip(all: &[Leverage], ranking: &Ranking, names: &Names) -> String {
+    let rows: Vec<&Leverage> = about(all, ranking).filter(|l| l.sweep.is_some()).collect();
+    if rows.is_empty() {
+        return "No uncertain constant to sweep".into();
+    }
+    let tested = |l: &&Leverage| {
+        l.sweep.as_ref().is_some_and(|s| s.status == "stable" || s.status == "flips")
+    };
+    let untested: Vec<&str> =
+        rows.iter().filter(|l| !tested(l)).map(|l| names.get(&l.source)).collect();
+    let listed = |all: &[&str]| match all {
+        [a, b, c, rest @ ..] if !rest.is_empty() => {
+            format!("{a}, {b}, {c} and {} more", rest.len())
+        }
+        all => all.join(", "),
+    };
+    let distance = |f: &Flip| ((f.lo + f.hi) / 2.0 - f.value).abs() / f.value.abs();
+    let flips = rows.iter().flat_map(|l| l.flips.iter().map(move |f| (&l.source, f)));
+    if let Some((source, flip)) = flips.min_by(|a, b| distance(a.1).total_cmp(&distance(b.1))) {
+        let at = (flip.lo + flip.hi) / 2.0;
+        let side = if at < flip.value { "below" } else { "above" };
+        let lead = if ranking.best.len() == 1 { "Flips to" } else { "Changes to" };
+        let rest = match untested.as_slice() {
+            [] => String::new(),
+            all => format!(". Not fully tested: {}", listed(all)),
+        };
+        return format!(
+            "{lead} {} if {} goes {side} about {}{}{rest}",
+            said(&flip.b),
+            names.get(source),
+            number(at),
+            unit(&flip.unit),
+        );
+    }
+    let swept: Vec<_> =
+        rows.iter().filter(|l| tested(l)).filter_map(|l| l.sweep.as_ref()).collect();
+    if swept.is_empty() {
+        let first = rows[0].sweep.as_ref().expect("only swept rows are kept");
+        let reason = first.reason.as_deref().unwrap_or("-");
+        return match first.status.as_str() {
+            "failed" => format!("Flips not tested: a scaled run stopped with {reason}"),
+            _ => format!("Flips not tested: {reason}"),
+        };
+    }
+    // The range that every tested constant covered.
+    let lo = swept.iter().filter_map(|s| s.lo).fold(0.0, f64::max);
+    let hi = swept.iter().filter_map(|s| s.hi).fold(f64::INFINITY, f64::min);
+    let range = format!("within ×{} to ×{}", number(lo), number(hi));
+    match untested.as_slice() {
+        [] => format!("No flip found {range}"),
+        all => format!(
+            "No flip found in {} of {} constants {range}. Not tested: {}",
+            swept.len(),
+            rows.len(),
+            listed(all)
+        ),
+    }
+}
+
+/// Words onto lines of at most [`WIDTH`], with a hanging indent.
+fn wrap(out: &mut String, indent: &str, text: &str) {
+    let mut line = indent.to_string();
+    let mut empty = true;
+    for word in text.split_whitespace() {
+        if !empty && line.chars().count() + 1 + word.chars().count() > WIDTH {
+            out.push_str(&line);
+            out.push('\n');
+            line = format!("{indent}  ");
+            empty = true;
+        }
+        if !empty {
+            line.push(' ');
+        }
+        line.push_str(word);
+        empty = false;
+    }
+    out.push_str(&line);
+    out.push('\n');
+}
+
+/// The ends of a long name, which tell it apart best.
+fn middle(text: &str, room: usize) -> String {
+    let all: Vec<char> = text.chars().collect();
+    if all.len() <= room {
+        return text.to_string();
+    }
+    let head = (room - 3) / 2;
+    let tail = room - 3 - head;
+    let (start, end) = (all[..head].iter(), all[all.len() - tail..].iter());
+    start.copied().chain("...".chars()).chain(end.copied()).collect()
 }
 
 fn stratum(parts: &[String]) -> String {
@@ -93,7 +396,7 @@ fn outcomes(out: &mut String, all: &[Outcome]) {
 
 fn outcome_block(out: &mut String, group: &[&Outcome]) {
     let first = group[0];
-    out.push_str(&format!("\n{}{}\n", first.root, stratum(&first.stratum)));
+    out.push_str(&format!("\n{}{}\n", name(&first.root), stratum(&first.stratum)));
     let unit = group.iter().all(|o| o.unit == first.unit).then_some(first.unit.as_str());
     if let Some(unit) = unit.filter(|u| !u.is_empty() && *u != "1") {
         out.push_str(&format!("  unit {unit}\n"));
@@ -121,7 +424,8 @@ fn outcome_block(out: &mut String, group: &[&Outcome]) {
     head.extend(points.iter().map(|p| Cell::right(&format!("p{:02}", (p * 100.0).round()))));
     let mut rows = vec![head];
     for outcome in group {
-        let mut row = vec![Cell::left(outcome.policy.as_deref().unwrap_or("-"))];
+        let policy = middle(&said(outcome.policy.as_deref().unwrap_or("-")), LABEL);
+        let mut row = vec![Cell::left(&policy)];
         if unit.is_none() {
             row.push(Cell::left(&outcome.unit));
         }
@@ -180,8 +484,11 @@ fn quantile(outcome: &Outcome, p: f64, conditional: bool) -> Cell {
 fn rankings(out: &mut String, report: &RunReport) {
     for ranking in &report.rankings {
         out.push_str(&format!(
-            "\nranking {}  {} / {}\n",
-            ranking.root, ranking.theory, ranking.rule
+            "\nranking {}{}  {} / {}\n",
+            name(&ranking.root),
+            stratum(&ranking.stratum),
+            ranking.theory,
+            ranking.rule
         ));
         let mut rows = vec![vec![Cell::left("policy"), Cell::right("score"), Cell::left("")]];
         for score in &ranking.scores {
@@ -193,7 +500,7 @@ fn rankings(out: &mut String, report: &RunReport) {
                 marks.push("dominated");
             }
             rows.push(vec![
-                Cell::left(&score.policy),
+                Cell::left(&middle(&said(&score.policy), LABEL * 2)),
                 Cell::number(score.score),
                 Cell::left(&marks.join(", ")),
             ]);
@@ -202,104 +509,167 @@ fn rankings(out: &mut String, report: &RunReport) {
     }
 }
 
+/// Splits rows into runs that share a heading, in order of first appearance.
+fn grouped_by<'a, T>(
+    rows: impl IntoIterator<Item = &'a T>,
+    heading: impl Fn(&T) -> String,
+) -> Vec<(String, Vec<&'a T>)> {
+    let mut groups: Vec<(String, Vec<&T>)> = Vec::new();
+    for row in rows {
+        let own = heading(row);
+        match groups.iter_mut().find(|g| g.0 == own) {
+            Some(group) => group.1.push(row),
+            None => groups.push((own, vec![row])),
+        }
+    }
+    groups
+}
+
 fn deltas(out: &mut String, report: &RunReport) {
     if report.deltas.is_empty() {
         return;
     }
     out.push_str("\npaired differences (common random numbers)\n");
-    let mut rows = vec![vec![
-        Cell::left("root"),
-        Cell::left("a - b"),
-        Cell::right("mean"),
-        Cell::right("se"),
-        Cell::right("win"),
-        Cell::right("tie"),
-        Cell::right("pairs"),
-    ]];
-    for d in &report.deltas {
-        rows.push(vec![
-            Cell::left(&format!("{}{}", short(&d.root), stratum(&d.stratum))),
-            Cell::left(&format!("{} - {}", d.a, d.b)),
-            Cell::number(d.mean),
-            Cell::number(d.se),
-            Cell::share(d.win),
-            Cell::share(d.tie),
-            Cell::right(&grouped(&d.pairs.to_string())),
-        ]);
-    }
-    table(out, &rows);
-}
-
-fn leverage(out: &mut String, all: &[Leverage]) {
-    for action in ["Research", "Reflect", "Ignore", "Unresolved"] {
-        let found: Vec<&Leverage> = all.iter().filter(|l| l.action == action).collect();
-        if found.is_empty() {
-            continue;
-        }
-        out.push_str(&format!("\nleverage: {action}\n"));
+    let heading = |d: &crate::report::Delta| {
+        format!("{}{}: {} minus", name(&d.root), stratum(&d.stratum), said(&d.a))
+    };
+    for (title, group) in grouped_by(&report.deltas, heading) {
+        wrap(out, "  ", &title);
         let mut rows = vec![vec![
-            Cell::right("rank"),
-            Cell::left("source"),
-            Cell::left("root"),
-            Cell::right("EVPI"),
-            Cell::left("interval"),
-            Cell::left("unit"),
+            Cell::left("policy"),
+            Cell::right("mean"),
+            Cell::right("se"),
+            Cell::right("win"),
+            Cell::right("tie"),
+            Cell::right("pairs"),
         ]];
-        for l in &found {
-            let interval = match (l.lower, l.upper) {
-                (Some(lo), Some(hi)) => format!("[{}, {}]", number(lo), number(hi)),
-                _ => "-".to_string(),
-            };
+        for d in group {
             rows.push(vec![
-                Cell::right(&l.rank.map_or_else(|| "-".to_string(), |r| r.to_string())),
-                Cell::left(&l.source),
-                Cell::left(&format!("{}{}", short(&l.root), stratum(&l.stratum))),
-                Cell::number(l.evpi),
-                Cell::left(&interval),
-                Cell::left(&l.unit),
+                Cell::left(&middle(&said(&d.b), LABEL)),
+                Cell::number(d.mean),
+                Cell::number(d.se),
+                Cell::share(d.win),
+                Cell::share(d.tie),
+                Cell::right(&grouped(&d.pairs.to_string())),
             ]);
         }
         table(out, &rows);
-        for l in found {
-            for flip in &l.flips {
-                out.push_str(&format!(
-                    "  flip {}: {} to {} between {} and {} {}\n",
-                    l.source,
-                    flip.a,
-                    flip.b,
-                    number(flip.lo),
-                    number(flip.hi),
-                    flip.unit,
-                ));
-            }
+    }
+}
+
+fn leverage(out: &mut String, all: &[Leverage], names: &Names) {
+    for action in ["Research", "Reflect", "Ignore", "Unresolved"] {
+        let found = all.iter().filter(|l| l.action == action);
+        let heading = |l: &Leverage| format!("{}{}", name(&l.root), stratum(&l.stratum));
+        let groups = grouped_by(found, heading);
+        if !groups.is_empty() {
+            out.push_str(&format!("\nleverage: {action}\n"));
+        }
+        for (title, group) in groups {
+            wrap(out, "  ", &title);
+            leverage_block(out, &group, names);
         }
     }
 }
 
-fn variance(out: &mut String, report: &RunReport) {
+fn leverage_block(out: &mut String, found: &[&Leverage], names: &Names) {
+    let mut rows = vec![vec![
+        Cell::right("rank"),
+        Cell::left("source"),
+        Cell::right("EVPI"),
+        Cell::left("interval"),
+        Cell::left("unit"),
+        Cell::left("sweep"),
+    ]];
+    for l in found {
+        let interval = match (l.lower, l.upper) {
+            (Some(lo), Some(hi)) => format!("[{}, {}]", number(lo), number(hi)),
+            _ => "-".to_string(),
+        };
+        rows.push(vec![
+            Cell::right(&l.rank.map_or_else(|| "-".to_string(), |r| r.to_string())),
+            Cell::left(&middle(names.get(&l.source), LABEL)),
+            Cell::number(l.evpi),
+            Cell::left(&interval),
+            Cell::left(&l.unit),
+            Cell::left(&l.sweep.as_ref().map(swept).unwrap_or_default()),
+        ]);
+    }
+    table(out, &rows);
+    let why = |l: &Leverage| match (&l.reason, &l.sweep) {
+        (Some(reason), _) => format!("no EVPI, {reason}"),
+        (None, Some(sweep)) => match (sweep.status.as_str(), &sweep.reason) {
+            ("failed", Some(code)) => format!("a scaled run stopped with {code}"),
+            (_, Some(reason)) => format!("not tested, {reason}"),
+            _ => String::new(),
+        },
+        (None, None) => String::new(),
+    };
+    for (reason, group) in grouped_by(found.iter().copied(), why) {
+        if !reason.is_empty() {
+            let who: Vec<&str> = group.iter().map(|l| names.get(&l.source)).collect();
+            wrap(out, "  ", &format!("{}: {reason}", who.join(", ")));
+        }
+    }
+    for l in found {
+        for flip in &l.flips {
+            let text = format!(
+                "flip {}: {} to {} between {} and {}{}",
+                names.get(&l.source),
+                said(&flip.a),
+                said(&flip.b),
+                number(flip.lo),
+                number(flip.hi),
+                unit(&flip.unit),
+            );
+            wrap(out, "  ", &text);
+        }
+    }
+}
+
+/// A sweep status in words. Only a finished sweep says how far it looked.
+fn swept(sweep: &Sweep) -> String {
+    let factor = |f: Option<f64>| f.map_or_else(|| "-".to_string(), number);
+    match sweep.status.as_str() {
+        "stable" => format!("no flip ×{} to ×{}", factor(sweep.lo), factor(sweep.hi)),
+        "flips" => "flips".to_string(),
+        "failed" => "run failed".to_string(),
+        _ => "not tested".to_string(),
+    }
+}
+
+fn variance(out: &mut String, report: &RunReport, names: &Names) {
     if report.variance.is_empty() {
         return;
     }
     out.push_str("\nvariance\n");
-    let mut rows = vec![vec![
-        Cell::left("root"),
-        Cell::left("group"),
-        Cell::left("policy"),
-        Cell::right("estimate"),
-        Cell::right("se"),
-        Cell::left("method"),
-    ]];
-    for v in &report.variance {
-        rows.push(vec![
-            Cell::left(&format!("{}{}", short(&v.root), stratum(&v.stratum))),
-            Cell::left(&v.group),
-            Cell::left(v.policy.as_deref().unwrap_or("-")),
-            Cell::number(v.estimate),
-            Cell::number(v.se),
-            Cell::left(&v.method),
-        ]);
+    let heading = |v: &crate::report::Variance| {
+        let policy = v.policy.as_ref().map(|p| format!("  {}", said(p))).unwrap_or_default();
+        format!("{}{}{policy}", name(&v.root), stratum(&v.stratum))
+    };
+    for (title, group) in grouped_by(&report.variance, heading) {
+        wrap(out, "  ", &title);
+        let mut rows = vec![vec![
+            Cell::left("group"),
+            Cell::right("estimate"),
+            Cell::right("se"),
+            Cell::left(""),
+        ]];
+        for v in &group {
+            let note = if v.estimate.is_none() { v.method.as_str() } else { "" };
+            rows.push(vec![
+                Cell::left(&middle(names.get(&v.group), LABEL)),
+                Cell::number(v.estimate),
+                Cell::number(v.se),
+                Cell::left(note),
+            ]);
+        }
+        table(out, &rows);
+        let estimated = group.iter().filter(|v| v.estimate.is_some());
+        for (method, _) in grouped_by(estimated.copied(), |v| v.method.clone()) {
+            wrap(out, "  ", &method);
+        }
     }
-    table(out, &rows);
 }
 
 fn inference(out: &mut String, report: &RunReport) {
@@ -307,23 +677,33 @@ fn inference(out: &mut String, report: &RunReport) {
         return;
     }
     out.push_str("\ninference\n");
-    for i in &report.inference {
-        out.push_str(&format!("  {}{}\n", i.site, stratum(&i.stratum)));
-        let mut parts = vec![i.method.clone()];
-        if i.particles > 0 {
-            parts.push(format!("{} particles", grouped(&i.particles.to_string())));
+    let heading = |i: &Inference| format!("{}{}", i.site, stratum(&i.stratum));
+    for (title, group) in grouped_by(&report.inference, heading) {
+        wrap(out, "  ", &title);
+        for i in group.iter().take(FITS) {
+            wrap(out, "    ", &fit(i));
         }
-        parts.extend(i.ess.map(|ess| format!("ESS {}", number(ess))));
-        parts.extend(i.survival.map(|s| format!("survival {}", percent(s))));
-        parts.extend(i.log_evidence.map(|log| format!("log evidence {}", number(log))));
-        parts.extend(
-            i.log_normalizer.map(|log| format!("log normalizer (not evidence) {}", number(log))),
-        );
-        if i.resampled {
-            parts.push("resampled".to_string());
+        if group.len() > FITS {
+            wrap(out, "    ", &format!("and {} more, all in the JSON report", group.len() - FITS));
         }
-        out.push_str(&format!("    {}\n", parts.join(", ")));
     }
+}
+
+fn fit(i: &Inference) -> String {
+    let mut parts = vec![i.method.clone()];
+    if i.particles > 0 {
+        parts.push(format!("{} particles", grouped(&i.particles.to_string())));
+    }
+    parts.extend(i.ess.map(|ess| format!("ESS {}", number(ess))));
+    parts.extend(i.survival.map(|s| format!("survival {}", percent(s))));
+    parts.extend(i.log_evidence.map(|log| format!("log evidence {}", number(log))));
+    parts.extend(
+        i.log_normalizer.map(|log| format!("log normalizer (not evidence) {}", number(log))),
+    );
+    if i.resampled {
+        parts.push("resampled".to_string());
+    }
+    parts.join(", ")
 }
 
 /// The ledger, one line per source.
@@ -345,6 +725,11 @@ fn sources(out: &mut String, all: &[SourceRow]) {
         let mut line = format!("  {:<kinds$}  {:<ids$}  ", s.kind, s.id);
         let notes =
             if notes.is_empty() { String::new() } else { format!("  ({})", notes.join(", ")) };
+        if line.chars().count() + notes.chars().count() + 20 > WIDTH {
+            out.push_str(line.trim_end());
+            out.push('\n');
+            line = "      ".to_string();
+        }
         // Only the free text is cut to fit.
         let room = WIDTH.saturating_sub(line.chars().count() + notes.chars().count()).max(20);
         line += &clip(&s.detail, room);
@@ -361,11 +746,6 @@ fn clip(text: &str, room: usize) -> String {
         return line;
     }
     line.chars().take(room - 3).collect::<String>() + "..."
-}
-
-/// The last part of a root ID, for narrow columns.
-fn short(root: &str) -> &str {
-    root.rsplit('.').next().unwrap_or(root)
 }
 
 #[derive(Clone)]
@@ -456,7 +836,7 @@ fn grouped(whole: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::report::{Delta, Flip, Inference, Ranking, Score, Variance};
+    use crate::report::{Delta, Score, Variance};
     use serde_json::json;
 
     fn empty() -> RunReport {
@@ -598,7 +978,8 @@ mod tests {
         let text = run(&full());
         for part in [
             "omen run  as of 2030-01-01  seed 0  10,000 worlds  model 01234567",
-            "report:m.r [Growth=Down]",
+            "m.r\n  Best: Buy, beats Wait by 149,998 Days (win 75.0%)\n",
+            "m.r [Growth=Down]",
             "by 2030-06-01",
             "80.0%",
             "of completed",
@@ -607,19 +988,139 @@ mod tests {
             "150,000",
             "best",
             "dominated",
-            "Buy - Wait",
+            "m.r: Buy minus",
             "75.0%",
-            "flip m.Research: Buy to Wait between 0.2 and 0.3 1",
+            "flip Research: Buy to Wait between 0.2 and 0.3\n",
+            "No uncertain constant to sweep",
             "log normalizer (not evidence) -3.5",
             "Guess  m.rate",
         ] {
             assert!(text.contains(part), "{part}\n{text}");
         }
         assert!(text.find("leverage: Research") < text.find("leverage: Ignore"), "{text}");
-        assert!(!text.contains("log evidence"), "{text}");
+        assert!(!text.contains("log evidence") && !text.contains("report:"), "{text}");
         for line in text.lines() {
             assert!(line.chars().count() <= WIDTH, "{line}");
         }
+    }
+
+    fn ranking(rule: &str, best: &[&str], scores: &[(&str, f64)]) -> Ranking {
+        let score = |(policy, score): &(&str, f64)| Score {
+            policy: (*policy).into(),
+            score: Some(*score),
+            dominated: false,
+        };
+        Ranking {
+            root: "report:m.r".into(),
+            stratum: vec![],
+            theory: "CDT".into(),
+            rule: rule.into(),
+            best: best.iter().map(|b| (*b).into()).collect(),
+            scores: scores.iter().map(score).collect(),
+        }
+    }
+
+    #[test]
+    fn verdicts_are_true_to_the_rule() {
+        let say = |rule, best: &[&str], scores: &[(&str, f64)]| {
+            verdict(&empty(), &ranking(rule, best, scores))
+        };
+        let two = [("a", 3.0), ("b", 1.0)];
+        assert_eq!(say("EU", &["a"], &two), "Best: a, beats b by 2");
+        assert_eq!(say("CVaR(0.1)", &["a"], &two), "Best: a, beats b by 2 in CVaR(0.1)");
+        assert_eq!(say("Maximin", &["a"], &two), "Best: a, its worst case beats that of b by 2");
+        assert_eq!(
+            say("MinimaxRegret", &["b"], &[("a", 3.0), ("b", 1.0), ("c", 9.0)]),
+            "Best: b, its largest regret is 2 less than that of a"
+        );
+        assert_eq!(
+            say("EU", &["a", "b"], &[("a", 1.0), ("b", 1.0)]),
+            "No difference: all 2 candidates tie, each scoring 1"
+        );
+        assert_eq!(
+            say("EAdmissible", &["a", "b"], &[("a", 0.0), ("b", 0.0), ("c", 0.0)]),
+            "Admissible: a; b, so no single best"
+        );
+        assert_eq!(say("EU", &[], &two), "No best: some candidates have no matching worlds");
+    }
+
+    #[test]
+    fn the_nearest_flip_or_the_reason_there_is_none() {
+        let row = |status: &str, reason: Option<&str>, flips: &[(f64, f64)]| Leverage {
+            root: "report:m.r".into(),
+            stratum: vec![],
+            source: format!("m.{status}"),
+            rank: None,
+            action: "Unresolved".into(),
+            evpi: None,
+            lower: None,
+            upper: None,
+            unit: "1".into(),
+            flips: flips
+                .iter()
+                .map(|(at, value)| Flip {
+                    a: "a".into(),
+                    b: "b".into(),
+                    lo: *at,
+                    hi: *at,
+                    unit: "1".into(),
+                    value: *value,
+                })
+                .collect(),
+            reason: None,
+            sweep: Some(Sweep {
+                status: status.into(),
+                lo: Some(0.5),
+                hi: Some(2.0),
+                worlds: 1000,
+                reason: reason.map(Into::into),
+            }),
+        };
+        let say = |rows: &[Leverage]| {
+            nearest_flip(rows, &ranking("EU", &["a"], &[]), &Names(BTreeMap::new()))
+        };
+        let near = row("flips", None, &[(0.9, 1.0)]);
+        let far = row("flips", None, &[(20.0, 10.0)]);
+        assert_eq!(say(&[far, near]), "Flips to b if m.flips goes below about 0.9");
+        assert_eq!(say(&[row("stable", None, &[])]), "No flip found within ×0.5 to ×2");
+        let broken = row("failed", Some("E-NUMERIC"), &[]);
+        assert_eq!(
+            say(&[row("stable", None, &[]), broken.clone()]),
+            "No flip found in 1 of 2 constants within ×0.5 to ×2. Not tested: m.failed"
+        );
+        assert_eq!(say(&[broken]), "Flips not tested: a scaled run stopped with E-NUMERIC");
+        assert_eq!(say(&[]), "No uncertain constant to sweep");
+    }
+
+    #[test]
+    fn names_are_short_where_one_source_has_them() {
+        let row = |id: &str, detail: &str| SourceRow {
+            id: id.into(),
+            kind: "Guess".into(),
+            detail: detail.into(),
+            source_uri: None,
+            synced_at: None,
+            n: None,
+            stale: false,
+        };
+        let sources = vec![
+            row("m.price#value", "quote"),
+            row("m.faulty#body", ""),
+            row("m.faulty#body/arg1", "age"),
+            row("m.test#body/then", "hit rate"),
+            row("m.test#body/else", "false alarms"),
+            row("m.twin#body/then", "same"),
+            row("m.twin#body/else", "same"),
+        ];
+        let names = Names::of(&RunReport { sources, ..empty() });
+        let ids = ["m.price#value", "m.faulty#body", "m.faulty#body/arg1", "m.test#body/then"];
+        assert_eq!(
+            ids.map(|id| names.get(id).to_string()),
+            ["price", "faulty", "faulty (age)", "test (hit rate)"]
+        );
+        assert_eq!(names.get("m.twin#body/then"), "m.twin#body/then");
+        assert_eq!(said("false: Buy, true: Walk"), "Walk if true else Buy");
+        assert_eq!(said("false: Buy, true: Buy or Wait"), "always Buy or Wait");
     }
 
     #[test]
@@ -643,10 +1144,10 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "ok    check:m.pass  (always, 4/3/2/1)",
-                "FAIL  check:m.fail  (always, 4/3/2/1)",
+                "ok    m.pass  (always, 4 worlds, 3 eligible, 1 violation)",
+                "FAIL  m.fail  (always, 4 worlds, 3 eligible, 1 violation)",
                 "      replay om0_x",
-                "????  check:m.inconclusive  (always, 4/3/2/1)",
+                "????  m.inconclusive  (always, 4 worlds, 3 eligible, 1 violation)",
                 "",
                 "3 checks: 1 passed, 1 failed, 1 inconclusive",
             ]
