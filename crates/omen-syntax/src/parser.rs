@@ -1328,12 +1328,32 @@ impl Parser<'_> {
                     let path = self.path("an expression")?;
                     if path.is_upper() && self.at_record() {
                         self.bump();
-                        let fields = self.list(T::RBrace, |p| {
+                        let base = if self.eat(T::DotDot) {
+                            let base = Box::new(self.expr()?);
+                            let comma = self.eat(T::Comma);
+                            if !comma || self.at(T::RBrace) {
+                                self.expected.clear();
+                                self.expect_note(if comma { "a field name" } else { "`,`" });
+                                return Err(self.unexpected_with(|d| {
+                                    d.help("Name the fields to change: `Fund { ..fund, cash: 0.USD }`.")
+                                }));
+                            }
+                            Some(base)
+                        } else {
+                            None
+                        };
+                        let fields = self.nonempty(T::RBrace, "a field name", |p| {
+                            if p.at(T::DotDot) {
+                                p.expect_note("a field name");
+                                return Err(p.unexpected_with(|d| {
+                                    d.help("The base comes first: `Fund { ..fund, cash: 0.USD }`.")
+                                }));
+                            }
                             let name = p.ident("a field name")?;
                             p.expect(T::Colon)?;
                             Ok(FieldInit { name, value: p.expr()? })
                         })?;
-                        ExprKind::Record { path, fields }
+                        ExprKind::Record { path, base, fields }
                     } else {
                         ExprKind::Path(path)
                     }
@@ -1345,9 +1365,10 @@ impl Parser<'_> {
         self.make(kind, span)
     }
 
-    /// `{ field :` after an uppercase path starts a record literal.
+    /// `{ field :` or `{ ..` after an uppercase path starts a record literal.
     fn at_record(&self) -> bool {
-        self.at(T::LBrace) && self.nth(1).kind == T::Ident && self.nth(2).kind == T::Colon
+        let field = self.nth(1).kind == T::Ident && self.nth(2).kind == T::Colon;
+        self.at(T::LBrace) && (field || self.nth(1).kind == T::DotDot)
     }
 
     fn not_an_expression(&mut self) -> Failed {

@@ -551,13 +551,22 @@ impl Formatter<'_> {
             ExprKind::Tuple(items) | ExprKind::List(items) => {
                 self.bracketed(Doc::Soft, items, Self::expr)
             }
-            ExprKind::Record { path, fields } => docs![
-                self.path(path),
-                Doc::text(" "),
-                self.bracketed(Doc::Line, fields, |f, field| {
-                    docs![f.token(), f.token(), Doc::text(" "), f.expr(&field.value)]
-                }),
-            ],
+            ExprKind::Record { path, base, fields } => {
+                let fields = fields.iter().map(|field| (true, &field.value));
+                let entries: Vec<(bool, &Expr)> =
+                    base.iter().map(|base| (false, &**base)).chain(fields).collect();
+                docs![
+                    self.path(path),
+                    Doc::text(" "),
+                    self.bracketed(Doc::Line, &entries, |f, (named, value)| {
+                        if *named {
+                            docs![f.token(), f.token(), Doc::text(" "), f.expr(value)]
+                        } else {
+                            docs![f.token(), f.expr(value)]
+                        }
+                    }),
+                ]
+            }
             ExprKind::Block(block) => self.block(block),
             ExprKind::Lambda { params, body } => {
                 docs![self.inline_list(params, |f, _| f.token()), Doc::text(" "), self.expr(body)]

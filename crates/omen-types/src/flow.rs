@@ -937,7 +937,7 @@ impl<'c, 'a> Flow<'c, 'a> {
                     range,
                 }
             }
-            ExprKind::Record { ty, fields } => {
+            ExprKind::Record { ty, fields, .. } => {
                 let order: Vec<String> = match self.cx.env.sig(*ty) {
                     Sig::Struct { fields, .. } => fields.iter().map(|(n, _)| n.clone()).collect(),
                     _ => Vec::new(),
@@ -1794,7 +1794,7 @@ impl<'c, 'a> Flow<'c, 'a> {
     /// all of it.
     fn late<'e>(&self, view: &'e Expr, seen: &Val, day: Term) -> (&'e Expr, Grade) {
         let parts: Vec<(&Expr, Val)> = match &view.kind {
-            ExprKind::Record { ty, fields } => match self.cx.env.sig(*ty) {
+            ExprKind::Record { ty, fields, .. } => match self.cx.env.sig(*ty) {
                 Sig::Struct { fields: order, .. } => {
                     let index = |name: &String| order.iter().position(|(n, _)| n == name);
                     fields.iter().filter_map(|(n, e)| Some((e, seen.part(index(n)?)))).collect()

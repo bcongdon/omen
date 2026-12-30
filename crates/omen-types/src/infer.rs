@@ -548,7 +548,7 @@ impl<'e, 'a> Body<'e, 'a> {
                 let konst = Self::all_const(&infos).map(Const::List);
                 Info { konst, ..self.env.info(Ty::list(joined)) }
             }
-            ExprKind::Record { ty, fields } => self.record(*ty, fields, span),
+            ExprKind::Record { ty, fields, .. } => self.record(*ty, fields, span),
         }
     }
 

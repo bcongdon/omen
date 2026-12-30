@@ -1,6 +1,6 @@
 # Omen surface language [v0-core]
 
-Proposed edition 0. Files are UTF-8. Names are case-sensitive ASCII identifiers, decimal numbers have no sign token, strings use JSON escapes, and `//` ends at newline. Whitespace separates tokens. Keywords are reserved in their syntactic position. Uppercase starts a type, constructor or policy. Names resolve lexically. Braces after an uppercase path followed by a field and colon start a record literal. In the grammar, quoted text is literal, brackets denote optional syntax and braces denote repetition. Comma lists allow a trailing comma. `args` means zero or more comma-separated expressions.
+Proposed edition 0. Files are UTF-8. Names are case-sensitive ASCII identifiers, decimal numbers have no sign token, strings use JSON escapes, and `//` ends at newline. Whitespace separates tokens. Keywords are reserved in their syntactic position. Uppercase starts a type, constructor or policy. Names resolve lexically. Braces after an uppercase path followed by a field and colon, or by `..`, start a record literal. In the grammar, quoted text is literal, brackets denote optional syntax and braces denote repetition. Comma lists allow a trailing comma. `args` means zero or more comma-separated expressions.
 
 ## Files and types [v0-core]
 
@@ -48,13 +48,13 @@ atom    = path | number ["." Upper] | string | "true" | "false" | "()" | "?"
         | "belief" "(" expr "|" "@" expr ")" ;
 ifExpr  = "if" expr block "else" (block | ifExpr) ;
 params  = (id | "_") {"," (id | "_")} [","] ;
-entries = id ":" expr {"," id ":" expr} ;
+entries = [".." expr ","] id ":" expr {"," id ":" expr} ;
 arm     = pat "=>" expr ;
 ~~~
 
 `?` is a hole: an expression still to be written. Each one is an E-TYPE error that says what its place needs. See [ADR 0009](../adr/0009-holes-and-checked-suggestions.md).
 
-`exprNoBlock` starts with any atom except a bare block, or a unary operator. A lambda body that starts with a block ends at that block, so `|x| { a } + 1` adds to the lambda, not inside it. Any other body extends to the enclosing delimiter. Parse contiguous numeric suffixes as units. Decimal points require digits on both sides. From tightest to loosest, postfix, prefix, multiplicative `* /`, additive `+ -`, non-chaining comparisons `< <= > >= == !=`, lazy `&&`, lazy `||`. Binary arithmetic associates left. Only irrefutable let patterns. Matches are exhaustive and disjoint. All branches return a value. `else if` means `else { if .. }`, and the canonical form of an `else` block that is one `if` and holds no comment of its own is the chained one.
+`exprNoBlock` starts with any atom except a bare block, or a unary operator. A lambda body that starts with a block ends at that block, so `|x| { a } + 1` adds to the lambda, not inside it. Any other body extends to the enclosing delimiter. Parse contiguous numeric suffixes as units. Decimal points require digits on both sides. From tightest to loosest, postfix, prefix, multiplicative `* /`, additive `+ -`, non-chaining comparisons `< <= > >= == !=`, lazy `&&`, lazy `||`. Binary arithmetic associates left. `T { ..base, f: x }` evaluates `base` once, then the written fields in order, and copies every other field of `T`. The base comes first, at least one field follows, and no field repeats. A copied field keeps its own sources, dates and control. A linear or affine `T` is E-LINEAR, since copying its fields would copy the resource. Only irrefutable let patterns. Matches are exhaustive and disjoint. All branches return a value. `else if` means `else { if .. }`, and the canonical form of an `else` block that is one `if` and holds no comment of its own is the chained one.
 
 Empty parentheses in a pattern match Unit, `(a)` groups, `(a,)` is a singleton tuple and `(a,b)` destructures two fields. Patterns recurse in `let` and `match`, check arity, bind each name once and consume linear parts. Each `_` lambda parameter takes its own typed slot and binds nothing. Ignoring a linear item that way is E-LINEAR. The parenthesized expression after a likelihood is the known variance, for `Normal` only.
 

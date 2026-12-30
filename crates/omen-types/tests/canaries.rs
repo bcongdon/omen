@@ -1281,3 +1281,74 @@ fn a_known_variance_reaches_the_fit_in_the_graph() {
     let fit = graph.nodes.iter().find(|n| n.symbol == "update").unwrap();
     assert!(fit.inputs.iter().any(|i| i.port == "variance"));
 }
+
+// ---- record updates ------------------------------------------------------
+
+const FUND: &str = "struct Fund { cash: USD, bonds: USD, target: Prob }\n\
+    let start = Fund { cash: fact(5.USD, \"ledger\"), bonds: guess(7.USD, \"mark\"), target: 0 };\n";
+
+#[test]
+fn an_update_keeps_the_other_fields() {
+    accept(&format!("{FUND} report r = (Fund {{ ..start, cash: 1.USD, target: 1 }}).bonds;"));
+    accept(&format!(
+        "{FUND} fn spend(f: Fund, x: USD) -> Fund {{ Fund {{ ..f, cash: f.cash - x }} }} \
+         report r = spend(spend(start, 1.USD), 2.USD).cash;"
+    ));
+    // The base is any expression of the right type, and it runs once.
+    accept(&format!(
+        "{FUND} report r = (Fund {{ ..if start.cash > 0.USD {{ start }} else {{ start }}, cash: 0.USD }}).cash;"
+    ));
+}
+
+/// The source of a field that was replaced is gone, and the others stay apart.
+#[test]
+fn an_update_tracks_each_field_alone() {
+    let read = |field: &str, contract: &str| {
+        format!(
+            "{FUND} fn f(x: Fund) -> USD / {contract} {{ x.{field} }} \
+             report r = f(Fund {{ ..start, cash: preference(1.USD, \"taste\") }});"
+        )
+    };
+    accept(&read("bonds", "{Guess}"));
+    accept(&read("cash", "{Preference}"));
+    let checked = run(&[("m.omn", &read("cash", "{Guess}"))]);
+    assert_eq!(checked.diagnostics[0].code, Code::EProvenance, "{}", shown(&checked));
+    let checked = run(&[("m.omn", &read("bonds", "{Fact}"))]);
+    assert_eq!(checked.diagnostics[0].code, Code::EProvenance, "{}", shown(&checked));
+}
+
+/// A date in one field does not make the others late.
+#[test]
+fn an_update_keeps_dates_apart() {
+    let text = |field: &str| {
+        format!(
+            "enum Act {{ A, B }} struct S {{ known: Bool, late: Bool }} \
+             policy P(v: Bool) -> Act {{ if v {{ A }} else {{ B }} }} \
+             let early = date(\"2030-02-01\"); let end = date(\"2030-03-01\"); \
+             fn go() -> Real {{ let s = S {{ known: true, late: true }}; \
+             let s = S {{ ..s, late: sample(\"k\", Bernoulli(guess(0.5, \"g\")), end) }}; \
+             let a = decide @ early P(s.{field}); if a == A {{ 1 }} else {{ 0 }} }} \
+             report r = compare_actions(EU, P, go());"
+        )
+    };
+    accept(&text("known"));
+    let checked = run(&[("m.omn", &text("late"))]);
+    assert_eq!(checked.diagnostics[0].code, Code::EClairvoyance, "{}", shown(&checked));
+}
+
+#[test]
+fn a_bad_update_is_refused() {
+    let one = |update: &str| format!("{FUND} report r = ({update}).cash;");
+    refuse(&one("Fund { ..start, cash: 1.USD, cash: 2.USD }"), Code::EName, "cash");
+    refuse(&one("Fund { ..start, gold: 1.USD }"), Code::EType, "1.USD");
+    refuse(&one("Fund { ..start, cash: 1.Share }"), Code::EUnit, "1.Share");
+    refuse(&one("Fund { ..2.USD, cash: 1.USD }"), Code::EType, "2.USD");
+}
+
+#[test]
+fn an_update_never_copies_a_resource() {
+    let text = "linear struct Lot { shares: Share, basis: USD } \
+        fn f(l: Lot) -> Lot { Lot { ..l, basis: 0.USD } } \
+        report r = 1;";
+    refuse(text, Code::ELinear, "Lot { ..l, basis: 0.USD }");
+}

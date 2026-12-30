@@ -366,8 +366,11 @@ pub enum ExprKind {
     /// At least one element. `(x,)` is a tuple of one, `(x)` is grouping.
     Tuple(Vec<Expr>),
     List(Vec<Expr>),
+    /// `Fund { cash: 1.USD }`, or `Fund { ..base, cash: 1.USD }` to change some
+    /// fields of `base`.
     Record {
         path: Path,
+        base: Option<Box<Expr>>,
         fields: Vec<FieldInit>,
     },
     Block(Block),
@@ -513,7 +516,10 @@ impl ExprKind {
             | Field { base: e, .. }
             | Unary { operand: e, .. } => e.depth,
             Tuple(items) | List(items) => list(items),
-            Record { fields, .. } => fields.iter().map(|f| f.value.depth).max().unwrap_or(0),
+            Record { base, fields, .. } => {
+                let base = base.as_ref().map_or(0, |b| b.depth);
+                fields.iter().map(|f| f.value.depth).max().unwrap_or(0).max(base)
+            }
             Block(b) => b.depth(),
             If { cond, then_block, else_block } => {
                 cond.depth.max(then_block.depth()).max(else_block.depth())

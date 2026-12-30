@@ -37,6 +37,8 @@ pub enum TokenKind {
     Semi,
     Colon,
     Dot,
+    /// Before the base of a record update.
+    DotDot,
     /// A hole: an expression still to be written.
     Question,
     /// Already reported by the lexer.
@@ -79,6 +81,7 @@ impl TokenKind {
             Semi => "`;`",
             Colon => "`:`",
             Dot => "`.`",
+            DotDot => "`..`",
             Question => "`?`",
             Error => "an invalid token",
             Eof => "end of file",

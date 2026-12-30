@@ -59,6 +59,7 @@ fn total(items: List<Int>) -> Int {
 12   0.5   "text"   true   false   ()      // Int, decimal, String, Bool, Unit
 1000000.USD   14.Days   1.Share            // contiguous unit suffix
 (a)   (a, b)   [a, b]   Point { x: 1, y: 2 }
+Point { ..p, y: 3 }                       // copy p, replace y; not for linear structs
 a.field   f(a, b)   -a   !a   { let x = 1; x }
 |x| x + 1        |acc, _| { acc + 1 }
 if c { a } else { b }

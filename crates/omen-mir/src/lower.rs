@@ -738,7 +738,7 @@ impl<'t> Lower<'t> {
                 self.all(items);
                 self.emit(Op::List(items.len() as u32));
             }
-            ExprKind::Record { ty, fields } => {
+            ExprKind::Record { ty, fields, .. } => {
                 let order = self.typed.fields.get(ty).cloned().unwrap_or_default();
                 for (name, _) in &order {
                     match fields.iter().find(|(n, _)| n == name) {

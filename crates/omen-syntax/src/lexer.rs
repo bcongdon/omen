@@ -231,6 +231,7 @@ impl Lexer<'_> {
             (b'-', b'>') => Some(Arrow),
             (b'&', b'&') => Some(AndAnd),
             (b'|', b'|') => Some(OrOr),
+            (b'.', b'.') => Some(DotDot),
             _ => None,
         };
         if let Some(kind) = two {

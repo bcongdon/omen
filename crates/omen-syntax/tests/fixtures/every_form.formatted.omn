@@ -78,6 +78,14 @@ fn body(s: S) -> Int {
     let r = belief(x + 1 | @now);
     let u = belief(|z| z | @(later));
     let v = Lot { shares: 1.Share };
+    let v2 = S { ..s, x: 2 };
+    let v3 = shared.S {
+        ..f(1).base,
+        x: 2,
+        y: s.y + 1000000000000,
+        z: 0.123456789,
+        w: guess(1.USD, "wide")
+    };
     let w = { x };
     let y = if a <= b {
         1

@@ -114,3 +114,17 @@ fn runaway_nesting_is_reported_once() {
     let fine = format!("let x = 1{};", " + 1".repeat(MAX_DEPTH as usize - 2));
     assert!(errors(&fine).is_empty());
 }
+
+#[test]
+fn a_record_update_starts_with_its_base() {
+    for text in [
+        "report r = S { x: 1, ..s };",
+        "report r = S { ..s };",
+        "report r = S { ..s, };",
+        "report r = S { ..s, ..t, x: 1 };",
+    ] {
+        let parsed = omen_syntax::parse(&omen_diag::SourceFile::new("a.omn", text));
+        let first = parsed.diagnostics.first().expect(text);
+        assert!(format!("{first:?}").contains("..fund"), "{text}: {first:#?}");
+    }
+}

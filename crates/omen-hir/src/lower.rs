@@ -495,18 +495,21 @@ impl<'c, 'a> Lower<'c, 'a> {
             ast::ExprKind::Unit => ExprKind::Unit,
             ast::ExprKind::Tuple(items) => ExprKind::Tuple(self.exprs("item", items)),
             ast::ExprKind::List(items) => ExprKind::List(self.exprs("item", items)),
-            ast::ExprKind::Record { path, fields } => {
+            ast::ExprKind::Record { path, base, fields } => {
                 let ty = self.find_symbol(path, Want::Struct);
                 self.unique(fields.iter().map(|f| &f.name), "this record");
+                let written = fields;
+                let base = base.as_ref().map(|base| self.expr("base", base));
                 let fields = fields
                     .iter()
                     .map(|f| {
                         (f.name.name.clone(), self.expr(format!("field:{}", f.name.name), &f.value))
                     })
                     .collect();
-                match ty {
-                    Some(ty) => ExprKind::Record { ty, fields },
-                    None => ExprKind::Error,
+                match (ty, base) {
+                    (Some(ty), None) => ExprKind::Record { ty, fields, update: false },
+                    (Some(ty), Some(base)) => self.record_update(ty, base, fields, written, span),
+                    (None, _) => ExprKind::Error,
                 }
             }
             ast::ExprKind::Lambda { params, body } => {
@@ -633,6 +636,55 @@ impl<'c, 'a> Lower<'c, 'a> {
             ast::ExprKind::Error => ExprKind::Error,
         };
         Expr { kind, site, span }
+    }
+
+    /// `T { ..base, x: e }` is `{ let T { y, z } = base; T { x: e, y: y, z: z } }`
+    /// over the fields that no override names. Taking the base apart keeps the
+    /// sources and dates of each remaining field separate.
+    fn record_update(
+        &mut self,
+        ty: SymbolId,
+        base: Expr,
+        mut fields: Vec<(String, Expr)>,
+        written: &[ast::FieldInit],
+        span: Span,
+    ) -> ExprKind {
+        let symbol = &self.cx.symbols[ty.0 as usize];
+        let (module, name) = (symbol.module.0 as usize, symbol.name.clone());
+        let declared = self.cx.modules[module].tree.items.iter().find_map(|i| match &i.kind {
+            ast::ItemKind::Struct { name: n, fields, .. } if n.name == name => Some(fields),
+            _ => None,
+        });
+        let mut kept = Vec::new();
+        for field in declared.into_iter().flatten().map(|f| f.name.name.clone()) {
+            if written.iter().any(|f| f.name.name == field) {
+                continue;
+            }
+            let local = LocalId(self.scope.locals.len() as u32);
+            self.scope.locals.push(Local { name: field.clone(), span: base.span });
+            let site = self.step(format!("keep:{field}"), |l| l.site(base.span));
+            let value = Expr { kind: ExprKind::Local(local), site, span: base.span };
+            fields.push((field.clone(), value));
+            kept.push((field, local));
+        }
+        let annotation = Type {
+            head: TypeHead::Symbol(ty),
+            args: Vec::new(),
+            units: Vec::new(),
+            epoch: None,
+            standing: None,
+            span: base.span,
+        };
+        let pattern = Pattern { kind: PatternKind::Record { ty, fields: kept }, span: base.span };
+        let site = self.step("update", |l| l.site(span));
+        ExprKind::Block {
+            lets: vec![Let { pattern, ty: Some(annotation), value: base }],
+            result: Box::new(Expr {
+                kind: ExprKind::Record { ty, fields, update: true },
+                site,
+                span,
+            }),
+        }
     }
 
     fn exprs(&mut self, role: &str, items: &[ast::Expr]) -> Vec<Expr> {

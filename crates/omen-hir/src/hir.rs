@@ -476,6 +476,8 @@ pub enum ExprKind {
     Record {
         ty: SymbolId,
         fields: Vec<(String, Expr)>,
+        /// The result of a block that takes `base` apart in `T { ..base, .. }`.
+        update: bool,
     },
     /// `?`. Its type, timing and other limits come from its place.
     Hole,

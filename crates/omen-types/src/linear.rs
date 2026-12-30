@@ -305,6 +305,32 @@ impl<'c, 'a> Linear<'c, 'a> {
                     l.close(params);
                 });
             }
+            ExprKind::Block { lets, result }
+                if let ExprKind::Record { ty, update: true, fields } = &result.kind
+                    && self.env.usage(&Ty::Nominal(*ty)) != Usage::Unrestricted =>
+            {
+                lets.iter().for_each(|l| self.expr(&l.value));
+                // The checker's own reads of the kept fields have no owner here.
+                let kept = |value: &Expr| match (&value.kind, &lets[0].pattern.kind) {
+                    (ExprKind::Local(id), PatternKind::Record { fields, .. }) => {
+                        fields.iter().any(|(_, local)| local == id)
+                    }
+                    _ => false,
+                };
+                let written = fields.iter().filter(|(_, value)| !kept(value));
+                written.for_each(|(_, value)| self.expr(value));
+                let name = self.env.hir.symbol(*ty).name.clone();
+                self.error(
+                    expr.span,
+                    format!("`{name}` is a resource, so `..` cannot copy the rest of it."),
+                    "updates a resource",
+                    |d| {
+                        d.context("name", name.clone()).help(format!(
+                            "Take it apart and build the new one: `let {name} {{ ... }} = old;`."
+                        ))
+                    },
+                );
+            }
             ExprKind::Block { lets, result } => {
                 let mut names = Vec::new();
                 for statement in lets {
