@@ -125,7 +125,9 @@ impl Pass<'_> {
                 }
                 _ => continue,
             };
-            let finished = lower.finish();
+            let mut finished = lower.finish();
+            // Whoever needs an enum needs its constructors first.
+            finished.1.extend(variants.iter().map(|v| (*v, item.span)));
             for (order, (variant, args)) in variants.into_iter().zip(payloads).enumerate() {
                 self.cx.symbols[variant.0 as usize].def =
                     Definition::Variant { parent: id, index: order as u32, args };

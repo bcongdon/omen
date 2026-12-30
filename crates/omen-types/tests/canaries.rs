@@ -1515,3 +1515,19 @@ fn a_list_of_resources_has_no_index() {
         format!("{LOT}fn f() -> USD {{ let lots = [grant()]; sell(lots[0]) }} report r = f();");
     refuse(&lots, Code::ELinear, "lots");
 }
+
+/// A function may stand above the enum whose constructors it uses.
+#[test]
+fn a_constructor_is_checked_above_its_enum() {
+    let toss = |reply: &str| {
+        format!("fn toss(p: Prob) -> Bool {{ sample(\"k\", {reply}, latent) }}
+        report a = probability(toss(1)); enum Reply {{ Pay, Refuse }}")
+    };
+    accept(&toss("Bernoulli(p)"));
+    refuse(&toss("Refuse(p)"), Code::EType, "Refuse(p)");
+    refuse(&toss("Refuse"), Code::EType, "Refuse");
+    // What a constructor holds decides whether the enum may be copied.
+    let twice = "fn twice(h: Held) -> List<Held> { [h, h] }
+        enum Held { One(Lot), Nothing } linear struct Lot { n: Int } report a = 1;";
+    refuse(twice, Code::ELinear, "h");
+}
