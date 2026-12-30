@@ -5,6 +5,7 @@ enum Mix { Cautious, Balanced, Growth }
 enum GrantDemand { Low, High }
 struct Month { stocks: Real, bonds: Real }
 struct Campaign { gifts: USD, costs: USD }
+struct Outside { month: Date, stocks: Real, bonds: Real, raised: USD }
 struct Fund { month: Date, invested: USD, cash: USD, unmet: USD }
 let last_month = date("2035-12-01");
 let year_long = fact(12, "months in a year");
@@ -92,10 +93,6 @@ fn grants() -> USD {
         High => base_grants * surge
     }
 }
-fn returns(m: Date, stocks: Prob) -> Real {
-    let row = bootstrap_window(("returns", year(m)), history, year_long, latent)[month(m) - 1];
-    stocks * row.stocks + (1 - stocks) * row.bonds
-}
 fn raised(m: Date) -> USD {
     if month(m) == 1 {
         let c = campaigns[sample(("campaign", year(m)), UniformIndex(campaigns), m)];
@@ -104,13 +101,16 @@ fn raised(m: Date) -> USD {
         0.USD
     }
 }
-fn grow(f: Fund, m: Date, stocks: Prob) -> Fund {
-    Fund {
-        ..f,
-        month: m,
-        invested: f.invested * (1 + returns(m, stocks)),
-        cash: f.cash + raised(m)
-    }
+// The outside world does not depend on the mix or the requests, so every path meets the same one.
+fn outside() -> List<Outside> {
+    map(months(now, last_month), |m| {
+        let past = bootstrap_window(("returns", year(m)), history, year_long, latent)[month(m) - 1];
+        Outside { month: m, stocks: past.stocks, bonds: past.bonds, raised: raised(m) }
+    })
+}
+fn grow(f: Fund, o: Outside, stocks: Prob) -> Fund {
+    let earned = stocks * o.stocks + (1 - stocks) * o.bonds;
+    Fund { ..f, month: o.month, invested: f.invested * (1 + earned), cash: f.cash + o.raised }
 }
 fn pay(f: Fund, due: USD) -> Fund {
     let sold = min(f.invested, max(0.USD, due - f.cash));
@@ -125,23 +125,26 @@ fn pay(f: Fund, due: USD) -> Fund {
 fn path(mix: Mix) -> List<Fund> {
     let opening = Fund { month: now, invested: endowment, cash: reserve, unmet: 0.USD };
     let (stocks, due) = (share(mix), grants());
-    scan(months(now, last_month), opening, |f, m| pay(grow(f, m, stocks), due))
+    scan(outside(), opening, |f, o| pay(grow(f, o, stocks), due))
 }
 fn worth(f: Fund) -> USD { f.invested + f.cash }
 fn terminal_value() -> USD {
-    fold(path(decide @ now Allocation(())), 0.USD, |_, f| worth(f) - hardship * f.unmet)
+    let steps = path(decide @ now Allocation(()));
+    match get(steps, len(steps) - 1) {
+        Some(end) => worth(end) - hardship * end.unmet,
+        None => 0.USD
+    }
 }
 report choice = compare_actions(MinimaxRegret, Allocation, terminal_value());
 report balance = by_scenario(GrantDemand, map(path(Balanced), |f| (f.month, worth(f))));
 xray choice;
 
+fn unmet(mix: Mix) -> USD { fold(path(mix), 0.USD, |_, f| f.unmet) }
 check always never_overdrawn {
     fold(path(Growth), true, |ok, f| ok && f.cash >= 0.USD && f.invested >= 0.USD)
 }
-check possible keeps_paying { fold(path(Balanced), 0.USD, |_, f| f.unmet) == 0.USD }
-check possible high_demand_runs_dry {
-    scenario(GrantDemand) == Low || fold(path(Growth), 0.USD, |_, f| f.unmet) > 0.USD
-}
+check possible keeps_paying { unmet(Balanced) == 0.USD }
+check possible high_demand_runs_dry { scenario(GrantDemand) == Low || unmet(Growth) > 0.USD }
 check exact twin_campaigns_count_twice {
     assert_eq(
         probability(

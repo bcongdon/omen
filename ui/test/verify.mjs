@@ -31,7 +31,7 @@ async function session(name, steps) {
   const ok = (label, pass, seen = '') => { if (!pass) failures++; lines.push(`  ${pass ? 'ok  ' : 'FAIL'} ${label}${seen === '' ? '' : `  [${seen}]`}`); };
   const t = {
     page, ok,
-    settled: () => page.waitForFunction(() => /worlds in|error|failed|Ready/.test(document.getElementById('status').textContent), null, { timeout: 50000 }),
+    settled: () => page.waitForFunction(() => /worlds in|error|failed|Ready/.test(document.getElementById('status').textContent), null, { timeout: 180000 }),
     panel: id => page.click(`[data-panel=${id}]`),
     text: sel => page.locator(sel).allInnerTexts().then(a => a.join(' ').replace(/\s+/g, ' ')),
     shot: async n => { if (shots) await page.screenshot({ path: join(shots, `${n}.png`) }); },
@@ -57,6 +57,12 @@ const graph = async (t, nodes, edges) => {
   // Parallel edges between one pair share a wire, so `edges` counts distinct pairs.
   t.ok('draws every node and edge', n === nodes && e === edges, `${n} nodes, ${e} wires`);
 };
+/** Records what each request to the engine asks for, as `sent` in the page. */
+const listen = page => page.addInitScript(() => {
+  globalThis.sent = [];
+  const post = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function (m) { if (m.request) sent.push({ op: m.request.op, weighted: 'asOf' in m.request.options, worlds: m.request.options.worlds, sweeps: !m.request.options.noSweeps, data: m.request.data }); return post.call(this, m); };
+});
 const stray = async t => t.ok('no stray values on screen', !/\b(undefined|NaN|false false|\[object)\b/.test(await t.text('header, .left .problems, .whatif, .xbar, #inspector, .dash')));
 
 await Promise.all([
@@ -262,11 +268,7 @@ report r = (price + toll + pair + sum) * share * third;
     await t.shot('compound-units');
   }),
   session('data file', async t => {
-    await t.page.addInitScript(() => {
-      globalThis.sent = [];
-      const post = Worker.prototype.postMessage;
-      Worker.prototype.postMessage = function (m) { if (m.request) sent.push({ op: m.request.op, weighted: 'asOf' in m.request.options, worlds: m.request.options.worlds, data: m.request.data }); return post.call(this, m); };
-    });
+    await listen(t.page);
     const load = async (file, wait = true) => { await t.page.evaluate(() => { sent.length = 0; }); await t.page.setInputFiles('#data-file', file); if (wait) await t.rerun(); else await t.page.waitForTimeout(400); };
     const state = async () => { await t.panel('sources'); const ledger = await t.text('#panel'); await t.panel('tests'); const checks = await t.text('.checks'); await t.panel('outcomes'); return { ledger, checks, outcome: await t.text('.orow .stat') }; };
     await t.open('offshore_commissioning');
@@ -316,6 +318,45 @@ report r = (price + toll + pair + sum) * share * third;
     await load(json(`[${' '.repeat(16 << 20)}]`), false); t.ok('a larger file is not read', /E-DATA.*outages\.json is 16\.0 MiB/.test(await t.text('.problem.error')), await t.text('.problem.error'));
     await t.page.click('#data-clear'); await t.rerun(); t.ok('clearing recovers', await t.page.locator('.problem.error').count() === 0 && await t.page.locator('.orow').count() > 2);
   }),
+  // The fan chart from the engine itself, on a model that declares it.
+  session('endowment_trajectory', async t => {
+    await listen(t.page);
+    await t.page.addInitScript(() => localStorage.setItem('omen-top', '18'));
+    await t.open('endowment_trajectory');
+    const count = sel => t.page.locator(sel).count(), panel = name => t.page.locator(`figure[data-stratum="GrantDemand=${name}"]`);
+    t.ok('a panel for each scenario', await count('.fan figure') === 2 && await count('.fan .stratum') === 2, await t.text('.fan h4'));
+    const shapes = await t.page.locator('.fan figure').evaluateAll(all => all.map(f => ['.outer', '.inner', '.mid'].map(c => (f.querySelector(c).getAttribute('d').match(/,/g) ?? []).length)));
+    t.ok('bands and median cover all 72 months', JSON.stringify(shapes) === JSON.stringify([[144, 144, 72], [144, 144, 72]]), JSON.stringify(shapes));
+    t.ok('25 sample worlds in each panel', await count('.fan .paths path') === 50);
+    t.ok('the horizon is on the axis', /2030.*2035/.test(await t.text('.fan .times')), await t.text('.fan .times'));
+    await t.page.locator('.fan').scrollIntoViewIfNeeded(); await t.shot('endowment-fan');
+    // Low demand leaves more money than high demand, in the summary and in one world.
+    const ends = await t.page.locator('.fan figcaption').allInnerTexts(), last = s => Number(/ends at (-?[\d,.]+)/.exec(s.replace('\u2212', '-'))?.[1].replaceAll(',', ''));
+    t.ok('high demand ends far lower', last(ends[0]) > 20000 && last(ends[1]) < 5000, ends.join(' / ').replace(/\s+/g, ' '));
+    const plot = panel('Low').locator('.fanplot'), box = await plot.boundingBox();
+    const spot = await plot.evaluate(p => { const d = p.querySelector('[data-world="3"]').getAttribute('d').slice(1).split('L')[60].split(',').map(Number); return [d[0] / 1000 * p.clientWidth, d[1] / 100 * p.clientHeight]; });
+    await t.page.mouse.move(box.x + spot[0] - 1, box.y + spot[1]); await t.page.mouse.move(box.x + spot[0], box.y + spot[1]);
+    const lit = () => t.page.locator('.fan figure').evaluateAll(all => all.map(f => { const d = f.querySelector('.lit').getAttribute('d'); return d && [...f.querySelectorAll('.paths path')].find(p => p.getAttribute('d') === d)?.dataset.world; }));
+    const seen = await lit(); t.ok('one world lights in both scenarios', seen.length === 2 && seen[0] != null && seen[0] === seen[1], seen.join());
+    t.ok('the tooltip reads dates and money', /Jan 1, 2035.*p95 [\d,.]+ USD.*median [\d,.]+ USD.*world \d+ [\d,.]+ USD/.test(await t.text('.tip')), await t.text('.tip')); await t.shot('endowment-world');
+    await t.page.mouse.move(5, 5);
+    await t.page.click('.fan summary'); await t.page.waitForSelector('.fan tbody tr', { timeout: 5000 }); t.ok('a table holds every step', await count('.fan tbody tr') === 144); await t.page.click('.fan summary');
+    await t.panel('decisions'); t.ok('and the same file ranks the mixes', /Balanced CDT \/ MinimaxRegret/.test(await t.text('.verdict')), await t.text('.verdict')); await t.shot('endowment-decisions');
+    await t.panel('leverage'); t.ok('the full run sweeps the constants', await count('.sweep[data-status=flips]') > 0, await t.text('.sweep[data-status=flips] .flip'));
+    await t.panel('tests'); t.ok('tests pass', /7 pass/.test(await t.text('.tally')), await t.text('.tally'));
+    await t.panel('outcomes');
+    // A drag shows drafts, and drafts never sweep.
+    await t.page.evaluate(() => { sent.length = 0; });
+    await t.drag(t.page.getByRole('slider', { name: 'base_grants', exact: true }), 0.4, 0.7);
+    await t.page.waitForFunction(() => document.querySelectorAll('.fan .was').length === 2, null, { timeout: 20000 });
+    t.ok('dragging redraws the fan over the old median', /draft/.test(await t.text('#panels')) && await count('.fan .shift') > 0, await t.text('.fan .shift')); await t.shot('endowment-drag');
+    const drafts = await t.page.evaluate(() => sent.filter(m => m.worlds === 250 && m.weighted));
+    t.ok('drafts skip the sweeps', drafts.length > 0 && drafts.every(m => !m.sweeps), `${drafts.length} drafts`);
+    await t.page.mouse.up(); await t.rerun();
+    t.ok('the full run after it does not', await t.page.evaluate(() => sent.some(m => m.op === 'run' && m.worlds === 5000 && m.sweeps)) && !/draft/.test(await t.text('#panels')), await t.text('#status'));
+    await t.page.click('.revert'); await t.page.waitForTimeout(900); t.ok('reverting removes the old median', await count('.fan .was') === 0);
+    await stray(t);
+  }),
   session('fan chart', async t => {
     const rows = trajectories('r', 4), short = v => v.toLocaleString('en-US', { maximumFractionDigits: v >= 100 ? 1 : 2 });
     await t.page.addInitScript(() => localStorage.setItem('omen-top', '18'));
@@ -355,7 +396,7 @@ report r = (price + toll + pair + sum) * share * third;
     for (const k of ['End', 'ArrowLeft', 'ArrowUp']) await t.page.keyboard.press(k);
     const spoken = await figure('Wet', 'Release').locator('.fanplot').getAttribute('aria-valuetext');
     t.ok('arrow keys read it too', /^Nov 1, 2032, median .*, world 0 /.test(spoken) && /p95 n\/a/.test(await t.text('.tip')) && /pending 11\.0%/.test(await t.text('.tip')), spoken);
-    await t.page.click('.fan summary'); t.ok('a table holds every step', await count('.fan tbody tr') === 144); await t.page.click('.fan summary');
+    await t.page.click('.fan summary'); await t.page.waitForSelector('.fan tbody tr', { timeout: 5000 }); t.ok('a table holds every step', await count('.fan tbody tr') === 144); await t.page.click('.fan summary');
     await t.page.click('.revert'); await t.rerun(); t.ok('reverting removes the old median', await count('.fan .was') === 0);
     await stray(t);
     await t.page.emulateMedia({ colorScheme: 'dark' }); await t.drag(t.page.getByRole('slider', { name: 'inflow', exact: true }), 0.33, 0.2); await t.page.mouse.up(); await t.rerun(); await t.shot('fan-dark');

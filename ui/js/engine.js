@@ -57,7 +57,8 @@ export async function start(url) {
     outline: (entry, files, root) => call('outline', 'xray', entry, files, root ? { root } : {}),
     xray: (entry, files, options, data) => call('xray', 'xray', entry, files, options, data),
     run: (entry, files, options, data) => call('run', 'run', entry, files, options, data),
-    draft: (entry, files, options, data, op = 'run') => call(`draft-${op}`, op, entry, files, options, data),
+    /** A quick look. It leaves out sensitivity sweeps, which rerun the model many times over. */
+    draft: (entry, files, options, data, op = 'run') => call(`draft-${op}`, op, entry, files, { ...options, noSweeps: true }, data),
     test: (entry, files, options, data) => call('test', 'test', entry, files, options, data),
     /** Stops simulations. `drafts` spares the quick ones, which a drag relies on finishing. */
     stop(drafts = false) { for (const lane of ['run', 'xray', 'test', ...(drafts ? [] : ['draft-run', 'draft-xray'])]) lanes[lane]?.cancel(); },

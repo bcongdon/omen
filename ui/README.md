@@ -25,7 +25,8 @@ It must be served over HTTP. Modules, workers and `fetch` do not work from `file
 lines. `check` and `test` always get the source as written.
 
 **Drafts.** A run first asks for 250 worlds, then the chosen count. Dragging a slider shows drafts and
-labels them.
+labels them. A draft sets `noSweeps`, because a sweep reruns the model at every point it tries. Flip points
+come back with the full run.
 
 **Edge weight.** Width grows with the edge's explained variance over its target's variance. Edges the
 engine leaves unweighted keep their plain style.
@@ -42,8 +43,8 @@ expressions get none, including `1/3.USD`, which means one over three dollars.
 **Leverage.** Uncertain inputs show the value of knowing them, or the engine's reason for giving none. Constants
 show how their sweep ended and the range that ran. "No flip" covers that range only.
 
-**Fan charts.** Outcomes draws a fan chart for each item of `report.trajectories`, and for any outcome that
-carries `steps`. The engine does not emit these yet, so this is the shape the page expects:
+**Fan charts.** Outcomes draws a fan chart for each item of `report.trajectories`, which the engine fills for
+a report of `(Date, number)` or `(Int, number)` pairs. "Endowment over six years" has one. The shape:
 
 ```json
 {
@@ -53,8 +54,8 @@ carries `steps`. The engine does not emit these yet, so this is the shape the pa
 }
 ```
 
-`root`, `stratum`, `policy` and `unit` mean what they do in an outcome. `at` is an ISO date or a number. A
-step may give `quantiles` as an outcome does in place of `p05` to `p95`. `values` has one entry per step.
+`root`, `stratum`, `policy` and `unit` mean what they do in an outcome. The engine leaves `policy` null for
+now, and the page is ready for either. `at` is an ISO date or a number. `values` has one entry per step.
 Null is a gap, for a quantile hidden by pending worlds or a world with no value yet. `world` must be the
 same simulated world in every item, because pointing at one lights it in every panel.
 

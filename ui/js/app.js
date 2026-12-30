@@ -8,7 +8,7 @@ import { where } from './scale.js';
 import * as view from './report.js';
 
 const MODELS = [
-  ['Composed models', [['power_contract_composed.omn', 'Power contract', ['offshore_commissioning.omn']], ['offshore_commissioning.omn', 'Offshore commissioning'], ['prediction_market_kelly.omn', 'Prediction market, Kelly stake']]],
+  ['Composed models', [['power_contract_composed.omn', 'Power contract', ['offshore_commissioning.omn']], ['offshore_commissioning.omn', 'Offshore commissioning'], ['prediction_market_kelly.omn', 'Prediction market, Kelly stake'], ['endowment_trajectory.omn', 'Endowment over six years']]],
   ['Decision theory', [['01_newcomb.omn', 'Newcomb'], ['04_ellsberg_knightian.omn', 'Ellsberg, Knightian urn'], ['05_clairvoyance_and_real_options.omn', 'Clairvoyance and real options'], ['08_imp_and_transparent_newcomb.omn', 'Imp and transparent Newcomb']]],
 ];
 const DRAFT = 250;
@@ -241,7 +241,8 @@ const flipsFor = k => {
   return node ? { node, flips: S.dynamic.flips.filter(f => f.source === node.id) } : { node: null, flips: [] };
 };
 /** What the engine said about moving one source, for the report on show. */
-const verdicts = id => [...new Set((S.report?.leverage ?? []).filter(l => l.source === id && l.root.endsWith(`.${S.root}`)).map(l => l.sweep ? view.swept(l) : l.reason && `not valued: ${l.reason}`).filter(Boolean))];
+/** What the sweeps say about a constant. A draft runs none, so it says nothing. */
+const verdicts = id => S.draft ? [] : [...new Set((S.report?.leverage ?? []).filter(l => l.source === id && l.root.endsWith(`.${S.root}`)).map(l => l.sweep ? view.swept(l) : l.reason && `not valued: ${l.reason}`).filter(Boolean))];
 function slider(k) {
   const base = knobs(k.file, pristine[k.file])[k.nth], comparable = base && base.note === k.note && base.unit === k.unit;
   const min = Math.min(k.min, k.value), max = Math.max(k.max, k.value), x = v => `${Math.max(0, Math.min(1, (v - min) / (max - min))) * 100}%`;

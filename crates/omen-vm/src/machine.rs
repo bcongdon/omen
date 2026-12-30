@@ -794,6 +794,16 @@ impl<'p> Machine<'p> {
                 {
                     self.stack.push(Val::Num(Num::Real(x)));
                 }
+                // Reads one field without holding the whole record.
+                Op::Copy(slot) | Op::Peek(slot)
+                    if let Some(Op::Field(index)) = code.ops.get(at)
+                        && let Val::Product(fields) = &self.stack[base + slot.index()]
+                        && let Some(field) = fields.get(*index as usize) =>
+                {
+                    let field = field.clone();
+                    self.stack.push(field);
+                    at += 1;
+                }
                 Op::Jump(to) => at = *to as usize,
                 Op::JumpUnless(to) => {
                     if !self.truth()? {

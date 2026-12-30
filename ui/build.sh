@@ -12,6 +12,7 @@ cp "$target/wasm32-unknown-unknown/release/omen_wasm.wasm" "$ui/omen_wasm.wasm"
 mkdir -p "$ui/examples"
 for model in \
     corpus/power_contract_composed corpus/offshore_commissioning corpus/prediction_market_kelly \
+    corpus/endowment_trajectory \
     decision-theory/01_newcomb decision-theory/04_ellsberg_knightian \
     decision-theory/05_clairvoyance_and_real_options decision-theory/08_imp_and_transparent_newcomb
 do
