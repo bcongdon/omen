@@ -31,6 +31,9 @@ read it with `measure` (W-DECLASSIFY). The same error covers a sensor reading so
 that has not happened by its release date, an `as_of_cut` date not provably at or before
 `now`, and an `oracle` signal that depends on the decision being compared.
 
+If the error offers names, each one is public in time and passes every other check. Pick by
+meaning: an early signal is a different input from the one it replaces.
+
 Traps:
 
 - `late || measure(...)` is refused like the same `if`, since `late` decides whether the

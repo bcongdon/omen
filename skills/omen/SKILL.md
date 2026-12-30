@@ -19,7 +19,7 @@ check exact calibration { assert_eq(probability(delay()), 0.25) }
 
 ## Edit loop [v0-core]
 
-1. Run `omen check model.omn --format json`. Read the first primary span and related sources. Look up the code with `omen guide E-KEY` or the relevant card. Never silence a grade error by changing an assumption's label.
+1. Run `omen check model.omn --format json`. Read the first primary span and related sources. Look up the code with `omen guide E-KEY` or the relevant card. Never silence a grade error by changing an assumption's label. Unsure what belongs somewhere? Write `?` and check: the error gives its type, unit, deadline, allowed sources and names that fit.
 2. Run `omen test model.omn --as-of 2030-01-01`. For failures keep the original snapshot and use `omen test model.omn --replay TOKEN`. Inspect coverage, support and ESS. A missed possible event can mean insufficient trials.
 3. Run `omen xray model.omn --format json`. Trace each report back through decision views, noise, source dates and implicit branches. Check shared procedure IDs against the intended causal story.
 4. Run `omen run model.omn --as-of 2030-01-01 --seed 0 --worlds 10000 --format json` for a fixture. Use the actual snapshot date for real inputs. Report conditional denominators, Pending mass, paired differences and assumptions that would change the answer.

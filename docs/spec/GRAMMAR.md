@@ -38,7 +38,7 @@ pat     = id | "_" | Upper ["(" pat {"," pat} ")" | "{" ids "}"]
         | "(" ")" | "(" pat ")" | "(" pat "," [pat {"," pat} [","]] ")" ;
 expr    = prefix {op prefix} ;
 prefix  = ("!" | "-") prefix | atom {"(" args ")" | "." id} ;
-atom    = path | number ["." Upper] | string | "true" | "false" | "()"
+atom    = path | number ["." Upper] | string | "true" | "false" | "()" | "?"
         | "(" expr ["," args] ")" | "[" args "]" | Upper "{" entries "}"
         | block | "|" params "|" (block | exprNoBlock)
         | "if" expr block "else" block
@@ -50,6 +50,8 @@ params  = (id | "_") {"," (id | "_")} [","] ;
 entries = id ":" expr {"," id ":" expr} ;
 arm     = pat "=>" expr ;
 ~~~
+
+`?` is a hole: an expression still to be written. Each one is an E-TYPE error that says what its place needs. See [ADR 0009](../adr/0009-holes-and-checked-suggestions.md).
 
 `exprNoBlock` starts with any atom except a bare block, or a unary operator. A lambda body that starts with a block ends at that block, so `|x| { a } + 1` adds to the lambda, not inside it. Any other body extends to the enclosing delimiter. Parse contiguous numeric suffixes as units. Decimal points require digits on both sides. From tightest to loosest, postfix, prefix, multiplicative `* /`, additive `+ -`, non-chaining comparisons `< <= > >= == !=`, lazy `&&`, lazy `||`. Binary arithmetic associates left. Only irrefutable let patterns. Matches are exhaustive and disjoint. All branches return a value.
 

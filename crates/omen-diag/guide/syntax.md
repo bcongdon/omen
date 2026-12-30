@@ -82,6 +82,7 @@ Matches must be exhaustive and disjoint. All branches return a value.
 - No loops, recursion, `return`, assignment or mutation. Use `fold`.
 - No exponents (`1e6`), no `%`, no negative literals (use unary `-`).
 - Decimals need digits on both sides: `0.5` and `5.0`, never `.5` or `5.`.
+- `?` is a hole: legal to write, never legal to run. `omen check` says what belongs there.
 - Comparisons do not chain: write `a < b && b < c`.
 - No literal patterns, no lambdas without parameters.
 - No space inside a suffixed number: `14.Days`.
