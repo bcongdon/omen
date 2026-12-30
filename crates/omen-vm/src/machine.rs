@@ -9,6 +9,7 @@ use crate::program::{Inputs, Program};
 use crate::reuse::{Bank, CHUNK, Chunk, Pairs, Row, Vector};
 use crate::rng::{self, Stream, put_str};
 use crate::value::{Dist, Val};
+use crate::wide::{LANES, Wide};
 use omen_diag::{Code, Phase};
 use omen_mir::*;
 use omen_types::Rational;
@@ -16,6 +17,8 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
+
+mod lanes;
 
 /// Largest number of leaves an exact root may visit.
 pub const LEAF_LIMIT: u64 = 65_536;
@@ -279,7 +282,7 @@ struct Called {
     cell: u32,
     code: CodeId,
     args: Vec<Val>,
-    result: Val,
+    result: Answer,
     /// What its sites produced, while someone watches.
     tallies: Vec<Tally>,
     /// The hidden inputs it read, while someone keeps them.
@@ -289,12 +292,29 @@ struct Called {
     full: bool,
 }
 
+/// What a call gave.
+#[derive(Clone)]
+enum Answer {
+    One(Val),
+    /// One lane of what several worlds gave together. The lane must be live.
+    Lane(Wide, usize),
+}
+
+impl Answer {
+    fn value(&self) -> Val {
+        match self {
+            Answer::One(value) => value.clone(),
+            Answer::Lane(all, lane) => all.lane(*lane),
+        }
+    }
+}
+
 /// A call with fixed arguments, and its rows for the chunk of worlds at hand.
 struct Link {
     code: CodeId,
     args: Vec<Val>,
     vector: Arc<Vector>,
-    chunk: Option<Arc<Chunk>>,
+    chunk: Arc<Chunk>,
     /// New rows by world.
     fresh: Vec<(usize, Row)>,
     /// The only row of a call that no world changes.
@@ -306,7 +326,7 @@ struct Link {
 /// Two links and the worlds of this chunk where they agree.
 struct Couple {
     ends: (usize, usize),
-    pairs: Option<Arc<Pairs>>,
+    pairs: Arc<Pairs>,
     fresh: Vec<usize>,
 }
 
@@ -327,8 +347,52 @@ struct Reuse<'p> {
     chunk: usize,
     links: Vec<Link>,
     couples: Vec<Couple>,
-    /// Some link or couple has not looked for this chunk yet.
-    wanting: bool,
+}
+
+impl Reuse<'_> {
+    /// The place of a couple, which first finds where its links are known to
+    /// agree.
+    fn couple(&mut self, a: usize, b: usize) -> usize {
+        let ends = (a.min(b), a.max(b));
+        self.couples.iter().position(|c| c.ends == ends).unwrap_or_else(|| {
+            let (a, b) = (&self.links[ends.0].vector, &self.links[ends.1].vector);
+            let pairs = self.bank.pairs(a, b, self.chunk, self.worlds);
+            self.couples.push(Couple { ends, pairs, fresh: Vec::new() });
+            self.couples.len() - 1
+        })
+    }
+}
+
+/// Calls that one world remembers.
+const KEPT: usize = 16;
+
+const LINKS: usize = 64;
+/// Most arguments one code may be recorded with, so that a call whose arguments
+/// vary by world does not crowd out the others.
+const LINKS_PER_CODE: usize = 16;
+
+/// The state of one world. A machine works on one at a time, and may keep
+/// several to take turns.
+struct Lane {
+    world: i64,
+    memo: Memo,
+    paths: Vec<Path>,
+    calls: Vec<Called>,
+    /// Numbers the current run, or the call being remembered.
+    scope: u64,
+    scopes: u64,
+    weight: Num,
+    scored: bool,
+    observed: Vec<SiteId>,
+    acted: Option<(PolicyId, Val, Val)>,
+    verdict: Option<Verdict>,
+    beliefs: Option<Vec<Belief>>,
+    /// Values by site in the current run, while someone watches.
+    watch: Option<Vec<Tally>>,
+    /// The same for the whole world.
+    watched: Vec<Tally>,
+    /// Fits used in this world, in order.
+    fitted: Vec<Arc<FitUse>>,
     held: Vec<Held>,
     owing: bool,
     /// Families drawn in outside every held call, by cell.
@@ -337,10 +401,124 @@ struct Reuse<'p> {
     inside: bool,
 }
 
-const LINKS: usize = 64;
-/// Most arguments one code may be recorded with, so that a call whose arguments
-/// vary by world does not crowd out the others.
-const LINKS_PER_CODE: usize = 16;
+impl Lane {
+    fn new() -> Lane {
+        Lane {
+            world: 0,
+            memo: Memo::default(),
+            paths: Vec::new(),
+            calls: Vec::new(),
+            scope: 0,
+            scopes: 0,
+            weight: Num::ONE,
+            scored: false,
+            observed: Vec::new(),
+            acted: None,
+            verdict: None,
+            beliefs: None,
+            watch: None,
+            watched: Vec::new(),
+            fitted: Vec::new(),
+            held: Vec::new(),
+            owing: false,
+            loose: Vec::new(),
+            inside: false,
+        }
+    }
+
+    fn enter(&mut self, world: i64) {
+        self.world = world;
+        self.memo.clear();
+        self.paths.clear();
+        self.calls.clear();
+        self.fitted.clear();
+        self.held.clear();
+        self.loose.clear();
+        self.owing = false;
+        self.inside = false;
+        self.reset();
+        self.watched.clear();
+    }
+
+    fn reset(&mut self) {
+        self.settle();
+        self.new_scope();
+        if let Some(beliefs) = &mut self.beliefs {
+            beliefs.clear();
+        }
+        self.weight = Num::ONE;
+        self.acted = None;
+        self.verdict = None;
+    }
+
+    fn new_scope(&mut self) {
+        self.scopes += 1;
+        self.scope = self.scopes;
+    }
+
+    fn settle(&mut self) {
+        let weight = self.weight.to_f64();
+        for mut run in self.watch.iter_mut().flat_map(|w| w.drain(..)) {
+            run.weight = weight;
+            match self.watched.iter_mut().find(|t| t.spot == run.spot) {
+                Some(known) => known.mixed |= Tally { mixed: known.mixed, ..run } != *known,
+                None => self.watched.push(run),
+            }
+        }
+    }
+
+    fn tally(&mut self, op: &Op, value: &Val) {
+        let Some(watch) = &mut self.watch else { return };
+        let spot = match op {
+            Op::Latent(id) => Spot::Latent(*id),
+            Op::Sample(_)
+            | Op::Believe(_)
+            | Op::Ar1(_)
+            | Op::Measure(..)
+            | Op::Act(..)
+            | Op::Shadow(..)
+            | Op::Update(..) => match op.site() {
+                Some(site) => Spot::Site(site),
+                None => return,
+            },
+            _ => return,
+        };
+        let number = match value {
+            Val::Num(value) => Some(value.to_f64()),
+            Val::Bool(value) => Some(f64::from(u8::from(*value))),
+            _ => None,
+        };
+        let sums = number.map(|v| (v, v * v));
+        merge(watch, Tally { spot, count: 1, sums, weight: 1.0, mixed: false });
+    }
+}
+
+/// What starting a call finds.
+enum Begun {
+    /// Its value, known without running it, and its place among the calls
+    /// remembered if it has one.
+    Known(Answer, usize),
+    /// Nothing to remember.
+    Plain,
+    /// To run once for all worlds.
+    Fixed,
+    /// To run and remember.
+    Kept(Box<Pending>),
+}
+
+/// A call that is running, and what to restore after it.
+struct Pending {
+    args: Vec<Val>,
+    link: Option<usize>,
+    watching: bool,
+    believing: bool,
+    before: Option<Vec<Tally>>,
+    recording: bool,
+    calls: usize,
+    scope: u64,
+    beliefs: usize,
+    fitted: usize,
+}
 
 pub struct Machine<'p> {
     program: &'p Program,
@@ -353,15 +531,12 @@ pub struct Machine<'p> {
     fixed: Vec<Option<Val>>,
     data: Vec<Option<Val>>,
     stack: Vec<Val>,
-    memo: Memo,
-    paths: Vec<Path>,
-    calls: Vec<Called>,
+    lane: Box<Lane>,
     /// Laws of uncertain constants. They never change.
     latents: Vec<Option<Arc<Dist>>>,
     /// Fits survive from world to world.
     fits: Vec<Known>,
     stream: Stream,
-    world: i64,
     pub tape: Tape,
     mass: Rational,
     scenario: Vec<Option<u32>>,
@@ -373,27 +548,14 @@ pub struct Machine<'p> {
     cell: u32,
     /// Every distinct choice met, so that each has its own number.
     cells: BTreeMap<Vec<Option<u32>>, u32>,
-    /// Numbers the current run, or the call being remembered.
-    scope: u64,
-    scopes: u64,
     roles: Vec<Role>,
     scales: Scales,
-    weight: Num,
-    scored: bool,
-    observed: Vec<SiteId>,
-    acted: Option<(PolicyId, Val, Val)>,
-    verdict: Option<Verdict>,
-    beliefs: Option<Vec<Belief>>,
     trace: Option<blake3::Hasher>,
     /// The one member that `by_scenario` evaluates, by axis.
     focus: Vec<Option<u32>>,
-    /// Values by site in the current run, while someone watches.
-    watch: Option<Vec<Tally>>,
-    /// The same for the whole world.
-    watched: Vec<Tally>,
-    /// Fits used in this world, in order.
-    fitted: Vec<Arc<FitUse>>,
     reuse: Option<Reuse<'p>>,
+    /// Worlds that run together.
+    shared: lanes::Shared,
 }
 
 fn merge(watch: &mut Vec<Tally>, new: Tally) {
@@ -434,13 +596,10 @@ impl<'p> Machine<'p> {
             fixed: vec![None; module.codes.len()],
             data: inputs.data.clone(),
             stack: Vec::with_capacity(64),
-            memo: Memo::default(),
-            paths: Vec::new(),
-            calls: Vec::new(),
+            lane: Box::new(Lane::new()),
             latents: vec![None; module.latents.len()],
             fits: Vec::new(),
             stream: Stream::blank(),
-            world: 0,
             tape: Tape::default(),
             mass: Rational::ONE,
             scenario: vec![None; module.axes.len()],
@@ -448,22 +607,12 @@ impl<'p> Machine<'p> {
             chosen: vec![None; module.axes.len()],
             cell: 0,
             cells: BTreeMap::from([(vec![None; module.axes.len()], 0)]),
-            scope: 0,
-            scopes: 0,
             roles: vec![Role::Natural; module.policies.len()],
             scales: Arc::from([]),
-            weight: Num::ONE,
-            scored: false,
-            observed: Vec::new(),
-            acted: None,
-            verdict: None,
-            beliefs: None,
             trace: None,
             focus: vec![None; module.axes.len()],
-            watch: None,
-            watched: Vec::new(),
-            fitted: Vec::new(),
             reuse: None,
+            shared: lanes::Shared::default(),
         }
     }
 
@@ -471,31 +620,18 @@ impl<'p> Machine<'p> {
 
     /// Starts a fresh world. Draws are forgotten and interventions stay.
     pub fn enter(&mut self, world: i64) {
-        self.world = world;
         self.stack.clear();
-        self.memo.clear();
-        self.paths.clear();
-        self.calls.clear();
-        self.fitted.clear();
         self.tape.next = 0;
         self.mass = Rational::ONE;
         self.bound.fill(false);
-        self.reset();
-        self.watched.clear();
-        self.arrive();
+        self.lane.enter(world);
+        self.arrive(world);
     }
 
     /// Starts another run in the same world, which keeps its draws.
     pub fn reset(&mut self) {
-        self.settle();
-        self.new_scope();
-        if let Some(beliefs) = &mut self.beliefs {
-            beliefs.clear();
-        }
+        self.lane.reset();
         self.stack.clear();
-        self.weight = Num::ONE;
-        self.acted = None;
-        self.verdict = None;
     }
 
     pub fn set_scenario(&mut self, scenario: &[Option<u32>]) {
@@ -525,11 +661,6 @@ impl<'p> Machine<'p> {
         };
     }
 
-    fn new_scope(&mut self) {
-        self.scopes += 1;
-        self.scope = self.scopes;
-    }
-
     pub fn set_role(&mut self, policy: PolicyId, role: Role) {
         self.roles[policy.index()] = role;
     }
@@ -543,59 +674,23 @@ impl<'p> Machine<'p> {
 
     /// Starts keeping hidden draws for later analysis.
     pub fn keep_beliefs(&mut self) {
-        self.beliefs = Some(Vec::new());
+        self.lane.beliefs = Some(Vec::new());
     }
 
     /// The hidden inputs that this run read, in order. One may appear twice.
     pub fn beliefs(&self) -> &[Belief] {
-        self.beliefs.as_deref().unwrap_or_default()
+        self.lane.beliefs.as_deref().unwrap_or_default()
     }
 
     /// Starts counting the values that each site produces in a run.
     pub fn keep_watch(&mut self) {
-        self.watch = Some(Vec::new());
+        self.lane.watch = Some(Vec::new());
     }
 
     /// What each site produced in this world, over all runs so far.
     pub fn watched(&mut self) -> &[Tally] {
-        self.settle();
-        &self.watched
-    }
-
-    fn settle(&mut self) {
-        let weight = self.weight.to_f64();
-        for mut run in self.watch.iter_mut().flat_map(|w| w.drain(..)) {
-            run.weight = weight;
-            match self.watched.iter_mut().find(|t| t.spot == run.spot) {
-                Some(known) => known.mixed |= Tally { mixed: known.mixed, ..run } != *known,
-                None => self.watched.push(run),
-            }
-        }
-    }
-
-    fn tally(&mut self, op: &Op, value: &Val) {
-        let Some(watch) = &mut self.watch else { return };
-        let spot = match op {
-            Op::Latent(id) => Spot::Latent(*id),
-            Op::Sample(_)
-            | Op::Believe(_)
-            | Op::Ar1(_)
-            | Op::Measure(..)
-            | Op::Act(..)
-            | Op::Shadow(..)
-            | Op::Update(..) => match op.site() {
-                Some(site) => Spot::Site(site),
-                None => return,
-            },
-            _ => return,
-        };
-        let number = match value {
-            Val::Num(value) => Some(value.to_f64()),
-            Val::Bool(value) => Some(f64::from(u8::from(*value))),
-            _ => None,
-        };
-        let sums = number.map(|v| (v, v * v));
-        merge(watch, Tally { spot, count: 1, sums, weight: 1.0, mixed: false });
+        self.lane.settle();
+        &self.lane.watched
     }
 
     /// Starts hashing every draw of the next world, for replay.
@@ -614,32 +709,32 @@ impl<'p> Machine<'p> {
 
     /// Product of all observation factors in this run.
     pub fn weight(&self) -> Num {
-        self.weight
+        self.lane.weight
     }
 
     /// Whether any factor so far was a number instead of an event.
     pub fn scored(&self) -> bool {
-        self.scored
+        self.lane.scored
     }
 
     /// Forgets the observations met, so that the next run is judged alone.
     pub fn clear_evidence(&mut self) {
-        self.observed.clear();
-        self.scored = false;
+        self.lane.observed.clear();
+        self.lane.scored = false;
     }
 
     /// Observation sites reached so far, in order of first use.
     pub fn observed(&self) -> &[SiteId] {
-        &self.observed
+        &self.lane.observed
     }
 
     /// The view and action of the decision, if this run reached it.
     pub fn acted(&self) -> Option<(&Val, &Val)> {
-        self.acted.as_ref().map(|(_, view, action)| (view, action))
+        self.lane.acted.as_ref().map(|(_, view, action)| (view, action))
     }
 
     pub fn take_verdict(&mut self) -> Option<Verdict> {
-        self.verdict.take()
+        self.lane.verdict.take()
     }
 
     /// Runs suspended code with extra arguments.
@@ -736,48 +831,67 @@ impl<'p> Machine<'p> {
     }
 
     fn enter_call(&mut self, code: CodeId) -> Run<Val> {
-        const KEPT: usize = 16;
-        let params = self.program.module.codes[code.index()].params as usize;
-        let base = self.stack.len() - params;
-        let slots = self.program.module.codes[code.index()].slots.len();
+        let shape = &self.program.module.codes[code.index()];
+        let base = self.stack.len() - shape.params as usize;
+        let slots = shape.slots.len();
+        match self.begin(code, base)? {
+            Begun::Known(answer, _) => Ok(answer.value()),
+            Begun::Plain => {
+                self.stack.resize(base + slots, Val::Unit);
+                self.execute(code, base)
+            }
+            Begun::Fixed => {
+                self.stack.resize(base + slots, Val::Unit);
+                let value = self.execute(code, base)?;
+                self.fixed[code.index()] = Some(value.clone());
+                Ok(value)
+            }
+            Begun::Kept(pending) => {
+                self.stack.resize(base + slots, Val::Unit);
+                let value = self.execute(code, base)?;
+                self.finish(code, *pending, Answer::One(value.clone()));
+                Ok(value)
+            }
+        }
+    }
+
+    /// Starts a call whose arguments are the stack from `base`. A known value
+    /// takes them.
+    fn begin(&mut self, code: CodeId, base: usize) -> Run<Begun> {
         let facts = &self.program.facts[code.index()];
         // Nothing in it is ever watched, so a watched run misses nothing.
-        if params == 0 && facts.fixed() {
-            if let Some(known) = &self.fixed[code.index()] {
-                return Ok(known.clone());
-            }
-            self.stack.resize(base + slots, Val::Unit);
-            let value = self.execute(code, base)?;
-            self.fixed[code.index()] = Some(value.clone());
-            return Ok(value);
+        if base == self.stack.len() && facts.fixed() {
+            return Ok(match &self.fixed[code.index()] {
+                Some(known) => Begun::Known(Answer::One(known.clone()), usize::MAX),
+                None => Begun::Fixed,
+            });
         }
         if !facts.repeatable() {
-            self.stack.resize(base + slots, Val::Unit);
-            return self.execute(code, base);
+            return Ok(Begun::Plain);
         }
         let args = &self.stack[base..];
-        let recording = self.reuse.as_ref().is_some_and(|r| r.inside);
-        let known = self
-            .calls
-            .iter()
-            .position(|c| c.code == code && (c.full || !recording) && c.args.as_slice() == args);
-        if let Some(known) = known {
-            let known = &self.calls[known];
-            self.fitted.extend_from_slice(&known.fits);
+        let recording = self.lane.inside;
+        let known =
+            self.lane.calls.iter().position(|c| {
+                c.code == code && (c.full || !recording) && c.args.as_slice() == args
+            });
+        if let Some(place) = known {
+            let known = &self.lane.calls[place];
+            self.lane.fitted.extend_from_slice(&known.fits);
             let result = known.result.clone();
-            if let Some(watch) = &mut self.watch {
+            if let Some(watch) = &mut self.lane.watch {
                 known.tallies.iter().for_each(|t| merge(watch, *t));
             }
-            if let Some(beliefs) = &mut self.beliefs {
+            if let Some(beliefs) = &mut self.lane.beliefs {
                 beliefs.extend_from_slice(&known.beliefs);
             }
             self.stack.truncate(base);
-            return Ok(result);
+            return Ok(Begun::Known(result, place));
         }
         // A fit behind a call that another cell remembered is not announced in
         // this one. A row could not tell, so such a call runs.
         let cell = self.cell;
-        let plain = self.calls.iter().all(|c| c.cell == cell || c.fits.is_empty());
+        let plain = self.lane.calls.iter().all(|c| c.cell == cell || c.fits.is_empty());
         let link = if plain && self.reuse.is_some() { self.link(code, base) } else { None };
         if let Some(link) = link
             && let Some(row) = self.answer(link)
@@ -785,81 +899,91 @@ impl<'p> Machine<'p> {
             for fit in row.fits.iter() {
                 self.announce(link, fit)?;
             }
-            if let Some(watch) = &mut self.watch {
+            if let Some(watch) = &mut self.lane.watch {
                 row.tallies.iter().for_each(|t| merge(watch, *t));
             }
-            if let Some(beliefs) = &mut self.beliefs {
+            if let Some(beliefs) = &mut self.lane.beliefs {
                 beliefs.extend_from_slice(&row.beliefs);
             }
             let args = self.stack.split_off(base);
-            if self.calls.len() < KEPT {
-                self.calls.push(Called {
+            let place = self.lane.calls.len();
+            if place < KEPT {
+                self.lane.calls.push(Called {
                     cell,
                     code,
                     args,
-                    result: row.result.clone(),
+                    result: Answer::One(row.result.clone()),
                     tallies: row.tallies.to_vec(),
                     beliefs: row.beliefs.to_vec(),
                     fits: row.fits.to_vec(),
                     full: true,
                 });
             }
-            return Ok(row.result);
+            return Ok(Begun::Known(Answer::One(row.result), place));
         }
         let args = self.stack[base..].to_vec();
-        self.stack.resize(base + slots, Val::Unit);
         // A row keeps everything, whether or not anyone looks now.
-        let (watching, believing) = (self.watch.is_some(), self.beliefs.is_some());
+        let (watching, believing) = (self.lane.watch.is_some(), self.lane.beliefs.is_some());
         if link.is_some() {
-            self.watch.get_or_insert_default();
-            self.beliefs.get_or_insert_default();
-            self.inside(true);
+            self.lane.watch.get_or_insert_default();
+            self.lane.beliefs.get_or_insert_default();
+            self.lane.inside = true;
         }
-        let before = self.watch.as_mut().map(std::mem::take);
-        let inside = self.calls.len();
+        let pending = Pending {
+            args,
+            link,
+            watching,
+            believing,
+            before: self.lane.watch.as_mut().map(std::mem::take),
+            recording,
+            calls: self.lane.calls.len(),
+            scope: self.lane.scope,
+            beliefs: self.beliefs().len(),
+            fitted: self.lane.fitted.len(),
+        };
         // A scope of its own records every input the call reads.
-        let outer = self.scope;
-        let start = self.beliefs().len();
-        let first_fit = self.fitted.len();
-        self.new_scope();
-        let result = self.execute(code, base)?;
-        self.scope = outer;
-        let beliefs = self.beliefs()[start..].to_vec();
+        self.lane.new_scope();
+        Ok(Begun::Kept(Box::new(pending)))
+    }
+
+    /// Remembers what a call gave.
+    fn finish(&mut self, code: CodeId, pending: Pending, result: Answer) {
+        let Pending { args, link, recording, .. } = pending;
+        self.lane.scope = pending.scope;
+        let beliefs = self.beliefs()[pending.beliefs..].to_vec();
         // This result stands for every call made on the way to it.
-        self.calls.truncate(inside);
+        self.lane.calls.truncate(pending.calls);
         let mut tallies = Vec::new();
-        if let (Some(watch), Some(before)) = (&mut self.watch, before) {
+        if let (Some(watch), Some(before)) = (&mut self.lane.watch, pending.before) {
             tallies = std::mem::replace(watch, before);
             tallies.iter().for_each(|t| merge(watch, *t));
         }
         let mut fits: Vec<Arc<FitUse>> = Vec::new();
-        for fit in &self.fitted[first_fit..] {
+        for fit in &self.lane.fitted[pending.fitted..] {
             if !fits.iter().any(|known| Arc::ptr_eq(known, fit)) {
                 fits.push(fit.clone());
             }
         }
         if let Some(link) = link {
-            self.inside(false);
-            if !watching {
-                self.watch = None;
+            self.lane.inside = false;
+            if !pending.watching {
+                self.lane.watch = None;
             }
-            if !believing {
-                self.beliefs = None;
+            if !pending.believing {
+                self.lane.beliefs = None;
             }
             let row = || Row {
-                result: result.clone(),
+                result: result.value(),
                 tallies: tallies.as_slice().into(),
                 beliefs: beliefs.as_slice().into(),
                 fits: fits.as_slice().into(),
             };
             self.record(link, row);
         }
-        if self.calls.len() < KEPT {
-            let full = recording || link.is_some();
-            let result = result.clone();
-            self.calls.push(Called { cell, code, args, result, tallies, beliefs, fits, full });
+        if self.lane.calls.len() < KEPT {
+            let (cell, full) = (self.cell, recording || link.is_some());
+            self.lane.calls.push(Called { cell, code, args, result, tallies, beliefs, fits, full });
         }
-        Ok(result)
     }
 
     // ---- reuse ----------------------------------------------------------
@@ -868,51 +992,29 @@ impl<'p> Machine<'p> {
     /// simulated populations without a trace, in which each world is entered
     /// once.
     pub fn set_bank(&mut self, bank: &'p Bank<'p>, worlds: usize) {
-        self.reuse = Some(Reuse {
-            bank,
-            worlds,
-            chunk: usize::MAX,
-            links: Vec::new(),
-            couples: Vec::new(),
-            wanting: false,
-            held: Vec::new(),
-            owing: false,
-            loose: Vec::new(),
-            inside: false,
-        });
+        self.reuse =
+            Some(Reuse { bank, worlds, chunk: usize::MAX, links: Vec::new(), couples: Vec::new() });
     }
 
-    /// Between worlds: finds rows for the calls seen so far. Nothing inside a
-    /// world ever waits for storage.
-    fn arrive(&mut self) {
-        let chunk = self.world as usize / CHUNK;
-        if self.reuse.as_ref().is_some_and(|r| r.chunk != chunk) {
-            self.harvest();
-        }
-        let Some(reuse) = &mut self.reuse else { return };
-        reuse.held.clear();
-        reuse.loose.clear();
-        reuse.owing = false;
-        reuse.inside = false;
-        if chunk == reuse.chunk && !reuse.wanting {
+    /// Between worlds: finds rows for the calls seen so far when another chunk
+    /// begins.
+    fn arrive(&mut self, world: i64) {
+        let chunk = world as usize / CHUNK;
+        if self.reuse.as_ref().is_none_or(|r| r.chunk == chunk) {
             return;
         }
-        let moved = chunk != reuse.chunk;
+        self.harvest();
+        let Some(reuse) = &mut self.reuse else { return };
         reuse.chunk = chunk;
-        reuse.wanting = false;
         for link in &mut reuse.links {
-            let steady = !self.program.facts[link.code.index()].random;
-            if link.chunk.is_none() || moved && !steady {
-                let chunk = if steady { 0 } else { chunk };
-                link.chunk = Some(reuse.bank.chunk(&link.vector, chunk, reuse.worlds));
+            if self.program.facts[link.code.index()].random {
+                link.chunk = reuse.bank.chunk(&link.vector, chunk, reuse.worlds);
             }
         }
         for couple in &mut reuse.couples {
-            if couple.pairs.is_none() || moved {
-                let (a, b) = couple.ends;
-                let (a, b) = (&reuse.links[a].vector, &reuse.links[b].vector);
-                couple.pairs = Some(reuse.bank.pairs(a, b, chunk, reuse.worlds));
-            }
+            let (a, b) = couple.ends;
+            let (a, b) = (&reuse.links[a].vector, &reuse.links[b].vector);
+            couple.pairs = reuse.bank.pairs(a, b, chunk, reuse.worlds);
         }
     }
 
@@ -933,16 +1035,10 @@ impl<'p> Machine<'p> {
         }
     }
 
-    fn inside(&mut self, inside: bool) {
-        if let Some(reuse) = &mut self.reuse {
-            reuse.inside = inside;
-        }
-    }
-
     /// The link of an outermost recordable call.
     fn link(&mut self, code: CodeId, base: usize) -> Option<usize> {
         let reuse = self.reuse.as_mut()?;
-        if reuse.inside
+        if self.lane.inside
             || !reuse.bank.wants(reuse.chunk)
             || !self.program.facts[code.index()].recordable()
         {
@@ -961,12 +1057,13 @@ impl<'p> Machine<'p> {
             return None;
         }
         let vector = reuse.bank.vector(code, args, &self.scales)?;
-        reuse.wanting = true;
+        let chunk = if self.program.facts[code.index()].random { reuse.chunk } else { 0 };
+        let chunk = reuse.bank.chunk(&vector, chunk, reuse.worlds);
         reuse.links.push(Link {
             code,
             args: args.to_vec(),
             vector,
-            chunk: None,
+            chunk,
             fresh: Vec::new(),
             steady: None,
             announced: Vec::new(),
@@ -977,64 +1074,57 @@ impl<'p> Machine<'p> {
     /// The row of a call in this world, if using it here is sound.
     fn answer(&mut self, link: usize) -> Option<Row> {
         let steady = !self.program.facts[self.reuse.as_ref()?.links[link].code.index()].random;
-        let at = if steady { 0 } else { self.world as usize % CHUNK };
+        let at = if steady { 0 } else { self.lane.world as usize % CHUNK };
         let reuse = self.reuse.as_mut()?;
         let own = &reuse.links[link];
-        let stored = own.chunk.as_ref().and_then(|rows| rows.get(at)?.as_ref());
+        let stored = own.chunk.get(at).and_then(Option::as_ref);
         let row = stored.or(own.steady.as_ref())?.clone();
         let facts = &self.program.facts;
         let code = own.code;
-        if reuse.loose.iter().any(|(family, cell)| {
+        if self.lane.loose.iter().any(|(family, cell)| {
             *cell == self.cell && facts[code.index()].families.contains(family)
         }) {
             return None;
         }
-        for other in reuse.held.iter().filter(|h| h.cell == self.cell && h.link != link) {
+        for other in self.lane.held.iter().filter(|h| h.cell == self.cell && h.link != link) {
             if !facts[reuse.links[other.link].code.index()].meets(&facts[code.index()]) {
                 continue;
             }
-            let ends = (other.link.min(link), other.link.max(link));
-            let couple = reuse.couples.iter().find(|c| c.ends == ends);
-            let pairs = couple.and_then(|c| c.pairs.as_ref())?;
-            let at = self.world as usize % CHUNK;
+            let couple = reuse.couple(other.link, link);
+            let pairs = &reuse.couples[couple].pairs;
+            let at = self.lane.world as usize % CHUNK;
             if pairs[at / 64] >> (at % 64) & 1 == 0 {
                 return None;
             }
         }
         let owed = !facts[code.index()].families.is_empty();
-        reuse.held.push(Held { link, cell: self.cell, owed });
-        reuse.owing |= owed;
+        self.lane.held.push(Held { link, cell: self.cell, owed });
+        self.lane.owing |= owed;
         Some(row)
     }
 
     /// Notes that a call has really run here, next to every other held call.
     fn record(&mut self, link: usize, row: impl FnOnce() -> Row) {
-        let (world, cell) = (self.world as usize, self.cell);
+        let (world, cell) = (self.lane.world as usize, self.cell);
         let Some(reuse) = &mut self.reuse else { return };
         let facts = &self.program.facts;
         let code = reuse.links[link].code;
-        for other in reuse.held.iter().filter(|h| h.cell == cell && h.link != link) {
+        for other in self.lane.held.iter().filter(|h| h.cell == cell && h.link != link) {
             if !facts[reuse.links[other.link].code.index()].meets(&facts[code.index()]) {
                 continue;
             }
-            let ends = (other.link.min(link), other.link.max(link));
-            let place = reuse.couples.iter().position(|c| c.ends == ends).unwrap_or_else(|| {
-                reuse.wanting = true;
-                reuse.couples.push(Couple { ends, pairs: None, fresh: Vec::new() });
-                reuse.couples.len() - 1
-            });
+            let place = reuse.couple(other.link, link);
             let couple = &mut reuse.couples[place];
             if couple.fresh.last() != Some(&world) {
                 couple.fresh.push(world);
             }
         }
-        reuse.held.push(Held { link, cell, owed: false });
+        self.lane.held.push(Held { link, cell, owed: false });
         let steady = !facts[code.index()].random;
         let (at, chunk) = if steady { (0, 0) } else { (world, world / CHUNK) };
         let own = &mut reuse.links[link];
-        let known =
-            own.chunk.as_ref().is_some_and(|c| c.get(at % CHUNK).is_some_and(Option::is_some))
-                || own.fresh.last().is_some_and(|(last, _)| *last == at);
+        let known = own.chunk.get(at % CHUNK).is_some_and(Option::is_some)
+            || own.fresh.iter().rev().take(LANES).any(|(known, _)| *known == at);
         if !known {
             let row = row();
             if reuse.bank.admit(chunk, &row) {
@@ -1054,7 +1144,7 @@ impl<'p> Machine<'p> {
         let Some(reuse) = &mut self.reuse else { return Ok(()) };
         let announced = &mut reuse.links[link].announced;
         if announced.iter().any(|(known, at)| *at == cell && Arc::ptr_eq(known, fit)) {
-            self.fitted.push(fit.clone());
+            self.lane.fitted.push(fit.clone());
             return Ok(());
         }
         if announced.len() == KEPT {
@@ -1068,39 +1158,39 @@ impl<'p> Machine<'p> {
     /// Called before every draw that has a family. Answered calls that could
     /// have read the same address make their draws first, in order.
     fn touch(&mut self, family: u32) -> Run<()> {
-        let Some(reuse) = &mut self.reuse else { return Ok(()) };
-        if !reuse.inside && !reuse.loose.contains(&(family, self.cell)) {
-            reuse.loose.push((family, self.cell));
+        let Some(reuse) = &self.reuse else { return Ok(()) };
+        if !self.lane.inside && !self.lane.loose.contains(&(family, self.cell)) {
+            self.lane.loose.push((family, self.cell));
         }
-        if !reuse.owing {
+        if !self.lane.owing {
             return Ok(());
         }
         let facts = &self.program.facts;
         let meets = |held: &Held| {
             held.owed && facts[reuse.links[held.link].code.index()].families.contains(&family)
         };
-        if reuse.held.iter().any(meets) { self.repay() } else { Ok(()) }
+        if self.lane.held.iter().any(meets) { self.repay() } else { Ok(()) }
     }
 
     fn repay(&mut self) -> Run<()> {
-        let Some(reuse) = &mut self.reuse else { return Ok(()) };
-        reuse.owing = false;
-        let inside = std::mem::replace(&mut reuse.inside, true);
-        let owed: Vec<(usize, u32)> = reuse
+        self.lane.owing = false;
+        let inside = std::mem::replace(&mut self.lane.inside, true);
+        let owed: Vec<(usize, u32)> = self
+            .lane
             .held
             .iter_mut()
             .filter_map(|h| std::mem::take(&mut h.owed).then_some((h.link, h.cell)))
             .collect();
         // The call ran under another cell perhaps, and nobody watches this.
-        let watch = self.watch.take();
-        let beliefs = self.beliefs.take();
-        let fitted = self.fitted.len();
+        let watch = self.lane.watch.take();
+        let beliefs = self.lane.beliefs.take();
+        let fitted = self.lane.fitted.len();
         // They would answer from what the calls gave.
-        let calls = std::mem::take(&mut self.calls);
-        let (scope, cell) = (self.scope, self.cell);
+        let calls = std::mem::take(&mut self.lane.calls);
+        let (scope, cell) = (self.lane.scope, self.cell);
         let chosen = self.chosen.clone();
         for (link, cell) in owed {
-            self.new_scope();
+            self.lane.new_scope();
             self.cell = cell;
             if let Some((then, _)) = self.cells.iter().find(|(_, number)| **number == cell) {
                 self.chosen.clone_from(then);
@@ -1110,14 +1200,14 @@ impl<'p> Machine<'p> {
             let (code, args) = (own.code, own.args.clone());
             self.call(code, &args)?;
         }
-        self.watch = watch;
-        self.beliefs = beliefs;
-        self.fitted.truncate(fitted);
-        self.calls = calls;
-        self.scope = scope;
+        self.lane.watch = watch;
+        self.lane.beliefs = beliefs;
+        self.lane.fitted.truncate(fitted);
+        self.lane.calls = calls;
+        self.lane.scope = scope;
         self.cell = cell;
         self.chosen = chosen;
-        self.inside(inside);
+        self.lane.inside = inside;
         Ok(())
     }
 
@@ -1382,7 +1472,7 @@ impl<'p> Machine<'p> {
                     Val::Bool(true) => Num::ONE,
                     Val::Bool(false) => Num::ZERO,
                     Val::Num(value) if value.order(Num::ZERO).is_ge() => {
-                        self.scored = true;
+                        self.lane.scored = true;
                         value
                     }
                     Val::Num(_) => {
@@ -1391,16 +1481,16 @@ impl<'p> Machine<'p> {
                     _ => return Err(broken("an observation of something else")),
                 };
                 let domain = Domain::Open;
-                self.weight = arithmetic(Binary::Mul, self.weight, factor, domain, mode)?;
-                if !self.observed.contains(site) {
-                    self.observed.push(*site);
+                self.lane.weight = arithmetic(Binary::Mul, self.lane.weight, factor, domain, mode)?;
+                if !self.lane.observed.contains(site) {
+                    self.lane.observed.push(*site);
                 }
                 Val::Unit
             }
             Op::Act(policy, _) => {
                 let view = self.pop()?;
                 self.pop()?;
-                if self.acted.is_some() {
+                if self.lane.acted.is_some() {
                     let message = "A policy acted twice in one world.";
                     return Err(Fault::new(Code::EPolicy, Phase::Infer, message));
                 }
@@ -1408,7 +1498,7 @@ impl<'p> Machine<'p> {
                     Role::Natural => self.natural(*policy, view.clone())?,
                     Role::Act(plan) | Role::Everywhere(plan) => self.follow(&plan, &view)?,
                 };
-                self.acted = Some((*policy, view, action.clone()));
+                self.lane.acted = Some((*policy, view, action.clone()));
                 action
             }
             Op::Shadow(policy, _) => {
@@ -1499,7 +1589,7 @@ impl<'p> Machine<'p> {
             }
             Op::Assert => {
                 let holds = self.truth()?;
-                self.verdict = Some(if holds {
+                self.lane.verdict = Some(if holds {
                     Verdict::Holds
                 } else {
                     Verdict::Fails { actual: Val::Bool(false), expected: None }
@@ -1509,7 +1599,7 @@ impl<'p> Machine<'p> {
             Op::AssertEq(expected) => {
                 let actual = self.pop()?;
                 let expected = self.constants[expected.index()].clone();
-                self.verdict = Some(if actual == expected {
+                self.lane.verdict = Some(if actual == expected {
                     Verdict::Holds
                 } else {
                     Verdict::Fails { actual, expected: Some(expected) }
@@ -1526,16 +1616,16 @@ impl<'p> Machine<'p> {
                 let tolerance = operand(self, tolerance)?;
                 let target = operand(self, target)?;
                 let actual = self.number()?;
-                self.verdict = Some(Verdict::Within { actual, target, tolerance });
+                self.lane.verdict = Some(Verdict::Within { actual, target, tolerance });
                 return Ok(());
             }
             Op::Vacuous => {
-                self.verdict = Some(Verdict::Skipped);
+                self.lane.verdict = Some(Verdict::Skipped);
                 return Ok(());
             }
         };
-        if self.watch.is_some() {
-            self.tally(op, &result);
+        if self.lane.watch.is_some() {
+            self.lane.tally(op, &result);
         }
         self.stack.push(result);
         Ok(())
@@ -1562,7 +1652,7 @@ impl<'p> Machine<'p> {
         let cell = self.cell;
         let used = FitUse { site, family, prior, variance, log };
         if let Some(known) = self.fits.iter().find(|k| k.cell == cell && k.used.alike(&used)) {
-            self.fitted.push(known.used.clone());
+            self.lane.fitted.push(known.used.clone());
             return Ok(known.posterior.clone());
         }
         let FitUse { prior, log, .. } = &used;
@@ -1577,7 +1667,7 @@ impl<'p> Machine<'p> {
         let posterior = Val::Law(self.engine.fit(fit)?);
         const KEPT: usize = 64;
         let used = Arc::new(used);
-        self.fitted.push(used.clone());
+        self.lane.fitted.push(used.clone());
         if self.fits.len() < KEPT {
             self.fits.push(Known { used, cell, posterior: posterior.clone() });
         }
@@ -1600,7 +1690,7 @@ impl<'p> Machine<'p> {
 
     /// Starts an address. `reserved` is a prefix no module path can have.
     fn locate(&mut self, stage: &str, reserved: &str, name: &str) {
-        self.stream.begin(self.inputs.seed, stage, self.world, reserved, name);
+        self.stream.begin(self.inputs.seed, stage, self.lane.world, reserved, name);
     }
 
     fn key(&mut self, key: &Val, site: SiteId) -> Run<()> {
@@ -1616,12 +1706,12 @@ impl<'p> Machine<'p> {
         site: Option<SiteId>,
         group: Option<Group>,
     ) -> Run<Val> {
-        let address = self.stream.seal().0;
-        let (cell, scope) = (self.cell, self.scope);
+        let address = self.stream.seal_from(&self.shared.digests, self.shared.at).0;
+        let (cell, scope) = (self.cell, self.lane.scope);
         let alike = |law: &Arc<Dist>, known: &Draw| {
             (Arc::ptr_eq(&known.law, law) || known.law == *law) && known.release == release
         };
-        if let Some(entry) = self.memo.get_mut(&address) {
+        if let Some(entry) = self.lane.memo.get_mut(&address) {
             let found = if let Some(known) = entry.iter_mut().find(|d| d.cells.has(cell)) {
                 if !alike(&law, known) {
                     return Err(clash(address, known, law));
@@ -1656,7 +1746,7 @@ impl<'p> Machine<'p> {
     }
 
     fn remember(&mut self, address: [u8; 32], draw: Draw) {
-        match self.memo.entry(address) {
+        match self.lane.memo.entry(address) {
             Entry::Occupied(entry) => entry.into_mut().rest.push(draw),
             Entry::Vacant(entry) => {
                 entry.insert(Uses { first: draw, rest: Vec::new() });
@@ -1665,7 +1755,7 @@ impl<'p> Machine<'p> {
     }
 
     fn believed(&mut self, group: Option<Group>, address: &[u8; 32], result: &Val) {
-        let (Some(kept), Some(group)) = (&mut self.beliefs, group) else { return };
+        let (Some(kept), Some(group)) = (&mut self.lane.beliefs, group) else { return };
         let value = match result {
             Val::Num(value) => Some(value.to_f64()),
             Val::Bool(value) => Some(f64::from(u8::from(*value))),
@@ -1741,9 +1831,9 @@ impl<'p> Machine<'p> {
             Fault::new(Code::EBudget, Phase::Vm, "The probability of a branch outgrew 128 bits.")
                 .context("limit", "2^127")
         };
-        let address = self.stream.seal().0;
+        let address = self.stream.seal_from(&self.shared.digests, self.shared.at).0;
         let cell = self.cell;
-        let entry = self.memo.get(&address);
+        let entry = self.lane.memo.get(&address);
         let used = entry.and_then(|e| e.iter().find(|d| d.cells.has(cell)));
         if let Some(known) = used.filter(|d| d.release != release) {
             let message = "One draw address was used with two release dates in one world.";
@@ -1785,12 +1875,12 @@ impl<'p> Machine<'p> {
         let (value, _, a, b) = parts.swap_remove(index);
         self.note(&address, &law, &value);
         let ends = Val::Product(Arc::from([Val::Num(Num::Rat(a)), Val::Num(Num::Rat(b))]));
-        let scope = self.scope;
+        let scope = self.lane.scope;
         let unused = |law| {
             let cells = Cells::of(cell);
             Draw { law, release, result: Val::Unit, cells, site: Some(site), scope }
         };
-        match self.memo.get_mut(&address) {
+        match self.lane.memo.get_mut(&address) {
             Some(entry) => {
                 entry.first.result = ends;
                 let same = entry.iter_mut().find(|d| d.release == release);
@@ -1833,7 +1923,7 @@ impl<'p> Machine<'p> {
                 .context("limit", LONGEST)
                 .context("usage", wanted));
         }
-        let found = self.paths.iter().position(|p| {
+        let found = self.lane.paths.iter().position(|p| {
             p.start == start && p.persistence == persistence && p.namespace == own && p.key == key
         });
         let index = if let Some(index) = found {
@@ -1844,12 +1934,12 @@ impl<'p> Machine<'p> {
             self.key(&key, site)?;
             let prefix = rng::ar1_prefix(
                 self.inputs.seed,
-                self.world,
+                self.lane.world,
                 namespace,
                 self.stream.buffer(),
                 start,
             );
-            self.paths.push(Path {
+            self.lane.paths.push(Path {
                 namespace: own,
                 key,
                 start,
@@ -1858,9 +1948,9 @@ impl<'p> Machine<'p> {
                 words: rng::Words::at(&prefix, 0),
                 trace_prefix: self.trace.is_some().then_some(prefix),
             });
-            self.paths.len() - 1
+            self.lane.paths.len() - 1
         };
-        let path = &mut self.paths[index];
+        let path = &mut self.lane.paths[index];
         if let Some(value) = path.values.get(wanted) {
             return Ok(*value);
         }

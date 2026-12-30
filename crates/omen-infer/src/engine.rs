@@ -8,8 +8,8 @@ use omen_mir::{CodeId, ComparisonId, Law, Reducer, SiteId};
 use omen_types::Rational;
 use omen_vm::codec::{self, Reader};
 use omen_vm::{
-    Bank, Belief, Closure, Dist, Fault, Fit, Inputs, Kind, LEAF_LIMIT, Machine, Mode, Num, Program,
-    Query, Run, Scales, Spot, Tally, Val, laws,
+    Bank, Belief, Closure, Dist, Fault, Fit, Inputs, Kind, LANES, LEAF_LIMIT, Machine, Mode, Num,
+    Program, Query, Run, Scales, Soa64, Spot, Stop, Tally, Val, WorldExecutor, each, laws,
 };
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -93,8 +93,21 @@ pub struct Engine<'p> {
     pub rises: Mutex<Vec<f64>>,
     /// Values by site and world, when a graph wants them.
     pub watch: Option<Mutex<Watched>>,
+    pub means: Means<'p>,
+}
+
+/// How to run worlds, which changes no answer.
+#[derive(Clone, Copy)]
+pub struct Means<'p> {
     /// Rows of repeatable calls, for simulations.
     pub bank: Option<&'p Bank<'p>>,
+    pub executor: &'p dyn WorldExecutor,
+}
+
+impl Default for Means<'_> {
+    fn default() -> Self {
+        Means { bank: None, executor: &Soa64 }
+    }
 }
 
 /// What each site produced, by world.
@@ -256,12 +269,12 @@ impl<'p> Engine<'p> {
         shared: &'p Shared,
     ) -> Engine<'p> {
         let rises = Mutex::default();
-        Engine { program, inputs, worlds, shared, counts: None, rises, watch: None, bank: None }
+        let means = Means::default();
+        Engine { program, inputs, worlds, shared, counts: None, rises, watch: None, means }
     }
 
-    /// Reuses results from the bank, which changes no answer.
-    pub fn with(mut self, bank: Option<&'p Bank<'p>>) -> Engine<'p> {
-        self.bank = bank;
+    pub fn with(mut self, means: Means<'p>) -> Engine<'p> {
+        self.means = means;
         self
     }
 
@@ -303,11 +316,14 @@ impl<'p> Engine<'p> {
 
     /// Runs `body` once per world and cell. In simulation one world visits every
     /// cell with the same draws. An exact root visits every branch of each cell.
+    /// `wide` does the same as `body` for the worlds of a mask, and gives their
+    /// results in order.
     pub fn population<T: Send>(
         &self,
         cells: &[Scenario],
         setup: &Setup,
         body: impl Fn(&mut Machine<'_>, usize) -> Run<T> + Sync,
+        wide: impl Fn(&mut Machine<'_>, usize, u64) -> Result<Vec<T>, Stop> + Sync,
     ) -> Run<Vec<Worlds<T>>> {
         let prepare = || {
             let mut machine = self.machine();
@@ -348,16 +364,48 @@ impl<'p> Engine<'p> {
             }
             return Ok(all);
         }
-        let parts = parallel(self.worlds as usize, WORLD_GRAIN, |from, to| -> Run<Part<T>> {
+        let count = self.worlds as usize;
+        let blocks = count.div_ceil(LANES);
+        let parts = parallel(blocks, WORLD_GRAIN / LANES, |from, to| -> Run<Part<T>> {
+            let (from, to) = (from * LANES, (to * LANES).min(count));
             let mut machine = prepare();
-            if let Some(bank) = self.bank.filter(|bank| bank.serves(self.inputs)) {
+            if let Some(bank) = self.means.bank.filter(|bank| bank.serves(self.inputs)) {
                 machine.set_bank(bank, self.worlds as usize);
             }
             let mut items: Vec<Vec<T>> =
                 cells.iter().map(|_| Vec::with_capacity(to - from)).collect();
             let mut evidence: Vec<Evidence> = cells.iter().map(|_| Evidence::default()).collect();
             let mut watched = Vec::new();
-            for world in from..to {
+            let mut together = self.means.executor.width() > 1;
+            // Worlds before this one have to run alone.
+            let mut alone = from;
+            let mut next = from;
+            while next < to {
+                let size = (to - next).min(LANES);
+                if together && size > 1 && next >= alone {
+                    let group = self.group(&mut machine, cells, next, size, &wide);
+                    self.means.executor.ran(size, group.as_ref().map(|_| ()).map_err(|s| *s));
+                    match group {
+                        Ok((rows, met, seen)) => {
+                            for (all, rows) in items.iter_mut().zip(rows) {
+                                all.extend(rows);
+                            }
+                            for (all, met) in evidence.iter_mut().zip(met) {
+                                all.scored |= met.scored;
+                                all.merge(&met.sites);
+                            }
+                            watched.extend(seen);
+                            next += size;
+                            continue;
+                        }
+                        // The next group would meet the same instruction.
+                        Err(Stop::Unfit(_)) => together = false,
+                        Err(Stop::Fault) => {}
+                    }
+                    alone = next + size;
+                }
+                let world = next;
+                next += 1;
                 machine.enter(world as i64);
                 for (index, cell) in cells.iter().enumerate() {
                     machine.set_scenario(cell);
@@ -389,6 +437,37 @@ impl<'p> Engine<'p> {
             }
         }
         Ok(all)
+    }
+
+    /// Runs one block of worlds together, in every cell.
+    fn group<T>(
+        &self,
+        machine: &mut Machine<'_>,
+        cells: &[Scenario],
+        first: usize,
+        size: usize,
+        wide: impl Fn(&mut Machine<'_>, usize, u64) -> Result<Vec<T>, Stop>,
+    ) -> Result<Part<T>, Stop> {
+        let live = machine.enter_lanes(first as i64, size);
+        let (mut items, mut evidence) = (Vec::new(), Vec::new());
+        for (index, cell) in cells.iter().enumerate() {
+            machine.set_scenario(cell);
+            machine.reset_lanes(live);
+            each(live).for_each(|lane| machine.on(lane, Machine::clear_evidence));
+            items.push(wide(machine, index, live)?);
+            let mut met = Evidence::default();
+            each(live).for_each(|lane| machine.on(lane, |machine| met.meet(machine)));
+            evidence.push(met);
+        }
+        let mut watched = Vec::new();
+        if self.watch.is_some() {
+            for lane in each(live) {
+                let seen = |machine: &mut Machine<'_>| machine.watched().to_vec();
+                let world = first + lane;
+                watched.extend(machine.on(lane, seen).into_iter().map(|tally| (world, tally)));
+            }
+        }
+        Ok((items, evidence, watched))
     }
 
     fn keep(&self, watched: Vec<(usize, Tally)>) {
@@ -494,17 +573,30 @@ impl<'p> Engine<'p> {
         }
         let setup = Setup { scales: Some(scales.clone()), beliefs: false };
         let cells = [scenario.clone()];
-        let found = self.population(&cells, &setup, |machine, _| {
-            let value = machine.run(model, &[])?;
-            let pair = match (&value, reducer) {
+        let pair = |value: &Val| -> Run<(Num, Num)> {
+            Ok(match (value, reducer) {
                 (Val::Product(pair), Reducer::Correlation) => (score(&pair[0])?, score(&pair[1])?),
                 (Val::By(parts), Reducer::Never) => {
                     (if parts.1.is_none() { Num::ONE } else { Num::ZERO }, Num::ZERO)
                 }
-                _ => (score(&value)?, Num::ZERO),
-            };
+                _ => (score(value)?, Num::ZERO),
+            })
+        };
+        let body = |machine: &mut Machine<'_>, _: usize| {
+            let value = machine.run(model, &[])?;
+            let pair = pair(&value)?;
             Ok((machine.weight(), pair))
-        })?;
+        };
+        let wide = |machine: &mut Machine<'_>, _: usize, live: u64| {
+            let values = machine.run_lanes(model, &[], live)?;
+            each(live)
+                .map(|lane| {
+                    let pair = pair(&values.lane(lane))?;
+                    Ok((machine.on(lane, |machine| machine.weight()), pair))
+                })
+                .collect()
+        };
+        let found = self.population(&cells, &setup, body, wide)?;
         let mode = self.inputs.mode;
         let mut rows = Rows {
             weights: Column::new(mode),
@@ -622,7 +714,7 @@ impl<'p> Engine<'p> {
         let fitted = match known {
             Some(fitted) => fitted,
             None => {
-                let kept = self.bank.and_then(|bank| bank.fit(fit, self.inputs.mode));
+                let kept = self.means.bank.and_then(|bank| bank.fit(fit, self.inputs.mode));
                 let found = kept.as_ref().and_then(|(store, manifest)| {
                     self.restore(fit, &store.load(Kind::Fit, manifest)?)
                 });

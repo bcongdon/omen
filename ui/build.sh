@@ -5,6 +5,9 @@ set -eu
 ui=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$ui")
 
+# Every browser since early 2023 runs fixed-width SIMD, whose results are those of
+# plain arithmetic. A host without it can build the same crate with no flag.
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128"
 cargo build --manifest-path "$root/Cargo.toml" --target wasm32-unknown-unknown --release -p omen-wasm
 target=${CARGO_TARGET_DIR:-$root/target}
 cp "$target/wasm32-unknown-unknown/release/omen_wasm.wasm" "$ui/omen_wasm.wasm"

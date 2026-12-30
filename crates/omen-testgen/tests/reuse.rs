@@ -57,14 +57,14 @@ fn ask(op: Op, entry: &str, files: &Files, options: &Options, host: &Host<'_>) -
 fn agree(op: Op, entry: &str, files: &Files, worlds: u64) -> Result<usize, String> {
     let options = options(worlds);
     let run = |host: Host<'_>| ask(op, entry, files, &options, &host);
-    let expected = run(Host { store: None, reuse: false });
+    let expected = run(Host { reuse: false, ..Host::default() });
     let same = |what: &str, got: String| match got == expected {
         true => Ok(()),
         false => Err(format!("{entry}, {op:?}, {worlds} worlds, {what}\n{expected}\n{got}")),
     };
     same("in memory", run(Host::default()))?;
     let store = Memory::default();
-    let host = Host { store: Some(&store), reuse: true };
+    let host = Host { store: Some(&store), ..Host::default() };
     same("filling a store", run(host))?;
     same("from a store", run(host))?;
     let split = with_schedule(Schedule { workers: 3, reversed: true }, || run(host));
@@ -178,12 +178,12 @@ fn a_small_population_reads_a_large_one() {
     let source = format!("{TOTAL}\nreport both = total(half) * 2;\n");
     let files = files(&source);
     let store = Memory::default();
-    let host = Host { store: Some(&store), reuse: true };
+    let host = Host { store: Some(&store), ..Host::default() };
     ask(Op::Run, ENTRY, &files, &options(2_100), &host);
     let (kept, before) = (store.kept.lock().unwrap().len(), store.hits(Kind::Rows));
     let small = ask(Op::Run, ENTRY, &files, &options(700), &host);
     assert!(store.hits(Kind::Rows) > before);
     assert_eq!(store.kept.lock().unwrap().len(), kept, "nothing was simulated again");
-    let plain = Host { store: None, reuse: false };
+    let plain = Host { reuse: false, ..Host::default() };
     assert_eq!(small, ask(Op::Run, ENTRY, &files, &options(700), &plain));
 }

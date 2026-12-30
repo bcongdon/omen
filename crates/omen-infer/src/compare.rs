@@ -8,7 +8,9 @@ use crate::engine::{Beliefs, Engine, Evidence, Scenario, Setup, Worlds, not_a_st
 use omen_diag::{Code, Phase};
 use omen_mir::{Comparison, ComparisonId, Layout, Module, Rank, Search, Theory, TypeId};
 use omen_types::{Constraint, Rational, feasible};
-use omen_vm::{Belief, Closure, Fault, Machine, Mode, Num, Plan, Role, Run, Scales, Val};
+use omen_vm::{
+    Belief, Closure, Fault, Machine, Mode, Num, Plan, Role, Run, Scales, Stop, Val, Wide, each,
+};
 use std::sync::Arc;
 
 /// Marks a world that skipped the decision.
@@ -74,6 +76,10 @@ struct Row {
 }
 
 impl Row {
+    fn new(runs: usize) -> Row {
+        Row { runs: Vec::with_capacity(runs), decided: None, beliefs: Vec::new() }
+    }
+
     /// Adds the draws that no earlier candidate read. A draw keeps its value
     /// whatever the action, so one candidate reading it is enough to know it.
     fn read(&mut self, new: &[Belief]) {
@@ -220,9 +226,13 @@ impl Engine<'_> {
             _ => candidates.iter().map(|c| Some(&c.plan)).collect(),
         };
         let setup = Setup { scales: Some(scales.clone()), beliefs: true };
-        let found = self.population(&cells, &setup, |machine, _| {
-            let mut row =
-                Row { runs: Vec::with_capacity(plans.len()), decided: None, beliefs: Vec::new() };
+        let role = |plan: Option<&Plan>| match (plan, theory) {
+            (Some(plan), Theory::Fdt) => Role::Everywhere(plan.clone()),
+            (Some(plan), _) => Role::Act(plan.clone()),
+            (None, _) => Role::Natural,
+        };
+        let body = |machine: &mut Machine<'_>, _: usize| {
+            let mut row = Row::new(plans.len());
             // CDT reruns only for actions not tried yet in this world.
             let mut tried: Vec<(Val, usize)> = Vec::new();
             let mut skipped = false;
@@ -244,12 +254,7 @@ impl Engine<'_> {
                     }
                 }
                 machine.reset();
-                let role = match (plan, theory) {
-                    (Some(plan), Theory::Fdt) => Role::Everywhere(plan.clone()),
-                    (Some(plan), _) => Role::Act(plan.clone()),
-                    (None, _) => Role::Natural,
-                };
-                machine.set_role(comparison.policy, role);
+                machine.set_role(comparison.policy, role(plan));
                 let value = machine.run(model, &[]);
                 machine.set_role(comparison.policy, Role::Natural);
                 let value = score(&value?)?;
@@ -271,7 +276,72 @@ impl Engine<'_> {
                 }
             }
             Ok(row)
-        })?;
+        };
+        // The same for the worlds of a mask, each with its own actions tried.
+        let wide = |machine: &mut Machine<'_>, _: usize, all: u64| -> Result<Vec<Row>, Stop> {
+            let mut rows: Vec<Row> = each(all).map(|_| Row::new(plans.len())).collect();
+            let mut tried: Vec<Vec<(Val, usize)>> = vec![Vec::new(); rows.len()];
+            let mut skipped = 0;
+            for (index, plan) in plans.iter().copied().enumerate() {
+                let mut live = all;
+                if theory == Theory::Cdt && index > 0 {
+                    for lane in each(skipped) {
+                        let run = copy(&rows[lane].runs[0]);
+                        rows[lane].runs.push(run);
+                    }
+                    live &= !skipped;
+                    let decided = each(live).filter(|lane| rows[*lane].decided.is_some());
+                    let decided = decided.fold(0, |all, lane| all | 1 << lane);
+                    if let Some(plan) = plan.filter(|_| decided != 0) {
+                        let view = |lane: usize| match &rows[lane].decided {
+                            Some((view, _)) => view,
+                            None => &Val::Unit,
+                        };
+                        let view = Wide::gather(decided, &view);
+                        let actions = machine.follow_lanes(plan, &view, decided)?;
+                        for lane in each(decided) {
+                            let action = actions.lane(lane);
+                            if let Some((_, from)) = tried[lane].iter().find(|(a, _)| *a == action)
+                            {
+                                let run = copy(&rows[lane].runs[*from]);
+                                rows[lane].runs.push(run);
+                                live &= !(1 << lane);
+                            }
+                        }
+                    }
+                }
+                if live == 0 {
+                    continue;
+                }
+                machine.reset_lanes(live);
+                machine.set_role(comparison.policy, role(plan));
+                let values = machine.run_lanes(model, &[], live);
+                machine.set_role(comparison.policy, Role::Natural);
+                let values = values?;
+                for lane in each(live) {
+                    let row = &mut rows[lane];
+                    let value = score(&values.lane(lane))?;
+                    let (weight, acted) = machine.on(lane, |machine| {
+                        row.read(machine.beliefs());
+                        let acted = machine.acted().map(|(v, a)| (v.clone(), a.clone()));
+                        (machine.weight(), acted)
+                    });
+                    row.runs.push(Outcome { weight, value, reached: acted.is_some() });
+                    match acted {
+                        Some((view, action)) => {
+                            if theory == Theory::Cdt && plans.len() > 1 {
+                                tried[lane].push((action.clone(), index));
+                            }
+                            row.decided.get_or_insert((view, action));
+                        }
+                        None if theory == Theory::Cdt => skipped |= 1 << lane,
+                        None => {}
+                    }
+                }
+            }
+            Ok(rows)
+        };
+        let found = self.population(&cells, &setup, body, wide)?;
         let mut tables = Vec::new();
         for (cell, worlds) in cells.iter().zip(found) {
             tables.push(self.table(comparison, theory, &candidates, cell, worlds, scales)?);

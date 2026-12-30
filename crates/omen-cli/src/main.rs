@@ -4,13 +4,18 @@
 mod args;
 mod files;
 
-use args::{Cache, Command, Format};
+use args::{Backend, Cache, Command, Format};
 use omen_diag::{Code, Diagnostic, Op, Phase, Response, SourceMap, guide, render_human_all};
-use omen_infer::{Host, Store, human, report::RunReport, snapshot::parse_strict};
+use omen_infer::{
+    Host, Scalar, Soa64, Stop, Store, WorldExecutor, human, report::RunReport,
+    snapshot::parse_strict,
+};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::ExitCode;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, PoisonError};
 
 fn main() -> ExitCode {
     let raw: Vec<String> =
@@ -94,8 +99,8 @@ fn run(raw: &[String]) -> (Response, SourceMap) {
                 SourceMap::from_files(&project.files),
             ),
         },
-        Ok(Command::Simulate { op, entry, options, data, cache }) => {
-            simulate(op, &entry, &options, data.as_deref(), &cache)
+        Ok(Command::Simulate { op, entry, options, data, cache, backend }) => {
+            simulate(op, &entry, &options, data.as_deref(), &cache, backend)
         }
         Ok(Command::Check { entry }) => match files::with_imports(&entry) {
             Err(diagnostic) => (Response::new(Op::Check, vec![*diagnostic], None), none),
@@ -113,6 +118,7 @@ fn simulate(
     options: &omen_infer::Options,
     data: Option<&str>,
     cache: &Cache,
+    backend: Backend,
 ) -> (Response, SourceMap) {
     let loaded = files::with_imports(entry)
         .and_then(|project| Ok((project, data.map(snapshot).transpose()?.unwrap_or_default())));
@@ -127,11 +133,71 @@ fn simulate(
         Op::Test => omen_infer::respond_test_on,
         _ => omen_infer::respond_xray_on,
     };
+    let executor = Counted::of(backend);
     let response = kept(cache, |store| {
-        let host = Host { store, ..Host::default() };
+        let host = Host { store, executor: &executor, ..Host::default() };
         respond(&project.entry, &project.files, options, &data, &host)
     });
+    if std::env::var_os("OMEN_BACKEND_LOG").is_some() {
+        let _ = writeln!(std::io::stderr(), "omen: backend: {executor}");
+    }
     (response, SourceMap::from_files(&project.files))
+}
+
+/// An executor and how its groups of worlds went.
+struct Counted {
+    inner: Box<dyn WorldExecutor>,
+    together: AtomicU64,
+    faults: AtomicU64,
+    unfit: Mutex<BTreeMap<&'static str, u64>>,
+}
+
+impl Counted {
+    fn of(backend: Backend) -> Counted {
+        let inner: Box<dyn WorldExecutor> = match backend {
+            Backend::Scalar => Box::new(Scalar),
+            Backend::Soa => Box::new(Soa64),
+            Backend::Jit => {
+                let _ =
+                    writeln!(std::io::stderr(), "omen: running without a JIT: this build has none");
+                Box::new(Soa64)
+            }
+        };
+        let (together, faults) = (AtomicU64::new(0), AtomicU64::new(0));
+        Counted { inner, together, faults, unfit: Mutex::default() }
+    }
+}
+
+impl WorldExecutor for Counted {
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+
+    fn width(&self) -> usize {
+        self.inner.width()
+    }
+
+    fn ran(&self, worlds: usize, outcome: Result<(), Stop>) {
+        let worlds = worlds as u64;
+        match outcome {
+            Ok(()) => self.together.fetch_add(worlds, Relaxed),
+            Err(Stop::Fault) => self.faults.fetch_add(worlds, Relaxed),
+            Err(Stop::Unfit(what)) => {
+                let mut unfit = self.unfit.lock().unwrap_or_else(PoisonError::into_inner);
+                *unfit.entry(what).or_default() += worlds;
+                0
+            }
+        };
+    }
+}
+
+impl std::fmt::Display for Counted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (together, faults) = (self.together.load(Relaxed), self.faults.load(Relaxed));
+        write!(f, "{}, {together} worlds together, {faults} again after a fault", self.name())?;
+        let unfit = self.unfit.lock().unwrap_or_else(PoisonError::into_inner);
+        unfit.iter().try_for_each(|(what, worlds)| write!(f, ", {worlds} again after {what}"))
+    }
 }
 
 /// Runs with the store that the flags ask for. A store that cannot be used is

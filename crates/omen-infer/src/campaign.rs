@@ -1,7 +1,7 @@
 //! Runs checks: every branch of exact ones, sampled worlds of the others.
 
 use crate::analysis::interval;
-use crate::engine::{Engine, REPLICATE_GRAIN, Scenario, Setup, Shared, lock, parallel};
+use crate::engine::{Engine, Means, REPLICATE_GRAIN, Scenario, Setup, Shared, lock, parallel};
 use crate::replay::{Token, differs};
 use crate::report::{CheckRow, Inference};
 use crate::run::{counts, no_scales};
@@ -9,7 +9,7 @@ use crate::session::Session;
 use omen_diag::{Code, Diagnostic, Phase};
 use omen_hir::hir;
 use omen_mir::{CodeId, Root, RootKind};
-use omen_vm::{Bank, Inputs, Mode, Num, Run, Val, Verdict};
+use omen_vm::{Inputs, Machine, Mode, Num, Run, Val, Verdict, each};
 
 /// Bootstrap replicates behind the interval of an estimate.
 const REPLICATES: usize = 2_000;
@@ -23,7 +23,7 @@ pub struct Campaign {
 
 /// Runs every check of the entry file, in order. The compiler has already
 /// confirmed the reject blocks.
-pub fn all(session: &Session, bank: Option<&Bank<'_>>) -> Campaign {
+pub fn all(session: &Session, means: Means<'_>) -> Campaign {
     let mut campaign = Campaign::default();
     for root in &session.compiled.typed.program.roots {
         match root.kind {
@@ -39,7 +39,7 @@ pub fn all(session: &Session, bank: Option<&Bank<'_>>) -> Campaign {
                 violations: 0,
                 replay: None,
             }),
-            hir::RootKind::Check(_) => campaign.check(session, &root.id, None, bank),
+            hir::RootKind::Check(_) => campaign.check(session, &root.id, None, means),
             hir::RootKind::Report { .. } => {}
         }
     }
@@ -53,7 +53,7 @@ pub fn all(session: &Session, bank: Option<&Bank<'_>>) -> Campaign {
 pub fn replay(
     session: &Session,
     token: &Token,
-    bank: Option<&Bank<'_>>,
+    means: Means<'_>,
 ) -> Result<Campaign, Box<Diagnostic>> {
     token.matches(session)?;
     let mut campaign = Campaign::default();
@@ -62,7 +62,7 @@ pub fn replay(
         return Err(differs("root", &token.root, "none").expect_err("no check has this name"));
     };
     differs("mode", &token.mode, mode_name(root.kind))?;
-    campaign.check(session, &token.root, Some(token), bank);
+    campaign.check(session, &token.root, Some(token), means);
     let row = campaign.rows.first();
     let now = row.and_then(|r| r.replay.as_deref()).map(Token::decode).transpose()?;
     let Some(now) = now else {
@@ -119,20 +119,14 @@ struct Judgment {
 }
 
 impl Campaign {
-    fn check(
-        &mut self,
-        session: &Session,
-        id: &str,
-        only: Option<&Token>,
-        bank: Option<&Bank<'_>>,
-    ) {
+    fn check(&mut self, session: &Session, id: &str, only: Option<&Token>, means: Means<'_>) {
         let program = &session.program;
         let Some(root) = program.module.roots.iter().find(|r| r.id == id) else { return };
         let exact = root.kind == RootKind::Exact;
         let mode = if exact { Mode::Exact } else { Mode::Sampled };
         let inputs = Inputs { mode, ..session.inputs.clone() };
         let shared = Shared::default();
-        let engine = Engine::new(program, &inputs, session.settings.worlds, &shared).with(bank);
+        let engine = Engine::new(program, &inputs, session.settings.worlds, &shared).with(means);
         let facts = &program.facts[root.code.index()];
         let open = vec![None; program.module.axes.len()];
         let mut cells = engine.cells(facts.axes.iter().copied(), &open);
@@ -241,10 +235,16 @@ impl Trial<'_> {
             return Ok(count);
         }
         let cells = [self.cell.clone()];
-        let found = self.engine.population(&cells, &Setup::default(), |machine, _| {
+        let body = |machine: &mut Machine<'_>, _: usize| {
             machine.call(self.code, &[])?;
             Ok((machine.weight(), machine.take_verdict()))
-        })?;
+        };
+        let wide = |machine: &mut Machine<'_>, _: usize, live: u64| {
+            machine.call_lanes(self.code, &[], live)?;
+            let judged = |machine: &mut Machine<'_>| (machine.weight(), machine.take_verdict());
+            Ok(each(live).map(|lane| machine.on(lane, judged)).collect())
+        };
+        let found = self.engine.population(&cells, &Setup::default(), body, wide)?;
         for worlds in found {
             for (world, (weight, verdict)) in worlds.items.into_iter().enumerate() {
                 add(world, weight, verdict);
@@ -378,8 +378,8 @@ impl Trial<'_> {
         let seed = self.engine.inputs.seed;
         let replicate = |index: usize| -> Run<Vec<f64>> {
             let engine = self.engine;
-            let mut engine =
-                Engine::new(engine.program, engine.inputs, worlds, engine.shared).with(engine.bank);
+            let mut engine = Engine::new(engine.program, engine.inputs, worlds, engine.shared)
+                .with(engine.means);
             engine.counts = Some(counts(seed, &self.root.id, index, worlds));
             let (verdict, rises) = once(&engine)?;
             Ok(match verdict {

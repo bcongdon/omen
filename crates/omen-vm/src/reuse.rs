@@ -79,10 +79,13 @@ pub type Chunk = Vec<Option<Row>>;
 /// Worlds of one chunk in which two calls agree on every shared address.
 pub type Pairs = [u64; CHUNK / 64];
 
+#[derive(Default)]
 struct Slot<T> {
     held: Arc<T>,
     /// The store has it, or it came from there.
     stored: bool,
+    /// Whether anyone has looked for it in the store.
+    asked: bool,
     /// Worlds of the largest population that used this chunk.
     span: usize,
 }
@@ -229,8 +232,8 @@ impl<'s> Bank<'s> {
     /// so that they need no memory in between.
     pub fn chunk(&self, vector: &Vector, chunk: usize, worlds: usize) -> Arc<Chunk> {
         let mut chunks = lock(&vector.chunks);
-        if let Some(slot) = chunks.get(&chunk).filter(|slot| !slot.held.is_empty() || !slot.stored)
-        {
+        let known = chunks.get(&chunk).filter(|slot| slot.asked);
+        if let Some(slot) = known.filter(|slot| !slot.held.is_empty() || !slot.stored) {
             return slot.held.clone();
         }
         let found = self.fetch(self.span(vector, worlds, chunk), |count| {
@@ -238,14 +241,21 @@ impl<'s> Bank<'s> {
             let bytes = self.store?.load(Kind::Rows, &manifest)?;
             decode(&bytes, count, &self.names)
         });
-        let stored = found.is_some();
-        let held = Arc::new(found.unwrap_or_default());
-        let kept = if chunk == 0 || !stored { held.clone() } else { Arc::default() };
-        for row in kept.iter().flatten() {
-            self.admit(chunk, row);
+        // Another worker may have added rows before anyone looked.
+        let slot = chunks.entry(chunk).or_default();
+        slot.asked = true;
+        let Some(found) = found else { return slot.held.clone() };
+        let found = Arc::new(found);
+        let replaced = std::mem::take(&mut slot.held);
+        self.bytes.fetch_sub(replaced.iter().flatten().map(room).sum(), Ordering::Relaxed);
+        slot.stored = true;
+        if chunk == 0 {
+            for row in found.iter().flatten() {
+                self.admit(chunk, row);
+            }
+            slot.held = found.clone();
         }
-        chunks.insert(chunk, Slot { held: kept, stored, span: 0 });
-        held
+        found
     }
 
     /// Rows of a population in a chunk. A call that no world changes has one.
@@ -266,7 +276,7 @@ impl<'s> Bank<'s> {
     pub fn pairs(&self, a: &Vector, b: &Vector, chunk: usize, worlds: usize) -> Arc<Pairs> {
         let (a, b) = if a.id <= b.id { (a, b) } else { (b, a) };
         let mut pairs = lock(&self.pairs);
-        if let Some(slot) = pairs.get(&(a.id, b.id, chunk)) {
+        if let Some(slot) = pairs.get(&(a.id, b.id, chunk)).filter(|slot| slot.asked) {
             return slot.held.clone();
         }
         let found = self.fetch(span(worlds, chunk), |count| {
@@ -276,10 +286,13 @@ impl<'s> Bank<'s> {
             let words: Vec<u64> = words.iter().map(|b| u64::from_le_bytes(*b)).collect();
             words.try_into().ok().filter(|_| rest.is_empty())
         });
-        let stored = found.is_some();
-        let held = Arc::new(found.unwrap_or([0; CHUNK / 64]));
-        pairs.insert((a.id, b.id, chunk), Slot { held: held.clone(), stored, span: 0 });
-        held
+        let slot = pairs.entry((a.id, b.id, chunk)).or_default();
+        slot.asked = true;
+        if let Some(found) = found {
+            slot.held = Arc::new(found);
+            slot.stored = true;
+        }
+        slot.held.clone()
     }
 
     /// Adds rows by world. Rows already there stay.
@@ -287,11 +300,7 @@ impl<'s> Bank<'s> {
         let mut chunks = lock(&vector.chunks);
         for (world, row) in rows {
             let chunk = world / CHUNK;
-            let slot = chunks.entry(chunk).or_insert_with(|| Slot {
-                held: Arc::default(),
-                stored: false,
-                span: 0,
-            });
+            let slot = chunks.entry(chunk).or_default();
             slot.span = slot.span.max(self.span(vector, worlds, chunk));
             let held = Arc::make_mut(&mut slot.held);
             if held.is_empty() {
@@ -331,11 +340,7 @@ impl<'s> Bank<'s> {
         let mut pairs = lock(&self.pairs);
         for world in agreed {
             let chunk = world / CHUNK;
-            let slot = pairs.entry((a.min(b), a.max(b), chunk)).or_insert_with(|| Slot {
-                held: Arc::new([0; CHUNK / 64]),
-                stored: false,
-                span: 0,
-            });
+            let slot = pairs.entry((a.min(b), a.max(b), chunk)).or_default();
             slot.span = slot.span.max(span(worlds, chunk));
             Arc::make_mut(&mut slot.held)[world % CHUNK / 64] |= 1 << (world % 64);
         }

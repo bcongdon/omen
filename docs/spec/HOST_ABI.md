@@ -32,18 +32,19 @@ For a request with asOf 2030-01-01 the following is a snapshot entry. The source
 ~~~text
 omen check ENTRY [--format human|json]
 omen run ENTRY --as-of DATE [--data PATH] [--seed U64] [--worlds N] [--allow-unused-data] [--no-sweeps]
-         [CACHE]
+         [CACHE] [BACKEND]
 omen test ENTRY [--as-of DATE] [--data PATH] [--seed U64] [--worlds N] [--replay TOKEN]
-          [--allow-unused-data] [CACHE]
+          [--allow-unused-data] [CACHE] [BACKEND]
 omen xray ENTRY [--root NAME] [--as-of DATE --worlds N [--no-sweeps]] [--allow-unused-data]
-          [CACHE]
+          [CACHE] [BACKEND]
 omen guide [TOPIC|CODE] [--format human|json]
 omen fmt ENTRY [--check]
 
 CACHE is one of --cache, --cache-dir DIR, --no-cache
+BACKEND is one of --backend scalar|soa|jit, --jit
 ~~~
 
-All accept --format. Run and weighted X-ray require a date. Tests default to 2030-01-01, seed 0, 10000 worlds. Run has the same seed and count defaults. Static X-ray omits simulation and dynamic fields are null. Weighted X-ray also accepts data and seed. Test verifies all checks even when report roots are absent. Check validates schemas and guard obligations without requiring live values. Fmt returns canonical source, --check compares bytes. No implicit writes: only `--cache` (`~/.cache/omen/store.sqlite`) or `--cache-dir DIR` (`DIR/store.sqlite`) keeps results between runs, and `--no-cache` says the default. A store never changes a response. One that cannot be trusted is not used, and the command line says so on stderr. These are native flags without a wire option. Guide without topic gives one screen of commands and a tiny model. Cards include syntax, std, effects, keys, time, policies, testing, host and every registered code. Bundle locally, including WASM.
+All accept --format. Run and weighted X-ray require a date. Tests default to 2030-01-01, seed 0, 10000 worlds. Run has the same seed and count defaults. Static X-ray omits simulation and dynamic fields are null. Weighted X-ray also accepts data and seed. Test verifies all checks even when report roots are absent. Check validates schemas and guard obligations without requiring live values. Fmt returns canonical source, --check compares bytes. No implicit writes: only `--cache` (`~/.cache/omen/store.sqlite`) or `--cache-dir DIR` (`DIR/store.sqlite`) keeps results between runs, and `--no-cache` says the default. A store never changes a response. One that cannot be trusted is not used, and the command line says so on stderr. `--backend` chooses what runs the worlds of a simulation: `scalar` one at a time, which defines every result, `soa` 64 at a time (the default), or `jit`, which adds machine code in a build with the `jit` feature. `--jit` means `--backend jit`. A backend never changes a response, and one that the build lacks gives way to `soa` with a line on stderr. These are native flags without a wire option. Guide without topic gives one screen of commands and a tiny model. Cards include syntax, std, effects, keys, time, policies, testing, host and every registered code. Bundle locally, including WASM.
 
 The WASM adapter exports `alloc(len:u32)->ptr:u32`, `invoke(ptr:u32,len:u32)->u64` and `free(ptr:u32,len:u32)`. Memory is exported. A successful allocation is nonzero. Invoke borrows validated input until return. High 32 bits are response pointer, low 32 length. The caller copies output, reacquires memory views after growth and frees both buffers once. Zero signals allocation failure. Reject invalid ranges, concurrent invocation on one instance and requests over 16 MiB. Use one instance per worker. JSON is UTF-8. Browser wrappers expose check, run, test, xray, guide and fmt as thin calls to invoke.
 

@@ -105,7 +105,7 @@ fn bounded(length: i64, message: &str) -> Run<()> {
         .context("usage", length))
 }
 
-fn transcendental(op: Pure, x: Num, mode: Mode) -> Run<Num> {
+pub(crate) fn transcendental(op: Pure, x: Num, mode: Mode) -> Run<Num> {
     if mode == Mode::Exact {
         return Err(inexact());
     }
@@ -142,7 +142,7 @@ fn whole(op: Pure, x: Num) -> Run<Num> {
 }
 
 /// Nearest integer, ties away from zero.
-fn nearest(x: f64) -> f64 {
+pub(crate) fn nearest(x: f64) -> f64 {
     let low = x.trunc();
     // The difference is exact.
     if (x - low).abs() >= 0.5 { low + 1.0f64.copysign(x) } else { low }

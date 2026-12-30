@@ -1,7 +1,8 @@
 //! A way into the engine for a module that did not come from the compiler.
 
 use crate::{engine, snapshot};
-use omen_vm::{Inputs, Mode, Program};
+use omen_mir::CodeId;
+use omen_vm::{Inputs, LANES, Machine, Mode, Num, Program, Run, Val, codec, each};
 
 /// Runs every root of a verified module for a few worlds, so that fuzzing can
 /// reach the machine and the engine from a decoded module. Faults are expected.
@@ -37,15 +38,42 @@ pub fn execute(module: omen_mir::Module, worlds: u64) {
         let engine = engine::Engine::new(&program, &inputs, worlds, &shared);
         for root in &program.module.roots {
             let mut machine = engine.machine();
+            let mut alone = Vec::new();
             for leaf in 0..worlds {
                 machine.enter(if mode == Mode::Exact { 0 } else { leaf as i64 });
-                if machine.call(root.code, &[]).is_err() {
+                let result = machine.call(root.code, &[]);
+                let failed = result.is_err();
+                alone.push(result.map(|value| (value, machine.weight())));
+                if failed {
                     break;
                 }
                 if mode == Mode::Exact && !machine.tape.advance() {
                     break;
                 }
             }
+            if mode == Mode::Sampled {
+                together(&mut engine.machine(), root.code, &alone);
+            }
         }
     }
+}
+
+/// Runs the same worlds as one group, which either gives what each gave alone
+/// or refuses. It never hides a fault.
+fn together(machine: &mut Machine<'_>, code: CodeId, alone: &[Run<(Val, Num)>]) {
+    let live = machine.enter_lanes(0, alone.len().min(LANES));
+    let Ok(values) = machine.call_lanes(code, &[], live) else { return };
+    for lane in each(live) {
+        let got = (values.lane(lane), machine.on(lane, |machine| machine.weight()));
+        let same = match &alone[lane] {
+            Ok((value, weight)) => alike(value, &got.0) && *weight == got.1,
+            Err(_) => false,
+        };
+        assert!(same, "world {lane} gave {got:?} in a group and {:?} alone", alone[lane]);
+    }
+}
+
+/// Values without a stored form, such as a comparison, have only their text.
+fn alike(a: &Val, b: &Val) -> bool {
+    codec::same(a, b) || !codec::put(a, &mut Vec::new()) && format!("{a:?}") == format!("{b:?}")
 }

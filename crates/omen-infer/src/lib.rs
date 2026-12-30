@@ -23,9 +23,10 @@ pub use engine::{Schedule, with_schedule};
 #[doc(hidden)]
 pub use fuzz::execute;
 
+use engine::Means;
 use omen_diag::{Code, Diagnostic, Op, Phase, Response};
 use omen_mir::{Compiled, RootKind};
-pub use omen_vm::{Kind, Store};
+pub use omen_vm::{Kind, Scalar, Soa64, Stop, Store, WorldExecutor};
 use replay::{Token, differs};
 use session::{Session, Settings};
 use std::collections::BTreeMap;
@@ -60,11 +61,13 @@ pub struct Host<'h> {
     pub store: Option<&'h dyn Store>,
     /// Keeps results of repeatable calls within a run.
     pub reuse: bool,
+    /// Runs the worlds of simulations.
+    pub executor: &'h dyn WorldExecutor,
 }
 
 impl Default for Host<'_> {
     fn default() -> Self {
-        Host { store: None, reuse: true }
+        Host { store: None, reuse: true, executor: &Soa64 }
     }
 }
 
@@ -96,6 +99,7 @@ pub fn respond_run_on(
         Err(diagnostics) => return Response::new(Op::Run, diagnostics, None),
     };
     let bank = session.bank(host);
+    let means = Means { bank: bank.as_ref(), executor: host.executor };
     let mut diagnostics = session.warnings.clone();
     let mut report = run::header(&session);
     let mut graph = None;
@@ -105,7 +109,7 @@ pub fn respond_run_on(
         let marked = session.compiled.typed.program.roots.iter().any(|r| {
             r.id == root.id && matches!(r.kind, omen_hir::hir::RootKind::Report { xray: true })
         });
-        match run::report(&session, root, marked, bank.as_ref()) {
+        match run::report(&session, root, marked, means) {
             Ok(mut found) => {
                 if marked {
                     graph = graph::weigh(&session, &root.id, &found);
@@ -202,9 +206,10 @@ fn test(
     };
     let session = Session::open(entry, files, settings, data, host, checks)?;
     let bank = session.bank(host);
+    let means = Means { bank: bank.as_ref(), executor: host.executor };
     let campaign = match &token {
-        None => campaign::all(&session, bank.as_ref()),
-        Some(token) => campaign::replay(&session, token, bank.as_ref()).map_err(one)?,
+        None => campaign::all(&session, means),
+        Some(token) => campaign::replay(&session, token, means).map_err(one)?,
     };
     if let Some(bank) = &bank {
         bank.publish();
@@ -252,12 +257,13 @@ pub fn respond_xray_on(
         Err(diagnostics) => return Response::new(Op::Xray, diagnostics, None),
     };
     let bank = session.bank(host);
+    let means = Means { bank: bank.as_ref(), executor: host.executor };
     let mut diagnostics = session.warnings.clone();
     let id = session.compiled.report(options.root.as_deref()).map(str::to_string);
     let root = id.ok().and_then(|id| session.program.module.roots.iter().find(|r| r.id == id));
     let mut graph = None;
     if let Some(root) = root {
-        match run::report(&session, root, true, bank.as_ref()) {
+        match run::report(&session, root, true, means) {
             Ok(mut found) => {
                 diagnostics.append(&mut found.warnings);
                 graph = graph::weigh(&session, &root.id, &found);

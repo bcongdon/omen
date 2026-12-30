@@ -680,3 +680,22 @@ fn bad_data_files_are_data_errors() {
         assert_eq!(response["diagnostics"][0]["code"], "E-DATA", "{file}");
     }
 }
+
+/// What runs the worlds is said on stderr when asked, and never in an answer.
+#[test]
+fn backends_answer_alike() {
+    let model = root().join("tests/corpus/offshore_commissioning.omn");
+    let run = |backend: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_omen"));
+        command.args(["test", model.to_str().unwrap(), "--worlds", "200", "--format", "json"]);
+        command.args(backend).env("OMEN_BACKEND_LOG", "1").output().unwrap()
+    };
+    let (plain, scalar) = (run(&[]), run(&["--backend", "scalar"]));
+    let log = |output: &Output| String::from_utf8(output.stderr.clone()).unwrap();
+    assert_eq!(plain.stdout, scalar.stdout);
+    assert!(log(&plain).starts_with("omen: backend: soa, 600 worlds together, 0 again"));
+    assert!(log(&scalar).starts_with("omen: backend: scalar, 0 worlds together, 0 again"));
+    let jit = run(&["--jit"]);
+    assert_eq!(plain.stdout, jit.stdout);
+    assert!(log(&jit).starts_with("omen: running without a JIT"), "{}", log(&jit));
+}

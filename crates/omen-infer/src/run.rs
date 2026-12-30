@@ -4,7 +4,7 @@ use crate::analysis;
 use crate::calc::{mean_error, tied};
 use crate::compare::{Study, theory_name};
 use crate::engine::{
-    Beliefs, Engine, REPLICATE_GRAIN, Scenario, Setup, Shared, Watched, lock, parallel,
+    Beliefs, Engine, Means, REPLICATE_GRAIN, Scenario, Setup, Shared, Watched, lock, parallel,
 };
 use crate::report::*;
 use crate::session::Session;
@@ -13,7 +13,7 @@ use omen_diag::{Code, Diagnostic, Phase};
 use omen_mir::{CodeId, Layout, Root, SourceId, TypeId};
 use omen_types::show_date;
 use omen_vm::rng::{Key, diagnostic_stream};
-use omen_vm::{Bank, Dist, Fault, Mode, Num, Run, Scales, Val, laws};
+use omen_vm::{Dist, Fault, LANES, Machine, Mode, Num, Run, Scales, Val, each, laws};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -62,11 +62,12 @@ pub fn report(
     session: &Session,
     root: &Root,
     watch: bool,
-    bank: Option<&Bank<'_>>,
+    means: Means<'_>,
 ) -> Result<Findings, Box<Diagnostic>> {
     let shared = Shared::default();
     let mut engine =
-        Engine::new(&session.program, &session.inputs, session.settings.worlds, &shared).with(bank);
+        Engine::new(&session.program, &session.inputs, session.settings.worlds, &shared)
+            .with(means);
     engine.watch = watch.then(Default::default);
     let trace = session.compiled.trace(&root.id);
     let id = |s: &SourceId| session.program.module.sources[s.index()].id.clone();
@@ -121,22 +122,44 @@ impl Reporter<'_> {
             return Ok(());
         }
         let setup = Setup { scales: None, beliefs: true };
-        let visit = |machine: &mut omen_vm::Machine<'_>, index: usize| {
+        let visit = |machine: &mut Machine<'_>, index: usize| {
             machine.set_focus(&cells[index]);
             let value = machine.call(code, &[])?;
             pick(value, &cells[index]).ok_or_else(lost)
+        };
+        let chosen = |value: Val, index: usize| pick(value, &cells[index]).ok_or_else(lost);
+        let together = |machine: &mut Machine<'_>, index: usize, live: u64| {
+            machine.set_focus(&cells[index]);
+            machine.call_lanes(code, &[], live)
         };
         if let Some(shape) = trajectory::shape(module, ty) {
             // A path is long, so each world keeps only its numbers.
             let axes: Vec<Axis> = cells.iter().map(|_| Axis::default()).collect();
             let count = self.engine.worlds.saturating_mul(cells.len() as u64);
-            let body = |machine: &mut omen_vm::Machine<'_>, index: usize| {
+            let body = |machine: &mut Machine<'_>, index: usize| {
                 let value = visit(machine, index)?;
                 let weight = machine.weight().to_f64();
                 let walk = if weight > 0.0 { axes[index].read(&value, count)? } else { None };
                 Ok(((weight, walk), machine.beliefs().to_vec()))
             };
-            let found = self.engine.population(&cells, &setup, body);
+            let wide = |machine: &mut Machine<'_>, index: usize, live: u64| {
+                let values = together(machine, index, live)?;
+                let mut rows = Vec::with_capacity(LANES);
+                for lane in each(live) {
+                    let row = machine.on(lane, |machine| {
+                        let weight = machine.weight().to_f64();
+                        let walk = if weight > 0.0 {
+                            axes[index].read(&chosen(values.lane(lane), index)?, count)?
+                        } else {
+                            None
+                        };
+                        Ok::<_, Box<Fault>>(((weight, walk), machine.beliefs().to_vec()))
+                    });
+                    rows.push(row?);
+                }
+                Ok(rows)
+            };
+            let found = self.engine.population(&cells, &setup, body, wide);
             let found = found.map_err(|fault| (fault, Vec::new()))?;
             for ((cell, axis), worlds) in cells.iter().zip(&axes).zip(found) {
                 let stratum = self.engine.stratum(cell);
@@ -152,11 +175,23 @@ impl Reporter<'_> {
             }
             return Ok(());
         }
-        let body = |machine: &mut omen_vm::Machine<'_>, index: usize| {
+        let body = |machine: &mut Machine<'_>, index: usize| {
             let value = visit(machine, index)?;
             Ok((machine.weight().to_f64(), value, machine.beliefs().to_vec()))
         };
-        let found = self.engine.population(&cells, &setup, body);
+        let wide = |machine: &mut Machine<'_>, index: usize, live: u64| {
+            let values = together(machine, index, live)?;
+            let mut rows = Vec::with_capacity(LANES);
+            for lane in each(live) {
+                let value = chosen(values.lane(lane), index)?;
+                let row = |machine: &mut Machine<'_>| {
+                    (machine.weight().to_f64(), value, machine.beliefs().to_vec())
+                };
+                rows.push(machine.on(lane, row));
+            }
+            Ok(rows)
+        };
+        let found = self.engine.population(&cells, &setup, body, wide);
         for (cell, worlds) in cells.iter().zip(found.map_err(|fault| (fault, Vec::new()))?) {
             let stratum = self.engine.stratum(cell);
             let mut sample = Sample { weights: Vec::new(), values: Vec::new() };
@@ -418,7 +453,7 @@ impl Reporter<'_> {
             self.engine.worlds,
             self.engine.shared,
         )
-        .with(self.engine.bank);
+        .with(self.engine.means);
         engine.counts = Some(counts(self.engine.inputs.seed, name, index, self.engine.worlds));
         engine
     }

@@ -472,7 +472,7 @@ fn sweeps(
     let run = |scales: Scales| -> Result<Choice, String> {
         let shared = reporter.engine.shared.for_sweep();
         let engine = Engine::new(&session.program, &session.inputs, worlds, &shared)
-            .with(reporter.engine.bank);
+            .with(reporter.engine.means);
         let fault = |fault: Box<omen_vm::Fault>| fault.code.as_str().to_string();
         let (value, _) = engine.once(code, cell, &scales).map_err(fault)?;
         let value = reporter.inner(value, cell).ok_or_else(|| "E-INTERNAL".to_string())?;

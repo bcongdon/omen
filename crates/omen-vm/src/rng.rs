@@ -3,6 +3,7 @@
 //! A uniform is a pure function of the seed, stage, world, namespace, key and
 //! subcounter, so visitation order, policy and scenario cannot move a draw.
 
+use crate::blake;
 use std::sync::Arc;
 
 /// Forward draws.
@@ -155,6 +156,17 @@ impl Stream {
         self.address
     }
 
+    /// The same with one of the digests found before, if it has it.
+    pub(crate) fn seal_from(&mut self, known: &Digests, lane: usize) -> Address {
+        match known.get(lane, &self.prefix) {
+            Some(digest) => {
+                self.address = Address(digest);
+                self.address
+            }
+            None => self.seal(),
+        }
+    }
+
     /// Moves to another address.
     pub fn reset(&mut self, seed: u64, stage: &str, world: i64, namespace: &str, key: &Key) {
         encode_address(&mut self.prefix, seed, stage, world, namespace, key);
@@ -250,6 +262,71 @@ impl Iterator for Words {
         let word = self.block[self.at..self.at + 8].try_into().expect("eight bytes");
         self.at += 8;
         Some(u64::from_le_bytes(word))
+    }
+}
+
+/// Digests at subcounter zero of the addresses that several worlds are about to
+/// read, found side by side.
+#[derive(Default)]
+pub(crate) struct Digests {
+    /// One hash input after another, each with its subcounter.
+    inputs: Vec<u8>,
+    length: usize,
+    /// The lane of each input.
+    lanes: Vec<usize>,
+    found: Vec<[u8; 32]>,
+}
+
+impl Digests {
+    pub(crate) fn clear(&mut self) {
+        self.inputs.clear();
+        self.lanes.clear();
+        self.found.clear();
+    }
+
+    /// Adds the address that a stream holds. False if it does not fit the rest.
+    pub(crate) fn add(&mut self, lane: usize, stream: &Stream) -> bool {
+        let length = stream.prefix.len() + 8;
+        if self.lanes.is_empty() {
+            self.length = length;
+        }
+        if length != self.length || length > blake::LONGEST {
+            return false;
+        }
+        self.inputs.extend_from_slice(&stream.prefix);
+        self.inputs.extend_from_slice(&[0; 8]);
+        self.lanes.push(lane);
+        true
+    }
+
+    /// Adds the first address for another world.
+    pub(crate) fn again(&mut self, lane: usize, stage: &str, world: i64) {
+        // The domain, the seed, the stage as text and a tag come before it.
+        let at = self.inputs.len() + DOMAIN.len() + 8 + 5 + stage.len() + 1;
+        self.inputs.extend_from_within(..self.length);
+        self.inputs[at..at + 8].copy_from_slice(&world.to_le_bytes());
+        self.lanes.push(lane);
+    }
+
+    pub(crate) fn find(&mut self) {
+        self.found.resize(self.lanes.len(), [0; 32]);
+        let inputs = self.inputs.chunks(self.length.max(1) * blake::WIDTH);
+        for (inputs, found) in inputs.zip(self.found.chunks_mut(blake::WIDTH)) {
+            if found.len() >= blake::WORTH {
+                blake::hash(inputs, self.length, found);
+                continue;
+            }
+            for (input, found) in inputs.chunks(self.length).zip(found) {
+                *found = *blake3::hash(input).as_bytes();
+            }
+        }
+    }
+
+    fn get(&self, lane: usize, prefix: &[u8]) -> Option<[u8; 32]> {
+        let place = self.lanes.binary_search(&lane).ok()?;
+        let input = &self.inputs[place * self.length..(place + 1) * self.length];
+        // Nothing depends on a guess about what a world would read.
+        (input[..self.length - 8] == *prefix).then(|| self.found[place])
     }
 }
 

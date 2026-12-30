@@ -23,7 +23,7 @@ Before changing syntax, typing, semantics, diagnostics, or wire formats, read th
 | `omen-hir` | Module DAG loader, name resolution, stable IDs, surface sugar desugaring | `omen-types` or downstream |
 | `omen-types` | Units, refinements, provenance sets, effect rows, filtration epochs, linearity | `omen-mir` or downstream |
 | `omen-mir` | Typed MIR, policy/shadow links, X-ray DAG extraction, MIR verifier, bytecode lowering | `omen-vm`, `omen-infer`, CLI |
-| `omen-vm` | Portable bytecode VM, per-world arena, deterministic math & keyed BLAKE3 RNG | Host I/O, clock, ambient entropy |
+| `omen-vm` | Portable bytecode VM, one world or 64 lanes at a time, per-world arena, deterministic math & keyed BLAKE3 RNG | Host I/O, clock, ambient entropy |
 | `omen-infer` | Exact rational enumerator, world scheduler, conjugate updates, `CDT`/`EDT`/`FDT` & robust rules, `check` runner | CLI/filesystem I/O |
 | `omen-cache` | Private SQLite store of verified modules, fits and world rows, keyed by content. Native only | `omen-infer`, `omen-wasm` |
 | `omen-cli` | CLI (`check`, `run`, `test`, `xray`, `guide`, `fmt`), file/snapshot loaders | — |

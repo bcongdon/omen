@@ -38,6 +38,9 @@ module path with `/` as `.`, then the name (`offshore_commissioning.Outages`).
 - `--cache` or `--cache-dir DIR` on run, test and xray keeps results between runs in a
   private SQLite file (`~/.cache/omen` or DIR). Answers are the same bytes, sooner after
   an edit. Off by default. Native command line only.
+- `--backend scalar|soa|jit` on run, test and xray picks what runs the worlds: one at a
+  time, 64 at a time (default), or with machine code if the build has it (`--jit`).
+  Answers are the same bytes. Native command line only.
 
 ## ABI omen/0
 

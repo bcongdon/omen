@@ -26,6 +26,7 @@ pub enum Command {
         /// Path of the snapshot array.
         data: Option<String>,
         cache: Cache,
+        backend: Backend,
     },
     Guide {
         topic: Option<String>,
@@ -41,6 +42,15 @@ pub enum Cache {
     /// `~/.cache/omen`.
     Home,
     Dir(String),
+}
+
+/// What runs the worlds of a simulation. The answer is the same.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backend {
+    Scalar,
+    #[default]
+    Soa,
+    Jit,
 }
 
 type Parse<T> = Result<T, Box<Diagnostic>>;
@@ -87,7 +97,7 @@ pub fn parse(raw: &[String]) -> Parse<Command> {
     if raw[1..].iter().any(|a| a == "--help" || a == "-h") {
         return Ok(Command::Guide { topic: None });
     }
-    let Flags { positional, check, simulation, data, cache } = options(&raw[1..], op)?;
+    let Flags { positional, check, simulation, data, cache, backend } = options(&raw[1..], op)?;
     if let Some(extra) = positional.get(1) {
         return Err(Box::new(
             request(format!("`omen {}` takes one argument.", op.as_str()))
@@ -108,7 +118,7 @@ pub fn parse(raw: &[String]) -> Parse<Command> {
         Op::Fmt => Command::Fmt { entry, check },
         Op::Run | Op::Test | Op::Xray => {
             check_options(op, &simulation, data.is_some())?;
-            Command::Simulate { op, entry, options: simulation, data, cache }
+            Command::Simulate { op, entry, options: simulation, data, cache, backend }
         }
         _ => Command::Check { entry },
     })
@@ -122,10 +132,13 @@ struct Flags {
     simulation: omen_infer::Options,
     data: Option<String>,
     cache: Cache,
+    backend: Backend,
 }
 
 /// Flags of every simulation, any one of them.
 const CACHE: [&str; 3] = ["--cache", "--cache-dir", "--no-cache"];
+/// Likewise.
+const BACKEND: [&str; 2] = ["--backend", "--jit"];
 
 /// The flags each command takes, besides `--format`.
 fn flags(op: Op) -> &'static [&'static str] {
@@ -141,6 +154,8 @@ fn flags(op: Op) -> &'static [&'static str] {
             "--cache",
             "--cache-dir",
             "--no-cache",
+            "--backend",
+            "--jit",
         ],
         Op::Test => &[
             "--allow-unused-data",
@@ -152,6 +167,8 @@ fn flags(op: Op) -> &'static [&'static str] {
             "--cache",
             "--cache-dir",
             "--no-cache",
+            "--backend",
+            "--jit",
         ],
         Op::Xray => &[
             "--no-sweeps",
@@ -164,6 +181,8 @@ fn flags(op: Op) -> &'static [&'static str] {
             "--cache",
             "--cache-dir",
             "--no-cache",
+            "--backend",
+            "--jit",
         ],
         Op::Check | Op::Guide => &[],
     }
@@ -190,14 +209,17 @@ fn options(raw: &[String], op: Op) -> Parse<Flags> {
             let d = request(format!("`{name}` is given twice.")).context("flag", name);
             return Err(Box::new(d));
         }
-        if let Some(other) = seen.iter().find(|s| CACHE.contains(s) && CACHE.contains(&name)) {
+        let apart = |s: &&&str| {
+            [&CACHE[..], &BACKEND].iter().any(|flags| flags.contains(s) && flags.contains(&name))
+        };
+        if let Some(other) = seen.iter().find(apart) {
             let d = request(format!("`{other}` and `{name}` contradict each other."));
             return Err(Box::new(d.context("flag", name).context("other", *other)));
         }
         seen.push(name);
         if matches!(
             name,
-            "--no-sweeps" | "--check" | "--allow-unused-data" | "--cache" | "--no-cache"
+            "--no-sweeps" | "--check" | "--allow-unused-data" | "--cache" | "--no-cache" | "--jit"
         ) {
             if inline.is_some() {
                 let d = request(format!("`{name}` takes no value.")).context("flag", name);
@@ -208,6 +230,7 @@ fn options(raw: &[String], op: Op) -> Parse<Flags> {
                 "--no-sweeps" => found.simulation.no_sweeps = true,
                 "--cache" => found.cache = Cache::Home,
                 "--no-cache" => {}
+                "--jit" => found.backend = Backend::Jit,
                 _ => found.simulation.allow_unused_data = true,
             }
             continue;
@@ -236,6 +259,17 @@ fn set(found: &mut Flags, name: &str, value: String) -> Parse<()> {
             return Err(Box::new(d));
         }
         "--cache-dir" => found.cache = Cache::Dir(value),
+        "--backend" => {
+            found.backend = match value.as_str() {
+                "scalar" => Backend::Scalar,
+                "soa" => Backend::Soa,
+                "jit" => Backend::Jit,
+                _ => {
+                    let d = request("`--backend` is `scalar`, `soa` or `jit`.");
+                    return Err(Box::new(d.context("backend", value)));
+                }
+            }
+        }
         "--worlds" => {
             let whole = value.bytes().all(|b| b.is_ascii_digit());
             let Some(worlds) = value.parse().ok().filter(|_| whole) else {
@@ -289,6 +323,7 @@ mod tests {
             options,
             data: data.map(Into::into),
             cache: Cache::Off,
+            backend: Backend::Soa,
         };
         let root = omen_infer::Options { root: Some("choice".into()), ..Default::default() };
         assert_eq!(
@@ -323,6 +358,19 @@ mod tests {
         assert_eq!(cache("test a.omn --no-cache"), Cache::Off);
         assert_eq!(cache("run a.omn --as-of 2030-01-01 --cache"), Cache::Home);
         assert_eq!(cache("xray a.omn --cache-dir d"), Cache::Dir("d".into()));
+    }
+
+    #[test]
+    fn a_backend_is_asked_for() {
+        let backend = |text: &str| match parse(&line(text)).unwrap() {
+            Command::Simulate { backend, .. } => backend,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(backend("test a.omn"), Backend::Soa);
+        assert_eq!(backend("test a.omn --backend soa"), Backend::Soa);
+        assert_eq!(backend("run a.omn --as-of 2030-01-01 --backend=scalar"), Backend::Scalar);
+        assert_eq!(backend("xray a.omn --backend jit"), Backend::Jit);
+        assert_eq!(backend("test a.omn --jit"), Backend::Jit);
     }
 
     #[test]
@@ -363,6 +411,12 @@ mod tests {
             "test a.omn --cache=yes",
             "test a.omn --cache-dir",
             "test a.omn --cache-dir=",
+            "check a.omn --backend soa",
+            "test a.omn --backend",
+            "test a.omn --backend fast",
+            "test a.omn --backend soa --backend soa",
+            "test a.omn --backend soa --jit",
+            "test a.omn --jit=yes",
             "run a.omn --as-of 2030-01-01 --allow-unused-data=yes",
         ] {
             assert_eq!(parse(&line(text)).unwrap_err().code, Code::ERequest, "{text}");

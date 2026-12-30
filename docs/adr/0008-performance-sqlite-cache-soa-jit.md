@@ -4,7 +4,7 @@
 
 ### Status of the parts
 
-§1 landed before this. §2 has landed as below. §3 and §4 have not.
+§1 landed before this. §2 and §3 have landed as below. §4 has not.
 
 **What §2 became.** `omen-vm::reuse` holds rows of repeatable calls in memory for every root and sweep of one invocation, on every host including WASM. `omen-cache` keeps verified modules, fits and rows between native runs. `crates/omen-cli/tests/cache.rs` is the canary: the fee edit finds both schedules, each upstream edit finds none of them. Where it differs from the text below:
 
@@ -17,6 +17,18 @@
 * **Not done:** refusing network filesystems, and Windows, where the store is refused because nothing checks who may read it.
 
 Measured on an M1 with 8 cores, whole process, median of 3 at 10,000 worlds and one run at 100,000: `power_contract_composed` with the fee edited takes 0.20 s against 0.66 s without a store, and 0.68 s against 2.06 s. Filling the store adds about 0.1 s at 10,000. `prediction_market_kelly` and `endowment_trajectory` gain nothing: their time is below the calls that can be kept, or the kept lists outgrow the 64 MB that one invocation may hold.
+
+**What §3 became.** `WorldExecutor` in `omen-vm::executor` says how many worlds run together. `Scalar` is the reference, `Soa64` the default on every host. `omen-vm::wide` holds values of 64 lanes and `omen-vm::machine::lanes` the interpreter over them. `crates/omen-testgen/tests/lanes.rs` compares whole responses of both, with and without reuse, for the decision games, the corpus, the examples, generated programs and hand-written ones at widths around 64. Where it differs from the text below:
+
+* **No static stack types.** A wide value carries its own shape: one value for every lane, a column of numbers, dates or bits, or a product, list, sum or bound of wide values. Anything else is one value per lane. An operation on operands that are the same everywhere runs once.
+* **Exact integers share the `f64` column.** Below 2^53 binary64 gives the exact sum, difference and product, and a result that reaches 2^53 sends the operation down the exact path. Fractions keep their rationals beside the column.
+* **Effects, laws and rare operations run lane by lane through the scalar `step`**, with that lane's ledger swapped in. There is one definition of a draw, a call, a fit, a sensor and an observation. Reuse (§2) works per lane without a change.
+* **A fault gives the whole group up**, and its worlds run again one by one. That finds the first fault in reference order and leaves nothing to order or buffer. An operation without a wide form (`Prior`, and shapes that no checked program has shown) does the same, and the rest of that population stays scalar. `OMEN_BACKEND_LOG=1` prints how many worlds ran each way. No program of the corpus or the examples falls back.
+* **Exact roots, replays with a trace and `once` stay scalar.**
+* **Addresses are hashed side by side**, 16 at a time, by a columnar BLAKE3 that is tested against the crate. A lane still builds its own address and takes a digest only for those very bytes.
+* **SIMD comes from the compiler**, from loops over fixed columns. `ui/build.sh` turns on SIMD128 for the browser. A host without it builds the crate with no flag, and gives the same bytes.
+
+Measured as above at 10,000 and 100,000 worlds without a store, scalar against 64 lanes, with the same reuse in memory: `endowment_trajectory` 3.4 s against 0.40 s, and 15.1 s against 2.2 s. `power_contract_composed` 0.69 s against 0.55 s, and 2.2 s against 1.7 s. `offshore_commissioning` 0.71 s against 0.58 s and `prediction_market_kelly` 0.49 s against 0.39 s at 100,000. Models that mostly draw and look up gain little, since those parts still take one lane at a time. With a warm store the edit of `grid_fee` takes 0.13 s and 0.41 s, against 0.52 s and 1.6 s without one.
 
 ## Decision
 

@@ -79,7 +79,12 @@ impl Rational {
     }
 
     pub fn to_f64(self) -> f64 {
-        self.num as f64 / self.den as f64
+        // The same rounding, without the slow conversion from 128 bits.
+        match (i64::try_from(self.num), i64::try_from(self.den)) {
+            (Ok(num), Ok(1)) => num as f64,
+            (Ok(num), Ok(den)) => num as f64 / den as f64,
+            _ => self.num as f64 / self.den as f64,
+        }
     }
 
     pub fn signum(self) -> i32 {
