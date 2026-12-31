@@ -1,172 +1,152 @@
 # Reading reports
 
-We use the forecast model from the [tour](tour.md): rent a tent or not, with an imperfect
-forecast on Thursday.
+To see what every section of `omen run` and `omen xray` actually tells you, let's walk through the
+full output of [`examples/party_tent.omn`](../../examples/party_tent.omn) (from the
+[tour](tour.md)): deciding whether to rent a tent for Saturday's garden party given Thursday
+evening's forecast.
 
-<!-- omen-test: name forecast.omn -->
-```omn
-let thursday = date("2030-06-06");
-let tent_price = fact(200.USD, "rental shop's quote");
-let spoiled = guess(800.USD, "food and hired chairs, if it rains on them");
-
-fn rain() -> Bool { believe("rain", Bernoulli(guess(0.3, "this month in recent years"))) }
-sensor bulletin(wet: Bool) -> Bool because "the Thursday evening forecast" {
-    Bernoulli(if wet {
-        guess(0.8, "rainy days it calls")
-    } else {
-        guess(0.2, "dry days it calls wet")
-    })
-}
-fn warned() -> Bool { measure(bulletin, "bulletin", rain(), thursday) }
-
-enum Cover { Tent, Open }
-policy Plan(warned: Bool) -> Cover {
-    if warned { Tent } else { Open }
-}
-fn cost(cover: Cover) -> USD {
-    match cover {
-        Tent => tent_price,
-        Open => if rain() { spoiled } else { 0.USD }
-    }
-}
-report party = compare_actions(EU, Plan, -cost(decide @ thursday Plan(warned())));
-```
-
-## The header and the summary
+## Header and headline summary
 
 ```text
-$ omen run forecast.omn --as-of 2030-06-01
-omen run  as of 2030-06-01  seed 0  10,000 worlds  model c1f593d2
+$ omen run examples/party_tent.omn --as-of 2030-06-01
+omen run  as of 2030-06-01  seed 0  10,000 worlds  model e9509253
 
-forecast.party
-  Best: Tent if true else Open, beats always Tent by 74.7 USD (win 55.7%)
-  Worth learning first: rain (worth about 65.7 USD)
-  Flips to always Tent if rain (this month in recent years) goes above about 0.59
+party_tent.party
+  Best: Tent if true else Open, beats always Tent by 76.32 USD (win 56.5%)
+  Worth learning first: rain (worth about 64.76 USD)
+  Flips to always Tent or Tent if true else Open if bulletin (rainy Saturdays it calls) goes below
+    about 0.42
 ```
 
-The header is what repeats the run: date, seed, worlds and a digest of the model. A **world** is
-one complete imagined future. The summary names the best plan, what is worth finding out, and
-where the advice changes.
+The first line pins everything needed to reproduce the run: the as-of date, RNG seed, number of
+simulated worlds (each **world** is one complete imagined future), and a short digest of the model.
+Right below it, the headline summary gives you the recommended plan, which unknown is most worth
+learning first, and the closest flip point where the recommendation changes.
 
 ## Outcomes
 
 ```text
-$ omen run forecast.omn --as-of 2030-06-01
-omen run  as of 2030-06-01  seed 0  10,000 worlds  model c1f593d2
+$ omen run examples/party_tent.omn --as-of 2030-06-01
+omen run  as of 2030-06-01  seed 0  10,000 worlds  model e9509253
 ...
   unit USD
   policy                    mean     se   p05   p25   p50   p75   p95
   always Tent               -200      0  -200  -200  -200  -200  -200
-  Open if true else Tent  -313.1  2.797  -800  -200  -200  -200     0
-  Tent if true else Open  -125.3  1.969  -800  -200     0     0     0
-  always Open             -238.4  3.659  -800  -800     0     0     0
+  Open if true else Tent    -312  2.777  -800  -200  -200  -200     0
+  Tent if true else Open  -123.7  1.969  -800  -200     0     0     0
+  always Open             -235.7  3.647  -800  -800     0     0     0
 ```
 
-One row per plan. `mean` is the average. `p05` is the value that 5% of worlds fall at or
-below, so `p05` and `p95` bracket the middle 90%. The best plan still loses 800 in its bad
-tail: it is the rain nobody warned of.
+Each row summarizes one candidate policy. `mean` is the average across worlds, and the percentiles
+(`p05` through `p95`) show the shape of outcomes -- notice that even the best policy still loses
+$800 in its `p05` tail, which is the case where Saturday rains despite a clear Thursday forecast.
 
-`se` is the standard error, the size of the Monte Carlo noise from sampling a finite number
-of worlds. A mean is usually within two of them of the true value. By hand, always Open
-costs 240 and the report says 238.4. To cut the noise in half, run four times as many worlds
-with `--worlds 40000`. To remove it, use `check exact` on a finite model.
+`se` is the standard error from finite Monte Carlo sampling (essentially, a rough measure of how
+noisy the mean is -- the true expectation usually sits within about two standard errors). For
+example, `always Open` has an exact cost of -$240, while this 10,000-world sample lands at -$235.7.
+Cutting sampling noise in half takes 4× as many worlds (`--worlds 40000`), or you can eliminate it
+entirely on finite models with `check exact`.
 
 ## Paired differences
 
 ```text
-$ omen run forecast.omn --as-of 2030-06-01
-omen run  as of 2030-06-01  seed 0  10,000 worlds  model c1f593d2
+$ omen run examples/party_tent.omn --as-of 2030-06-01
+omen run  as of 2030-06-01  seed 0  10,000 worlds  model e9509253
 ...
 paired differences (common random numbers)
-  forecast.party: Tent if true else Open minus
+  party_tent.party: Tent if true else Open minus
   policy                   mean     se    win    tie   pairs
-  always Tent              74.7  1.969  55.7%  38.1%  10,000
-  Open if true else Tent  187.8  3.164  79.4%   0.0%  10,000
-  always Open             113.1  2.797  23.7%  61.9%  10,000
+  always Tent             76.32  1.969  56.5%  37.4%  10,000
+  Open if true else Tent  188.3  3.144  79.8%   0.0%  10,000
+  always Open               112  2.777  23.4%  62.6%  10,000
 ```
 
-Every plan is run in the same worlds, with the same rain and the same forecast errors. This
-is called common random numbers. It lets the report subtract one plan from another world by
-world, so luck that hits both cancels. Against always Open, the difference has an error of
-2.8. Comparing two independent runs would give about 4.2 from the same number of worlds.
+Every candidate plan is evaluated against the exact same simulated Saturdays and forecast errors
+(common random numbers). Subtracting outcomes world by world lets shared luck cancel out: against
+`always Open`, the paired difference has an `se` of 2.78, whereas comparing two independent
+simulations of the same size would have an `se` around 4.1.
 
-`win` is the share of worlds where the best plan did strictly better than that row. `tie` is
-the share where they did the same. The rest are losses.
+`win` is the share of worlds where the winning plan strictly beat that row, `tie` is where they
+produced the exact same outcome, and the remainder are losses. Keep in mind that pairing depends on
+[stable keys](style.md#keys): if two policies draw under different keys, they stop facing the same
+world.
 
-Pairing depends on [stable keys](style.md#keys). If two plans draw under different keys, they
-are no longer facing the same luck.
-
-## Value of information
+## Value of information (EVPI)
 
 ```text
-$ omen run forecast.omn --as-of 2030-06-01
-omen run  as of 2030-06-01  seed 0  10,000 worlds  model c1f593d2
+$ omen run examples/party_tent.omn --as-of 2030-06-01
+omen run  as of 2030-06-01  seed 0  10,000 worlds  model e9509253
 ...
 leverage: Research
-  forecast.party
-  rank  source  EVPI  interval        unit  sweep
-     1  rain    65.7  [62.92, 69.02]  USD
+  party_tent.party
+  rank  source   EVPI  interval        unit  sweep
+     1  rain    64.76  [61.88, 67.58]  USD
 ```
 
-EVPI, the expected value of perfect information, is how much better the best plan would do on
-average if you knew this input before choosing. It caps what any study of it is worth. It is reported for `believe` draws and for constants written `guess(uniform(..))` or
-`guess(lognormal90(..))`, and for a scenario given odds by `assume_prior`, under `EU`,
-`CVaR` and `MinimaxRegret`.
+EVPI (expected value of perfect information) tells you how much better you'd do on average if you
+could learn an uncertain input before committing -- which puts a clean upper bound on what any
+investigation or experiment is worth. Omen computes EVPI for `believe` draws, range-valued guesses
+(`guess(uniform(..))` or `guess(lognormal90(..))`), and scenarios weighted by `assume_prior`, under
+`EU`, `CVaR`, and `MinimaxRegret`.
 
-The heading sorts the inputs:
+Leverage rows are grouped into four buckets:
 
-- **Research**: knowing it would pay.
-- **Ignore**: even the top of its interval is tiny next to the spread of outcomes.
-- **Reflect**: a `preference` that changes the answer. No study settles it. Think it over.
-- **Unresolved**: no value could be given, often because the input is a plain number. Look
-  at its sweep.
+- **Research:** Learning this input would genuinely improve your decision.
+- **Ignore:** Even the upper end of the EVPI interval is negligible compared to outcome spread.
+- **Reflect:** A `preference` that swings the choice -- no data resolves it, you just have to think
+  about what you care about.
+- **Unresolved:** Omen couldn't assign an EVPI (typically because the input is a fixed scalar
+  guess rather than a distribution); inspect its flip sweep instead.
 
-A slightly negative estimate is sampling error.
+(A slightly negative EVPI estimate is just sampling noise.)
 
 ## Flip points
 
 ```text
-$ omen run forecast.omn --as-of 2030-06-01
-omen run  as of 2030-06-01  seed 0  10,000 worlds  model c1f593d2
+$ omen run examples/party_tent.omn --as-of 2030-06-01
+omen run  as of 2030-06-01  seed 0  10,000 worlds  model e9509253
 ...
 leverage: Unresolved
-  forecast.party
-  rank  source                             EVPI  interval  unit  sweep
-     -  spoiled                               -  -         USD   no flip ×0.5 to ×2
-     -  rain (this month in recent years)     -  -         USD   flips
-     -  bulletin (dry days it calls wet)      -  -         USD   no flip ×0.5 to ×2
-     -  bulletin (rainy days it calls)        -  -         USD   no flip ×0.5 to ×1.25
-  flip rain (this month in recent years): Tent if true else Open to always Tent between 0.5859 and
-    0.6
+  party_tent.party
+  rank  source                                 EVPI  interval  unit  sweep
+     -  spoiled                                   -  -         USD   no flip ×0.5 to ×2
+     -  rain (June rain rate in recent years)     -  -         USD   flips
+     -  bulletin (dry Saturdays it calls wet)     -  -         USD   no flip ×0.5 to ×2
+     -  bulletin (rainy Saturdays it calls)       -  -         USD   flips
+  flip rain (June rain rate in recent years): Tent if true else Open to always Tent between 0.5297
+    and 0.5437
+  flip bulletin (rainy Saturdays it calls): Tent if true else Open to always Tent or Tent if true
+    else Open between 0.415 and 0.43
 ```
 
-A sweep multiplies one constant by factors from a half to two, in 1,000 worlds, and narrows
-down where the best plan changes. Read "no flip" narrowly. It means no change across the
-factors tried, moving this one number with all the others fixed. A factor that would push a
-probability past 1 is not tried, so the range can be shorter. Two inputs moving together can
-still change the answer. `--no-sweeps` skips this step.
+For each scalar input, Omen sweeps it across multipliers from 0.5× to 2× (using 1,000 worlds) and
+brackets any point where the optimal policy changes. Take "no flip" with the right caveat: it only
+says that moving *that single constant* across the valid part of `[0.5×, 2×]` didn't change the
+winner (for probabilities, factors that would exceed 1 aren't tested). Two assumptions shifting
+together can still flip the decision. If you're iterating quickly, `--no-sweeps` skips this phase.
 
-## Sources
+## Sources and variance
 
 ```text
-$ omen run forecast.omn --as-of 2030-06-01
-omen run  as of 2030-06-01  seed 0  10,000 worlds  model c1f593d2
+$ omen run examples/party_tent.omn --as-of 2030-06-01
+omen run  as of 2030-06-01  seed 0  10,000 worlds  model e9509253
 ...
 sources
-  Decision  forecast.Plan                     choice made by Plan
-  Fact      forecast.tent_price#value         rental shop's quote
-  Guess     forecast.spoiled#value            food and hired chairs, if it rains on them
-  Guess     forecast.rain#body/arg1/arg0      this month in recent years
-  Guess     forecast.bulletin#body/arg0/else  dry days it calls wet
-  Guess     forecast.bulletin#body/arg0/then  rainy days it calls
+  Decision  party_tent.Choose                   choice made by Choose
+  Fact      party_tent.tent_price#value         rental shop's quote
+  Guess     party_tent.spoiled#value            food and chairs ruined by rain
+  Guess     party_tent.rain#body/arg1/arg0      June rain rate in recent years
+  Guess     party_tent.bulletin#body/arg0/else  dry Saturdays it calls wet
+  Guess     party_tent.bulletin#body/arg0/then  rainy Saturdays it calls
 ```
 
-Everything the numbers rest on. Show it with any result you pass on.
-The `variance` section says how much of the outcome's spread each input explains.
+The `sources` ledger lists every assumption, citation, and decision backing the output -- if you
+share a result with someone else, include this ledger alongside it. Just above it, the `variance`
+table estimates how much of the outcome's spread each uncertain input explains.
 
-## Scenarios, deadlines and fans
+## Scenarios, deadlines, and fan charts
 
-[`saas_runway.omn`](../../examples/saas_runway.omn) has all three.
+[`examples/saas_runway.omn`](../../examples/saas_runway.omn) exercises all three together:
 
 ```text
 $ omen run examples/saas_runway.omn --as-of 2030-01-01
@@ -181,14 +161,13 @@ saas_runway.profit [Demand=Soft]
 ...
 ```
 
-`[Demand=Soft]` marks a **stratum**: the results inside one scenario. Strata are never
-averaged together.
+- `[Demand=Soft]` labels a **stratum** (one scenario cell); strata are never silently pooled.
+- `Pending` is the share of worlds that still hadn't reached the milestone by the horizon (which is
+  not the same as "never"). `of all` orders `Pending` after every date, while `of completed`
+  conditions on the worlds that did finish -- so always read the `of completed` row alongside the
+  `Pending` percentage so you don't fool yourself.
 
-`Pending` is the share of worlds still waiting at the deadline, which is not the same as
-never. `of all` counts those worlds as later than any date. `of completed` looks only at
-worlds that finished, which flatters the plan, so read it next to the Pending share.
-
-A fan chart is printed as a table of dates:
+Trajectories render as a date-indexed quantile table in the terminal:
 
 ```text
 $ omen run examples/saas_runway.omn --as-of 2030-01-01
@@ -203,26 +182,27 @@ saas_runway.cash [Demand=Soft]
 ...
 ```
 
-Each row is the spread across worlds on that date. It is not one world's path: the `p05`
-column can jump between worlds from row to row. The terminal shows a subset of the steps.
+Note that each row is a cross-sectional slice across all worlds on that date, not a single
+trajectory (the `p05` column isn't necessarily the same world from month to month).
 
-## X-Ray
+## Inspecting structure with `omen xray`
 
-`omen xray` shows how the model is wired: what each result depends on. Given a date it
-adds simulated summaries.
+`omen xray` prints the dependency graph behind a report; passing `--as-of` annotates nodes with
+simulated summaries:
 
 ```text
-$ omen xray forecast.omn --as-of 2030-06-01 --worlds 10000
-report:forecast.party: 14 nodes, 17 edges, 10000 worlds as of 2030-06-01, seed 0
+$ omen xray examples/party_tent.omn --as-of 2030-06-01 --worlds 10000
+report:party_tent.party: 14 nodes, 17 edges, 10000 worlds as of 2030-06-01, seed 0
 ...
-#10 measure forecast.bulletin @ 2030-06-06
+#10 measure party_tent.bulletin @ 2030-06-06
 ...
 ```
 
-`hidden` marks values no policy may read. Edges marked `~` are not causes.
+`hidden` marks values no policy is allowed to read directly, and edges marked `~` represent
+non-causal links (such as information or evidence edges).
 
-## Model pages
+## Interactive Model Pages
 
-A `name.view.js` file beside `name.omn` is a web page for that model, with sliders and
-charts, running the same engine. See [ui/README.md](../../ui/README.md) for
-how to build it and preview a page.
+If you want to explore a model visually with sliders and charts, adding a `name.view.js` beside
+`name.omn` opens it as an interactive browser page backed by the exact same WASM engine. See
+[ui/README.md](../../ui/README.md) for how to build and preview one locally.

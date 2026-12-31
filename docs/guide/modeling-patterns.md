@@ -1,14 +1,16 @@
 # Modeling patterns
 
-Short recipes. Each block is a complete file. All numbers are invented.
+Here are short, self-contained recipes for common situations you'll run into when writing Omen
+models. Every code block below is a complete file (and every figure is invented).
 
-## Declare what you count
+## Declare the units you count in
 
-The built-in units cover money and time. Declare the rest. A scaled unit takes an exact
-factor, and the checker converts between scales.
+Omen's built-in units cover money and time (`USD`, `Days`, `Weeks`, and so on); anything else you
+want checked statically, you declare yourself. Scaled units take an exact positive factor, and
+operators convert between matching scales automatically:
 
 <!-- omen-test: test -->
-```omn
+```rust
 unit Jar;
 unit Gram;
 unit Kilo = 1000 * Gram;
@@ -25,17 +27,19 @@ check exact forty { assert_eq(jars(), 40.Jar) }
 check exact money { assert_eq(takings(), 240.USD) }
 ```
 
-Write a price as a rate, `6.USD / 1.Jar`. Where a signature wants one scale, use
-`convert(x, Gram)`. An exchange rate is not a unit, because it changes. See
-[ADR 0011](../adr/0011-user-and-scaled-units.md).
+Write prices as rates (like `6.USD / 1.Jar`). When a function signature asks for one specific scale,
+convert explicitly with `convert(x, Gram)`. Exchange rates and prices fluctuate, so they should
+always be sourced values rather than fixed unit definitions (see
+[ADR 0011](../adr/0011-user-and-scaled-units.md)).
 
-## Keep taxed and untaxed money apart
+## Keep pre-tax and after-tax money apart
 
-`PreTax<USD>` and `AfterTax<USD>` do not add. `after_tax` is the way across. Name the type
-first so that you can write literals in it.
+`PreTax<USD>` and `AfterTax<USD>` are distinct nominal units, so you can't accidentally add gross
+and net dollars together. `after_tax` is the explicit bridge across, and giving each a short `type`
+alias lets you attach them directly to literals:
 
 <!-- omen-test: test -->
-```omn
+```rust
 type Gross = PreTax<USD>;
 type Net = AfterTax<USD>;
 
@@ -50,15 +54,17 @@ check exact total { assert_eq(spendable(), 1250.Net) }
 reject "E-UNIT" { salary + savings }
 ```
 
-A `reject` block is a test that something does not compile.
+Notice the `reject` block at the bottom: it acts as a compile-fail test asserting that adding
+`salary` and `savings` continues to fail with `E-UNIT`.
 
-## Step through months and draw a fan
+## Step through months and build a fan chart
 
-There are no loops. `scan` walks a list and keeps the state after each item. A report of
-`(Date, number)` pairs becomes a fan chart: the spread at each date, plus sample worlds.
+Omen has no `for` or `while` loops; instead, `scan` walks a list and records the state after each
+step. Whenever a `report` evaluates to `List<(Date, T)>`, Omen treats it as a trajectory (producing
+per-date quantiles plus sample world paths, which the UI renders as a fan chart):
 
 <!-- omen-test: run --as-of 2030-01-01 | expect: 2030-12-01 -->
-```omn
+```rust
 // A vegetable box round, month by month.
 struct State { month: Date, cash: USD }
 let opening = fact(2000.USD, "bank statement");
@@ -78,17 +84,18 @@ fn path() -> List<State> {
 report cash = map(path(), |s| (s.month, s.cash));
 ```
 
-- The key `("wet", m)` gives each month its own draw.
-- `uniform(500.USD, 900.USD)` inside `guess` means you do not know the figure. Each world
-  picks one value and keeps it for all months.
-- The first row is the state after the first month, since `scan` leaves the start out.
+- Keying the draw by `("wet", m)` gives each month an independent coin flip.
+- Putting `uniform(500.USD, 900.USD)` inside `guess` represents parameter uncertainty: each
+  simulated world draws one underlying monthly rate and holds it fixed across all months.
+- `scan` returns the states *after* each step, so the initial state isn't included as the first row.
 
-## One fan for each choice
+## Compare one fan per choice
 
-Wrap the path in `by_policy` to draw every action in the same worlds. It ranks nothing.
+If you want to inspect trajectories across every candidate action without ranking them, wrap the
+path in `by_policy`. Every action gets simulated in the exact same worlds:
 
 <!-- omen-test: run --as-of 2030-01-01 | expect: policy Small | expect: policy Big -->
-```omn
+```rust
 struct State { month: Date, cash: USD }
 enum Stall { Small, Big }
 policy Rent(view: Unit) -> Stall { Small }
@@ -108,13 +115,14 @@ fn path(stall: Stall) -> List<State> {
 report fans = by_policy(Rent, map(path(decide @ now Rent(())), |s| (s.month, s.cash)));
 ```
 
-## Inputs that move together
+## Correlated inputs that move together
 
-Independent draws make bad luck look rarer than it is. A Gaussian copula links several laws
-by a correlation and leaves each law as it was.
+Treating uncertain variables as independent can make bad-tail outcomes look far rarer than they
+really are. `GaussianCopula` ties multiple distributions together with a correlation matrix while
+preserving each marginal distribution as written:
 
 <!-- omen-test: run --as-of 2030-01-01 | expect: copula -->
-```omn
+```rust
 let link = guess(0.6, "copula: hot days raise both");
 fn day() -> Real {
     let (scoops, queue) = sample(
@@ -133,17 +141,18 @@ fn day() -> Real {
 report margin = day();
 ```
 
-The second argument of `Normal` is the variance. The correlation is between the underlying
-normal scores, so for a skewed law the ordinary correlation differs a little. See
-[ADR 0012](../adr/0012-correlated-inputs.md).
+Two details to keep in mind: the second parameter of `Normal` is variance (not standard deviation),
+and the correlation applies to the underlying normal scores -- so for skewed marginals like `Gamma`,
+the resulting Pearson correlation will differ slightly (see
+[ADR 0012](../adr/0012-correlated-inputs.md)).
 
-## Resample a history in blocks
+## Resample historical data in blocks
 
-When you have records, draw stretches of them. Rows stay whole, so columns stay linked, and
-neighbouring weeks stay neighbours.
+When you have historical records and want to preserve both contemporaneous columns and short-term
+autocorrelation, draw contiguous windows of whole rows rather than shuffling individual values:
 
 <!-- omen-test: test -->
-```omn
+```rust
 struct Week { sales: Rat, waste: Rat }
 let history = fact(
     [
@@ -168,16 +177,17 @@ report eight_weeks = whole_season();
 check always eight { len(bootstrap_blocks("season", history, pair, season, latent)) == season }
 ```
 
-`bootstrap_window` draws one run of consecutive rows. `bootstrap_blocks` joins runs until it
-has as many rows as you asked for.
+`bootstrap_window` draws a single contiguous stretch of rows, while `bootstrap_blocks` chains
+random blocks together until it reaches the requested length.
 
-## Deadlines
+## Deadlines that may never be met
 
-"When does it happen?" can have the answer "not by then". `By<H, T>` holds either
-`Reached(x)` or `Pending`, and you have to say what `Pending` costs.
+When you ask "when does X happen?", one honest answer is "not before the deadline." Omen models
+this with `By<H, T>`, whose values are either `Reached(x)` or `Pending` -- forcing you to handle
+the unfinished case explicitly instead of silently dropping it:
 
 <!-- omen-test: run --as-of 2030-01-01 | expect: Pending -->
-```omn
+```rust
 let start = date("2030-03-01");
 let due = date("2030-03-29");
 
@@ -206,15 +216,17 @@ report missing = never(arrives());
 report fee = expected(late_fee());
 ```
 
-`never` is the chance of still waiting at the bound.
+`never(arrives())` reports the probability of still being `Pending` at the bound.
 
-## Things that can be used once
+## Resources that can only be used once
 
-A `linear struct` must be used exactly once on every path. Use it for stock, lots and
-contracts that must not be sold twice. `peek(x).field` reads a field without using it up.
+Declaring a `linear struct` guarantees that every instance is consumed exactly once along every
+execution path. This is handy for inventory lots, batches, or contracts that shouldn't be double-
+counted or silently discarded (and `peek(x).field` lets you inspect an unrestricted field without
+consuming the value):
 
 <!-- omen-test: test -->
-```omn
+```rust
 unit Loaf;
 linear struct Batch { loaves: Loaf, cost: USD }
 
@@ -237,13 +249,13 @@ reject "E-LINEAR" {
 }
 ```
 
-## Learn a rate from records
+## Update a rate from observed data
 
-Start with a prior, which is what you believed before looking, and `update` it with a log.
-`Beta(1, 1)` is flat: every rate equally likely.
+To learn from a log of outcomes, start with an explicit prior and `update` it against a `data`
+hook. Here `Beta(1, 1)` is a uniform prior (every probability between 0 and 1 equally plausible):
 
 <!-- omen-test: test -->
-```omn
+```rust
 data Germinated: List<Bool>;
 provide Germinated = [true, true, false, true, true, true, false, true];
 
@@ -258,6 +270,7 @@ check exact counts { assert_eq(rate(), Beta(7, 3)) }
 check estimate next { within(probability(next_seed()), fact(0.7, "7 / 10"), fact(0.02, "slack")) }
 ```
 
-Six of eight seeds came up, so the flat prior becomes `Beta(7, 3)`. `check estimate` passes
-only when the whole 95% interval of the sampled figure is inside the tolerance. To feed real
-records in, see [data and snapshots](data-and-snapshots.md).
+With six successes in eight trials, the conjugate update produces `Beta(7, 3)` analytically.
+`check estimate` passes only when the entire 95% confidence interval of the simulated statistic
+falls inside the requested tolerance band. To feed real files in at runtime instead of using an
+in-source `provide` fixture, see [data and snapshots](data-and-snapshots.md).

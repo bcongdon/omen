@@ -13,9 +13,10 @@
 //! <!-- omen-test: fragment -->              only has to parse
 //! <!-- omen-test: mutate FILE | replace: A | with: B -->    a `text` block with the errors
 //! <!-- omen-test: says omen run FILE | expect: TEXT -->     no fence: for numbers in prose
+//! <!-- omen-test: rust -->                  skip a genuine Rust block
 //! ```
 //!
-//! With no comment an `omn` block must check cleanly and be formatted, and a
+//! With no comment a `rust` (or `omn`) block must check cleanly and be formatted, and a
 //! `text` block that begins `$ omen` must be the start of what that prints, where
 //! a line of `...` skips lines. A block that looks like output and says nothing fails.
 //!
@@ -365,7 +366,18 @@ fn run_page(name: &str, problems: &mut Vec<String>) -> (usize, usize) {
     let (mut programs, mut outputs) = (0, 0);
     for (index, block) in page.blocks.iter().enumerate() {
         match (block.lang.as_str(), block.directive.as_deref()) {
+            ("rust", Some("rust")) => {}
+            ("rust", _) => {
+                programs += 1;
+                runner.program(block, index);
+            }
             ("omn", _) => {
+                if name == "README.md"
+                    || name.starts_with("docs/guide/")
+                    || name == "skills/omen/SKILL.md"
+                {
+                    runner.problem(block.line, "use a `rust` fence for GitHub syntax highlighting");
+                }
                 programs += 1;
                 runner.program(block, index);
             }
@@ -583,6 +595,23 @@ fn no_page_cites_a_line_number() {
             };
             if line.split_whitespace().any(cites) {
                 problems.push(format!("{name}:{}: {line}", at + 1));
+            }
+        }
+    }
+    report(problems);
+}
+
+/// Old milestone tags and draft banners stay retired once removed.
+#[test]
+fn no_retired_tags_in_docs() {
+    const RETIRED: [&str; 4] = ["v0-core", "v1-solver", "v2-research", "Draft for edition 0"];
+    let mut problems = Vec::new();
+    for name in pages() {
+        for (at, line) in read(&name).lines().enumerate() {
+            for tag in RETIRED {
+                if line.contains(tag) {
+                    problems.push(format!("{name}:{}: retired tag `{tag}`", at + 1));
+                }
             }
         }
     }

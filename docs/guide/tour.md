@@ -1,181 +1,201 @@
 # A tour: should we rent a tent?
 
-You are planning a garden party for Saturday. A tent costs money. Rain without one costs
-more. On Thursday a forecast arrives. We will build this up in three files. Every number is
-invented.
+Imagine you're planning a garden party for Saturday. Renting a tent costs money up front, while
+getting caught in the rain without one costs quite a bit more -- and on Thursday evening, a weather
+forecast comes out. We'll build this decision up in three small steps until it matches
+[`examples/party_tent.omn`](../../examples/party_tent.omn) (every number here is invented).
 
-Install the tool from a checkout with `cargo install --path crates/omen-cli`.
+If you haven't installed the CLI yet, run `cargo install --path crates/omen-cli` from a checkout of
+this repository.
 
 ## One uncertain thing
 
+Let's start with just the weather, before introducing any choice at all:
+
 <!-- omen-test: name rain.omn | test -->
-```omn
+```rust
 // Will it rain on Saturday?
-fn rain() -> Bool { believe("rain", Bernoulli(guess(0.3, "this month in recent years"))) }
+fn rain() -> Bool { believe("rain", Bernoulli(guess(0.3, "June rain rate in recent years"))) }
 report wet = probability(rain());
 check exact three_in_ten { assert_eq(probability(rain()), 0.3) }
 ```
 
-- `guess(0.3, "...")` is a number with a stated source. Omen refuses bare numbers other than
-  0, 1 and 2, so every input says where it came from. `fact` is for something you can cite.
-- `Bernoulli(p)` is a yes-or-no law that says yes with probability `p`.
-- `believe` draws something that is already one way or the other, but that you do not know.
-  The string `"rain"` is the draw's key. The same key gives the same answer everywhere in
-  one simulated world.
-- `report` is what you want printed. `check exact` is a test that works through every case
-  without sampling.
+A few Omen basics are already doing real work in those three lines:
+
+- `guess(0.3, "...")` attaches a source string to an input. Omen refuses bare numeric literals
+  other than `0`, `1`, and `2`, so every empirical number in a model has to say where it came from
+  (use `fact` for something you can actually cite, and `guess` for an estimate).
+- `Bernoulli(p)` is a yes-or-no distribution that returns `true` with probability `p`.
+- `believe` draws an uncertain fact that is already determined in the world, even though you don't
+  know it yet. The string `"rain"` is its key: within a single simulated world, reading the same
+  key always gives the same answer.
+- `report` declares what you want printed when you run the model, while `check exact` is a test
+  that enumerates every branch analytically without Monte Carlo sampling.
+
+You can type-check the file and run its tests right away:
 
 ```sh
-omen check rain.omn    # types, units, sources, timing. No simulation.
-omen test rain.omn     # runs the checks
+omen check rain.omn    # types, units, provenance, and timing (no simulation)
+omen test rain.omn     # runs check and reject items
 ```
 
-`run` simulates 10,000 worlds. It needs the date you are standing on.
+`omen run` simulates 10,000 worlds by default, and requires `--as-of` so the run never silently
+depends on your machine's wall clock:
 
 ```text
 $ omen run rain.omn --as-of 2030-06-01
-omen run  as of 2030-06-01  seed 0  10,000 worlds  model 378a84be
+omen run  as of 2030-06-01  seed 0  10,000 worlds  model f2ac5227
 
 rain.wet: mean 0.3023
 ```
 
-The exact answer is 0.3. The sampled answer is close. The same seed, model and data give the
-same numbers every time.
+The exact probability is 0.3, so the sampled mean is pretty close -- and because Omen derives every
+draw deterministically from the seed and key, re-running with the same inputs will always produce
+the exact same numbers.
 
-## A decision
+## Adding a decision
 
-Name the choices with an `enum`, and put the choice in a `policy`.
+Next, let's name the available choices with an `enum` and wire up a `policy` to choose between
+them:
 
 <!-- omen-test: name tent.omn | test -->
-```omn
-// Rent a tent for a garden party on Saturday? Every number is invented.
+```rust
+// Rent a tent for Saturday's garden party? Every number is invented.
 let tent_price = fact(200.USD, "rental shop's quote");
-let spoiled = guess(800.USD, "food and hired chairs, if it rains on them");
+let spoiled = guess(800.USD, "food and chairs ruined by rain");
 
-fn rain() -> Bool { believe("rain", Bernoulli(guess(0.3, "this month in recent years"))) }
+fn rain() -> Bool { believe("rain", Bernoulli(guess(0.3, "June rain rate in recent years"))) }
 
 enum Cover { Tent, Open }
-policy Plan(view: Unit) -> Cover { Open }
-fn cost() -> USD {
-    match decide @ now Plan(()) {
-        Tent => tent_price,
-        Open => if rain() { spoiled } else { 0.USD }
+policy Choose(view: Unit) -> Cover { Open }
+fn outcome() -> USD {
+    match decide @ now Choose(()) {
+        Tent => -tent_price,
+        Open => if rain() { -spoiled } else { 0.USD }
     }
 }
-report party = compare_actions(EU, Plan, -cost());
+report party = compare_actions(EU, Choose, outcome());
 
-// Open: 0.3 * 800 = 240. Tent: 200.
-check exact best_is_tent { assert_eq(value(compare_actions(EU, Plan, -cost())), -200.USD) }
+// Open costs 0.3 * 800 = 240 on average; Tent costs 200.
+check exact best_is_tent { assert_eq(value(compare_actions(EU, Choose, outcome())), -200.USD) }
 ```
 
-- `decide @ now Plan(())` is the moment of choice. `()` means the chooser sees nothing.
-- The body of the policy (`Open`) is what you would do by habit. `compare_actions` ignores it
-  and tries every possible choice.
-- `EU` ranks choices by expected utility, which is the plain average. Higher is better, so we
-  report minus the cost.
+- `decide @ now Choose(())` marks the decision point. Passing `()` (the unit value) means the
+  decision maker doesn't get to see any extra signal before choosing.
+- The body of `Choose` (`Open`) represents the default or habitual action; `compare_actions`
+  evaluates every possible action instead.
+- `EU` ranks plans by expected utility (plain average), where higher is better -- which is why
+  `outcome()` returns negative costs.
 
-Work the answer out by hand and put it in a check. Open air costs 800 in 3 worlds out of
-10, so 240 on average. The tent costs 200. The check says the best choice is worth -200.
+It's a good habit to work the first version out by hand and lock it into a `check exact`. Without a
+tent, rain hits 30% of the time for an average cost of $240, compared to $200 for the tent.
 
 ```text
 $ omen run tent.omn --as-of 2030-06-01
-omen run  as of 2030-06-01  seed 0  10,000 worlds  model fb664f13
+omen run  as of 2030-06-01  seed 0  10,000 worlds  model fd6d8e22
 
 tent.party
   Best: Tent, beats Open by 33.84 USD (win 29.2%)
   Worth learning first: rain (worth about 141.5 USD)
-  Flips to Tent or Open if rain (this month in recent years) goes below about 0.27
+  Flips to Tent or Open if rain (June rain rate in recent years) goes below about 0.27
 ```
 
-- The sample says the tent is ahead by 34, not the 40 you worked out. That gap is sampling
-  noise.
-- `win 29.2%` is the share of worlds where the tent did strictly better. It loses in most
-  worlds, the dry ones. It still has the better average.
-- "Worth learning first" is the EVPI, the expected value of perfect information. It is how
-  much better off you would be on average if you learned the answer before choosing. Here:
-  with certainty you pay 200 only when it rains, so about 60 instead of 200.
-- A flip point is the value of an input where the advice changes. By hand it is 200 / 800,
-  a rain chance of 0.25. The report says about 0.27 because it searches with 1,000 sampled
-  worlds.
+A few details worth noticing in that summary:
 
-## A forecast, and a date
+- The sampled difference is $33.84 rather than the exact $40 purely from Monte Carlo noise across
+  10,000 worlds.
+- `win 29.2%` is the share of worlds where renting the tent strictly beat going without. You
+  actually "lose" in the ~70% of dry worlds by spending $200 unnecessarily, yet the tent still wins
+  on expected value because getting soaked is four times as expensive.
+- "Worth learning first" is the EVPI (expected value of perfect information): how much better off
+  you'd be on average if you knew whether it would rain before deciding. With perfect foresight
+  you'd pay $200 only on the 30% of rainy Saturdays ($60 average instead of $200), so the exact
+  value is $140.
+- The flip point marks where the advice switches. Analytically it's `200 / 800 = 0.25`; the report
+  quotes ~0.27 because flip sweeps run on 1,000 sampled worlds to stay fast.
 
-A forecast is an imperfect reading of something hidden. That is a `sensor`. `measure` takes
-a reading and makes it public on a date.
+## Bringing in Thursday's forecast
 
-<!-- omen-test: name forecast.omn | test -->
-```omn
-// The same party, with a forecast on Thursday. Every number is invented.
+In real life you don't have to commit blind: a weather forecast shows up on Thursday evening. In
+Omen, an imperfect reading of a hidden state is a `sensor`, and `measure` releases that reading on
+a specific date. Putting it together gives us the complete model from
+[`examples/party_tent.omn`](../../examples/party_tent.omn):
+
+<!-- omen-test: file examples/party_tent.omn -->
+```rust
+// Rent a tent for Saturday's garden party? A forecast arrives on Thursday.
 let thursday = date("2030-06-06");
 let tent_price = fact(200.USD, "rental shop's quote");
-let spoiled = guess(800.USD, "food and hired chairs, if it rains on them");
+let spoiled = guess(800.USD, "food and chairs ruined by rain");
 
-fn rain() -> Bool { believe("rain", Bernoulli(guess(0.3, "this month in recent years"))) }
-sensor bulletin(wet: Bool) -> Bool because "the Thursday evening forecast" {
+fn rain() -> Bool { believe("rain", Bernoulli(guess(0.3, "June rain rate in recent years"))) }
+sensor bulletin(wet: Bool) -> Bool because "Thursday evening weather forecast" {
     Bernoulli(if wet {
-        guess(0.8, "rainy days it calls")
+        guess(0.8, "rainy Saturdays it calls")
     } else {
-        guess(0.2, "dry days it calls wet")
+        guess(0.2, "dry Saturdays it calls wet")
     })
 }
-fn warned() -> Bool { measure(bulletin, "bulletin", rain(), thursday) }
+fn forecast() -> Bool { measure(bulletin, "bulletin", rain(), thursday) }
 
 enum Cover { Tent, Open }
-policy Plan(warned: Bool) -> Cover {
+policy Choose(warned: Bool) -> Cover {
     if warned { Tent } else { Open }
 }
-fn cost(cover: Cover) -> USD {
-    match cover {
-        Tent => tent_price,
-        Open => if rain() { spoiled } else { 0.USD }
+fn outcome() -> USD {
+    match decide @ thursday Choose(forecast()) {
+        Tent => -tent_price,
+        Open => if rain() { -spoiled } else { 0.USD }
     }
 }
-fn outcome() -> USD { -cost(decide @ thursday Plan(warned())) }
-report party = compare_actions(EU, Plan, outcome());
+report party = compare_actions(EU, Choose, outcome());
 
-// P(warned) = 0.3 * 0.8 + 0.7 * 0.2 = 0.38. After a warning, rain has probability 12 / 19,
-// so open air would cost 505 against a tent at 200. Otherwise it is 3 / 31: 77 against 200.
-// Following the forecast: 0.38 * 200 + 0.3 * 0.2 * 800 = 124.
-check exact calls { assert_eq(probability(warned()), 0.38) }
-check exact follow { assert_eq(value(compare_actions(EU, Plan, outcome())), -124.USD) }
+// P(forecast) = 0.3 * 0.8 + 0.7 * 0.2 = 0.38.
+// Following it costs 0.38 * 200 + 0.3 * 0.2 * 800 = 124 USD on average, vs 200 USD for always Tent.
+check exact forecast_rate { assert_eq(probability(forecast()), 0.38) }
+check exact follow_forecast { assert_eq(value(compare_actions(EU, Choose, outcome())), -124.USD) }
 ```
 
-The policy now takes `warned` as its view, so the choice may depend on it. There are four
-ways to map yes or no to a choice, and the report compares all of them.
+Now that `Choose` takes a `Bool` view (`warned`), there are four possible decision rules (always
+rent, always stay open, follow the forecast, or do the exact opposite), and `compare_actions` tests
+all four in the same worlds:
 
 ```text
-$ omen run forecast.omn --as-of 2030-06-01
-omen run  as of 2030-06-01  seed 0  10,000 worlds  model cb90f72b
+$ omen run examples/party_tent.omn --as-of 2030-06-01
+omen run  as of 2030-06-01  seed 0  10,000 worlds  model e9509253
 
-forecast.party
-  Best: Tent if true else Open, beats always Tent by 74.7 USD (win 55.7%)
-  Worth learning first: rain (worth about 65.7 USD)
-  Flips to always Tent if rain (this month in recent years) goes above about 0.59
+party_tent.party
+  Best: Tent if true else Open, beats always Tent by 76.32 USD (win 56.5%)
+  Worth learning first: rain (worth about 64.76 USD)
+  Flips to always Tent or Tent if true else Open if bulletin (rainy Saturdays it calls) goes below
+    about 0.42
 ```
 
-Rent after a warning, otherwise do not. By hand the forecast is worth 200 - 124 = 76. Even
-with it, knowing the weather for certain would be worth about 64 more.
+Following the forecast drops the exact average cost from $200 to $124 (so the forecast itself is
+worth $76), and reduces the remaining value of perfect weather knowledge from $140 down to $64.
+When you run `omen check`, you'll also see `W-DECLASSIFY` -- a deliberate reminder that `measure`
+claims a real forecast is available by Thursday, so you should double-check that assumption.
 
-`omen check` also prints W-DECLASSIFY. It is a reminder that the model claims a real
-instrument publishes this reading. Keep the line only if one does.
+## What Omen refuses to let you do
 
-## What Omen stops you doing
-
-You cannot let the policy look at the weather itself. It is hidden.
+You can't shortcut the sensor and hand Saturday's `rain()` straight to Thursday's decision, because
+`rain()` is still hidden at that date:
 
 <!-- omen-test: error E-CLAIRVOYANCE -->
-```omn
+```rust
 let thursday = date("2030-06-06");
-fn rain() -> Bool { believe("rain", Bernoulli(guess(0.3, "this month in recent years"))) }
+fn rain() -> Bool { believe("rain", Bernoulli(guess(0.3, "June rain rate in recent years"))) }
 
 enum Cover { Tent, Open }
-policy Plan(wet: Bool) -> Cover {
+policy Choose(wet: Bool) -> Cover {
     if wet { Tent } else { Open }
 }
-fn peek() -> Cover { decide @ thursday Plan(rain()) }
+fn peek() -> Cover { decide @ thursday Choose(rain()) }
 ```
 
-In a spreadsheet this mistake is easy to make and hard to see. It makes the choice look much
-better than it can be. `omen guide E-CLAIRVOYANCE` explains the repairs.
+In a spreadsheet, accidental time travel like this is easy to introduce and hard to notice; it just
+quietly inflates your expected payoff. Running `omen guide E-CLAIRVOYANCE` explains the possible
+fixes.
 
-Next: [recipes](modeling-patterns.md), or [how to read the full report](reading-reports.md).
+From here, you can jump into [modeling patterns](modeling-patterns.md) for reusable recipes, or
+[reading reports](reading-reports.md) to unpack the rest of `omen run` and `omen xray`.

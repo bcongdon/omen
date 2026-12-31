@@ -1,41 +1,50 @@
 # Style
 
-A model is an argument. Write it so that a reader can check it.
+A good model reads like a clear argument: another person (or future you, six months later) should
+be able to skim the file, see what's being assumed, and check whether the logic holds up.
 
-## Order of a file
+## Suggested file layout
 
-1. A comment that states the question in one or two lines, and says if numbers are invented.
-2. Units, enums, structs and dates.
-3. Inputs, grouped by where they come from.
-4. The world: what happens, as small functions.
-5. The choice: an enum, a policy and the payoff.
-6. Reports.
-7. Checks.
+Putting declarations in a consistent order makes models much easier to read:
 
-Run `omen fmt` before you share it. `omen fmt --check` says whether you did.
+1. A short top comment stating the decision being modeled (and explicitly noting if numbers are
+   invented).
+2. Units, enums, structs, and key dates.
+3. Inputs (`data`, `facts`, `guesses`, `preferences`), grouped by where they come from.
+4. The world model: small functions describing how uncertain events unfold.
+5. The decision: an action `enum`, a `policy`, and the payoff function.
+6. `report` items.
+7. `check` and `reject` tests.
 
-## Names
+Before sharing or committing a file, run `omen fmt` (or `omen fmt --check` in CI) so formatting
+stays canonical.
 
-Name things after the world, not the arithmetic: `tent_price`, not `c1`. Put the unit in the
-type, not in the name. Give policies the name of the decision (`Plan`, `Stock`) and enum
-variants the names of actions (`Buy`, `Walk`), because they appear in reports.
+## Naming
 
-## Honest sources
+Name bindings after domain concepts rather than algebra (`tent_price` instead of `c1`), and let the
+type system carry the units rather than stuffing `_usd` or `_days` into identifiers. Give policies
+clear decision names (`Choose`, `Stock`) and enum variants readable action names (`Tent`, `Open`,
+`Buy`, `Walk`), since those strings show up verbatim in reports and rankings.
 
-| Marker | Use it for |
+## Keep provenance honest
+
+Omen gives you four source markers; use the one that actually matches your evidence:
+
+| Marker | When to use it |
 |---|---|
-| `fact(x, "citation")` | something you can point to: a quote, a contract, a statement |
-| `calibrated(x, n, "source")` | a figure estimated from `n` observations |
-| `guess(x, "why")` | your estimate |
-| `preference(x, "why")` | what you value, which no data settles |
+| `fact(x, "citation")` | Something verifiable you can point to (a quote, contract, or bank statement). |
+| `calibrated(x, n, "source")` | A figure estimated from `n` observations. |
+| `guess(x, "why")` | A judgment call or rough estimate. |
+| `preference(x, "why")` | A value trade-off that data cannot settle on its own. |
 
-Never promote a guess to a fact to make a report look firmer. Write a range as
-`guess(uniform(l, h), "why")` when you do not know a figure; the report can then say what
-learning it is worth. A `facts`, `guesses` or `preferences` block marks several constants
-with one citation:
+Resist upgrading a `guess` to a `fact` just to make the source ledger look cleaner. When you're
+genuinely unsure of a parameter, write a range like `guess(uniform(l, h), "why")` instead of a
+single point estimate -- that lets Omen compute EVPI and tell you whether narrowing it down is
+worth the effort. When several constants share a source, group them with `facts`, `guesses`, or
+`preferences`:
 
 <!-- omen-test: test -->
-```omn
+```rust
 facts "price list, invented" {
     let entry = 12.USD;
     let lunch = 7.USD;
@@ -50,30 +59,34 @@ check exact per_head_total { assert_eq(per_head(), 16.USD) }
 
 ## Keys
 
-A draw is identified by its key and the file it is written in. Draws with the same key are
-the same draw.
+Every draw is identified by its key and the module it lives in; within one simulated world, reading
+the same key always yields the same draw. A few habits keep pairing clean:
 
-- Name a key after the thing that is uncertain: `"rain"`.
-- For repeats, add what distinguishes them: `("rain", day)`. Use a date or a stable ID.
-- Do not build keys from a running count. Editing the model would reshuffle the luck.
-- Do not put the choice in the key. Both choices should meet the same world.
+- Name keys after the underlying uncertain event (e.g., `"rain"`).
+- For repeated events, include a stable discriminator like a date or ID: `("rain", day)`.
+- Avoid synthetic running counters, since inserting or reordering code would reshuffle every
+  downstream draw.
+- Never include the chosen action in the key -- candidate policies should face the same underlying
+  world so paired comparisons actually cancel out shared noise.
 
-Renaming a key changes which random numbers it gets, so results move a little even though
-the model means the same. More in `omen guide keys`.
+Keep in mind that renaming a key changes which random numbers it hashes to, so sampled figures will
+shift slightly within Monte Carlo noise even though the model's meaning hasn't changed. Run
+`omen guide keys` for the full rules.
 
-## Split modules
+## Splitting into modules
 
-Move a part into its own file when two models need it, or when it stands alone. Only `pub`
-items are visible to an importer, and only the entry file's reports and checks run.
+Once a chunk of logic is reused across models (or is big enough to deserve its own file), pull it
+out into a separate `.omn` module. Only `pub` declarations are visible to importers, and only the
+entry file's reports and checks execute:
 
 <!-- omen-test: name prices.omn -->
-```omn
+```rust
 pub let entry = fact(12.USD, "price list, invented");
 pub fn takings(visitors: Int) -> USD { entry * visitors }
 ```
 
 <!-- omen-test: name fair.omn | test -->
-```omn
+```rust
 import "prices.omn" as prices;
 
 fn visitors() -> Int { guess(100, "last year's count") }
@@ -82,17 +95,19 @@ report gate = prices.takings(visitors());
 check exact hundred { assert_eq(prices.takings(visitors()), 1200.USD) }
 ```
 
-A draw keeps the key space of the file it is written in, so two models that import the same
-generator share its luck.
+Draws keep the key namespace of the module where they're written, so two models importing the same
+generator naturally share its simulated luck.
 
-## Checks you can verify by hand
+## Hand-verified checks
 
-Write at least one check whose answer you worked out on paper, with the working in a comment.
+Try to include at least one check whose expected value you calculated on paper (with the quick
+arithmetic in a comment right above it):
 
-- `check exact` for finite models. It enumerates every case.
-- `check estimate` for sampled figures, with a tolerance you can defend.
-- `check possible` to confirm that an interesting case can occur at all.
-- `reject "E-..."` to record a mistake the types must keep refusing.
+- `check exact` for finite models -- enumerates every branch analytically with zero sampling noise.
+- `check estimate` for continuous or sampled quantities, using a tolerance band you can defend.
+- `check possible` to verify that a branch or edge case can actually occur (catching dead logic).
+- `reject "E-..."` to lock in modeling invariants the type checker must keep refusing.
 
-A test that only repeats the model's own formula proves little. Test a simple case: every
-item fails, nothing arrives, the price is zero. `omen guide testing` has the details.
+A check that merely copies the model's own formula doesn't catch much; boundary cases (zero price,
+everything fails, nothing arrives) tend to be far more informative. See `omen guide testing` for
+details.

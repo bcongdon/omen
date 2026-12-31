@@ -2,7 +2,8 @@
 
 ## Writing models
 
-Start with the [guide index](guide/README.md). `omen guide` has short offline cards.
+If you're writing `.omn` models, start with the [guide index](guide/README.md). You can also pull
+up short offline reference cards anytime with `omen guide`.
 
 - [Tour](guide/tour.md)
 - [Modeling patterns](guide/modeling-patterns.md)
@@ -12,19 +13,24 @@ Start with the [guide index](guide/README.md). `omen guide` has short offline ca
 - [Style](guide/style.md)
 - [Traps](guide/traps.md)
 
-[Examples](../examples/README.md) are worked models in reading order.
+For complete worked models (in increasing order of complexity), see
+[examples](../examples/README.md).
 
 ## Specifications
 
-- [Grammar](spec/GRAMMAR.md): syntax and prelude
-- [Core calculus](spec/CORE_CALCULUS.md): types, effects, units, time, resources
-- [Stochastic semantics](spec/STOCHASTIC_SEMANTICS.md): draws, decisions, inference
-- [Diagnostics](spec/DIAGNOSTICS.md): codes, checks, replay
-- [Host ABI](spec/HOST_ABI.md): data, wire format, report schemas
+The five spec files are the normative source of truth for syntax, typing, semantics, diagnostics,
+and wire formats:
+
+- [Grammar](spec/GRAMMAR.md): surface syntax, operators, and prelude
+- [Core calculus](spec/CORE_CALCULUS.md): graded types, effect rows, units, time, and linear resources
+- [Stochastic semantics](spec/STOCHASTIC_SEMANTICS.md): keyed RNG, decision theories, inference, and EVPI
+- [Diagnostics](spec/DIAGNOSTICS.md): error/warning registry, check modes, and replay tokens
+- [Host ABI](spec/HOST_ABI.md): data hooks, CLI/WASM envelopes, and report/X-ray JSON schemas
 
 ## Decision records
 
-A later record can amend a spec or an earlier record.
+Numbered ADRs record semantic and architectural choices (a later record can refine or supersede an
+earlier spec section or ADR):
 
 - [0001 Decision theories](adr/0001-decision-theories-and-extensibility.md)
 - [0002 Assertion provenance](adr/0002-check-assertion-provenance.md)

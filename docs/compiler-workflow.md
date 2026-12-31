@@ -84,7 +84,7 @@ npm run test
 ## Docs tests
 
 `cargo test -p omen-cli --test docs_drift` checks the docs: byte budgets, links, commands, flags,
-codes, `omn` blocks and shown output. For one file:
+codes, `rust`/`omn` blocks and shown output. For one file:
 
 ```sh
 OMEN_DOC=docs/defaults.md cargo test -p omen-cli --test docs_drift
@@ -137,4 +137,4 @@ OMEN_DOC=docs/defaults.md cargo test -p omen-cli --test docs_drift
 
 1. Put it under `docs/` and link it from [the hub](README.md) or [the guide index](guide/README.md).
 2. Give it a byte budget in `docs/docs-budget.tsv`.
-3. Run the docs tests. Each `omn` block must check and be formatted.
+3. Run the docs tests. Each Omen block (`rust` fence) must check and be formatted.

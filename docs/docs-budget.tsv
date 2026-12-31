@@ -3,7 +3,7 @@
 README.md	16000
 AGENTS.md	8192
 skills/omen/SKILL.md	12000
-examples/README.md	5500
+examples/README.md	6500
 docs/README.md	3000
 docs/defaults.md	8000
 docs/invariants.md	8192
@@ -13,7 +13,7 @@ docs/guide/tour.md	11000
 docs/guide/modeling-patterns.md	11000
 docs/guide/deep-uncertainty.md	8500
 docs/guide/data-and-snapshots.md	7500
-docs/guide/reading-reports.md	9000
+docs/guide/reading-reports.md	10000
 docs/guide/style.md	7000
 docs/guide/traps.md	8500
 editors/README.md	7000

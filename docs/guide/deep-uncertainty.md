@@ -1,21 +1,24 @@
 # When you have no odds
 
-## Three ways not to know
+## Three ways of representing uncertainty
 
-| Write | It means | Has a probability |
+Omen separates three kinds of "I don't know" that spreadsheets tend to lump together:
+
+| Construct | What it means | Has a probability? |
 |---|---|---|
-| `sample(key, law, date)` | Luck that has yet to play out, or that nobody could learn. | yes |
-| `believe(key, law)` | A fact already settled that you do not know. | yes |
-| `scenario(Enum)` | An alternative you will not put a number on. | no |
+| `sample(key, law, date)` | Future luck or noise that hasn't played out yet (or couldn't be learned ahead of time). | Yes |
+| `believe(key, law)` | An unknown fact that is already settled in the world. | Yes |
+| `scenario(Enum)` | Competing regimes or possibilities you refuse to assign probabilities to. | No |
 
-`believe` and `sample` differ in what the report does with them. A `believe` draw can be
-given a value of information, what it is worth to learn it before you choose. A plain
-`sample` is treated as luck.
+The practical difference between `believe` and `sample` shows up in reports: Omen computes value of
+information (EVPI) for `believe` draws -- telling you what learning that fact beforehand would be
+worth -- whereas plain `sample` draws are treated as irreducible luck.
 
-`scenario` has no weights, so it cannot be averaged. Keep a separate result for each case.
+Because `scenario` carries no weights, Omen refuses to average across its variants. Instead, you
+either keep a separate result per scenario or use a robust decision rule:
 
 <!-- omen-test: name market.omn | test -->
-```omn
+```rust
 // A market stall. Nobody will put odds on the crowd. Invented.
 enum Crowd { Thin, Full }
 enum Order { Small, Large }
@@ -40,22 +43,24 @@ report worst = compare_actions(Maximin, Stock, profit());
 report regret = compare_actions(MinimaxRegret, Stock, profit());
 ```
 
-Asking for one average over the crowd is an error, E-SCENARIO.
+If you try to compute a single `expected(profit())` without addressing `Crowd`, the checker stops
+you with `E-SCENARIO`.
 
-## Two rules that need no odds
+## Two rules that need no probabilities
 
-By hand, the average profit in each case:
+Worked out by hand, the expected profit for each plan in each crowd regime looks like this:
 
 | | Thin | Full |
 |---|---|---|
 | Small | 35 | 80 |
 | Large | -75 | 150 |
 
-`Maximin` picks the choice whose worst case is best. Small's worst is 35 and Large's is -75.
-
-`MinimaxRegret` asks how much you could be kicking yourself. Regret is the gap to the best
-choice for the case that happened. Small gives up 70 on a full day. Large gives up 110 on a
-thin one. Small has the smaller largest regret.
+- **`Maximin`** maximizes your worst-case scenario. Here `Small`'s worst case is $35, while
+  `Large`'s is -$75, so `Maximin` picks `Small`.
+- **`MinimaxRegret`** minimizes how much you could end up kicking yourself after the fact. Regret
+  is the gap between what you got and the best choice for whichever scenario actually occurred:
+  `Small` gives up $70 on a full day (150 - 80), while `Large` gives up $110 on a thin day
+  (35 - (-75)). `Small` has the smaller worst-case regret, so it wins here too.
 
 ```text
 $ omen run market.omn --as-of 2030-01-01
@@ -70,18 +75,18 @@ market.regret
   Flips to Large if demand (a festival day) goes above about 450 USD
 ```
 
-Both rules choose one plan before knowing the case. `CVaR(α)` is a third cautious rule, and
-needs no scenarios: it averages only the worst α share of worlds, so `CVaR` of a tenth is
-the average of the worst tenth.
+Both rules commit to a single plan before learning which scenario holds. (A third cautious rule,
+`CVaR(α)`, works even without scenarios: it averages only the worst `α` fraction of simulated
+worlds, so `CVaR(0.1)` evaluates the average of the worst tenth.)
 
-## A range of odds
+## Partially known odds with `credal` sets
 
-Sometimes you can bound the odds without fixing them. `credal` names such a set.
-`EAdmissible` keeps every choice that is best for at least one weighting. With no set named,
-it allows any weighting.
+Sometimes you can't justify a single point probability, yet you aren't completely clueless either --
+for instance, two almanacs disagree, placing the chance of a harsh winter somewhere between 10% and
+20%. You can express those bounds directly with `credal`, and rank with `EAdmissible`:
 
 <!-- omen-test: test -->
-```omn
+```rust
 enum Season { Mild, Harsh }
 enum Buy { Salt, NoSalt }
 policy Stockpile(view: Unit) -> Buy { NoSalt }
@@ -107,25 +112,31 @@ check exact narrowed {
 }
 ```
 
-The answer can be several choices. That means the bounds you gave do not settle it. If you
-do have one set of odds, say so with `assume_prior(S, weights, x)` and a sourced `simplex`.
+`EAdmissible` keeps every choice that is optimal for at least one weighting inside the set (or any
+weighting at all if no credal set is named). Getting multiple choices back isn't a failure -- it
+honestly tells you that your probability bounds aren't tight enough to settle the decision yet. On
+the other hand, if you *do* want to commit to one explicit weighting over a scenario, use
+`assume_prior(S, weights, x)` with a sourced `simplex`.
 
-## When the decision theory matters
+## When the decision theory itself matters
 
-`compare_actions` asks what happens if you act differently. That is enough while nothing in
-the model predicts you. When something reads your policy with `shadow`, three answers part
-ways, and you choose one with `under(Theory, Rule, Policy, x)`.
+Most everyday models can just call `compare_actions`, which asks what happens when you change your
+own action while holding the rest of the world fixed. That stops being enough the moment something
+else in the model *predicts* your policy via `shadow`. In those cases, three standard decision
+theories disagree, and Omen makes you pick one explicitly with `under(Theory, Rule, Policy, x)`:
 
-- **CDT** (causal): your choice changes only your own act. The prediction stays as it was.
-- **EDT** (evidential): your choice is also news about what kind of chooser you are, so it
-  shifts what you expect of everything correlated with it.
-- **FDT** (functional): you are choosing the rule, so every copy and every predictor of that
-  rule changes with you.
+- **CDT (causal):** Your choice only changes your own act; any upstream prediction stays fixed at
+  whatever the policy naturally would have done.
+- **EDT (evidential):** Your choice is treated as evidence about what kind of agent you are,
+  conditioning everything correlated with your action on the choice you make.
+- **FDT (functional):** You are choosing the decision procedure itself, so every linked copy and
+  predictor of that procedure changes along with you.
 
-Here two players run the same strategy. CDT says defect. FDT says cooperate.
+In a twin prisoner's dilemma, where another player runs the exact same strategy via `shadow(Play, ())`,
+CDT defects while FDT cooperates:
 
 <!-- omen-test: file tests/decision-theory/03_twin_prisoners_dilemma.omn -->
-```omn
+```rust
 enum Move { Cooperate, Defect }
 policy Play(view: Unit) -> Move {
     if sample("strategy", Bernoulli(guess(0.5, "symmetric baseline")), latent) {
@@ -158,11 +169,12 @@ report causal = under(CDT, EU, Play, score());
 report functional = under(FDT, EU, Play, score());
 ```
 
-More cases live in [tests/decision-theory](../../tests/decision-theory/): a
-[predictor with two boxes](../../tests/decision-theory/01_newcomb.omn), a
-[common cause](../../tests/decision-theory/02_smoking_lesion.omn),
-[unknown urn odds](../../tests/decision-theory/04_ellsberg_knightian.omn) and
-[threats and transparent boxes](../../tests/decision-theory/08_imp_and_transparent_newcomb.omn).
-The exact definitions are in the
-[semantics](../spec/STOCHASTIC_SEMANTICS.md#interventions-and-optimization-v0-core). The
-theory is an input to your conclusion, so say who chose it.
+You can inspect more classic cases in [tests/decision-theory](../../tests/decision-theory/),
+including [Newcomb's problem](../../tests/decision-theory/01_newcomb.omn), the
+[smoking lesion](../../tests/decision-theory/02_smoking_lesion.omn),
+[Ellsberg's urn](../../tests/decision-theory/04_ellsberg_knightian.omn), and
+[transparent Newcomb](../../tests/decision-theory/08_imp_and_transparent_newcomb.omn). The formal
+intervention rules live in
+[stochastic semantics](../spec/STOCHASTIC_SEMANTICS.md#interventions-and-optimization). Since the
+choice of decision theory is itself a substantive assumption, treat it as an explicit input to any
+recommendation.

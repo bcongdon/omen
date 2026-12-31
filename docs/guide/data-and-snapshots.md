@@ -1,12 +1,13 @@
 # Data and snapshots
 
-A model has no access to files, the network or a clock. It declares what it needs with
-`data`, and you hand the records in when you run it.
+An Omen model has zero ambient authority: it cannot open files, hit the network, or read the system
+clock. Instead, the model declares the typed inputs it expects using `data`, and you pass the
+actual records in when you run it.
 
-## Hooks and fixtures
+## Hooks and in-source fixtures
 
 <!-- omen-test: name turnout.omn | test -->
-```omn
+```rust
 // How many turn up to a weekly repair cafe? Invented.
 struct Evening { day: Date, visitors: Int }
 data Log: List<Evening>;
@@ -18,15 +19,15 @@ fn typical() -> Real { fold(Log, 0, |total, e| total + e.visitors) / len(Log) }
 report average = typical();
 ```
 
-`data` is the hook. `provide` is a fixture: stand-in records kept in the source, so the model
-checks and tests on its own. Anything you pass with `--data` replaces the fixture. Do not
-quote results from a fixture as if they were measured.
+Here `data Log: List<Evening>;` declares the hook (identified globally by module and name, so
+`turnout.Log`), while `provide Log = ...;` supplies an in-source fixture so the file can be checked
+and tested standalone. Anything you pass via `--data` overrides the fixture completely. To be
+clear, fixtures are just synthetic stand-ins for development and tests -- don't quote results from a
+`provide` block as real observations.
 
-A hook is named by its module and its name, here `turnout.Log`.
+## CSV and TSV tables
 
-## CSV and TSV
-
-A table needs a header row, with one column per field.
+Plain tables need a header row with one column per struct field:
 
 <!-- omen-test: name log.csv -->
 ```csv
@@ -47,8 +48,8 @@ sources
   Fact  turnout.Log  data hook turnout.Log  (urn:omen:file:log.csv)
 ```
 
-The file name `log.csv` picked the hook `Log`. When the names differ, say which hook you
-mean with `Hook=path`:
+Because the filename `log.csv` matches the hook `Log`, Omen binds it automatically. When the
+filename doesn't match (or when a model has multiple hooks), prefix the path with `Hook=`:
 
 <!-- omen-test: name december.tsv -->
 ```tsv
@@ -64,17 +65,18 @@ omen run  as of 2030-01-01  seed 0  10,000 worlds  model 1b378f4f
 turnout.average: mean 22
 ```
 
-Each `--data` supplies a whole hook. Two files for one hook are E-DATA, so join them first.
-A bad cell is E-DATA too, with the file, row and column. Numbers are plain: `1200`, not
-`$1,200`. A table counts as a `Fact` and is never stale.
+Each `--data` flag supplies one complete hook -- passing two files for the same hook is an
+`E-DATA` error, so concatenate them beforehand if needed. Malformed cells also fail with `E-DATA`
+pointing at the exact file, row, and column. Keep numbers plain (`1200`, not `$1,200`). CSV and
+TSV inputs are treated as `Fact` standing with no expiry timestamp, so they never go stale.
 
 ## JSON snapshots
 
-Use JSON when you need to say where records came from, how they were obtained and how long
-they stay fresh.
+When you want to track where a dataset came from, whether it's a `Fact` or `Calibrated` estimate,
+and how old it's allowed to get, pass a JSON snapshot instead:
 
 <!-- omen-test: name cafe.omn -->
-```omn
+```rust
 data Visitors: List<Int>;
 provide Visitors = [9, 12];
 report busiest = fold(Visitors, 0, |best, n| max(best, n));
@@ -107,27 +109,30 @@ sources
       data hook cafe.Visitors  (urn:example:sign-in-sheet, synced 2029-12-01T00:00:00Z, STALE)
 ```
 
-The entry is a month old and its limit is 7 days. The run goes on, marks the source STALE and
-prints W-STALE-FACT on standard error. Fetch a new snapshot. Editing `synced_at` only hides
-the age.
+Because the snapshot is a month old and `max_age_days` is 7, Omen still completes the run, flags the
+source as `STALE` in the ledger, and prints `W-STALE-FACT` on stderr. (Resist the urge to hand-edit
+`synced_at` to silence the warning -- refresh the actual data.)
 
-The fields and value encodings are listed by `omen guide host` and in the
-[host ABI](../spec/HOST_ABI.md). `standing` is `Fact`, or `Calibrated` with the sample size
-`n`. A `source_uri` is a label and is never fetched.
+You can look up the exact JSON fields and value encodings offline with `omen guide host` or in the
+[host ABI](../spec/HOST_ABI.md). `standing` can be `Fact` (with `n: null`) or `Calibrated` (with
+the sample size `n`), and `source_uri` is strictly a label: Omen never fetches URLs.
 
-## Extra hooks
+## Extra hooks in shared snapshots
 
-An entry for a hook the model does not read is an error, since it usually means a typo. If
-one snapshot file serves several models, pass `--allow-unused-data`.
+By default, passing a snapshot entry for a hook that the model never reads fails with `E-DATA` (it
+usually catches typos). If you maintain one shared snapshot file for several models, pass
+`--allow-unused-data` to skip entries the current model doesn't reference.
 
-## Records that get revised
+## Vintage series (records that get revised)
 
-Published figures are often corrected later. A `Series<T>` keeps every version of each
-record, and `as_of_cut` returns what was visible on a date. A model that replays an old
-decision then cannot use a correction that arrived afterwards.
+Real-world datasets get corrected after publication. If you want to backtest or replay a past
+decision honestly, you can't let a model see a December revision when pretending to stand in
+November. `Series<T>` stores every revision of each record alongside both its event date and the
+date it first became available, and `as_of_cut` slices the series to what was actually visible on a
+given date:
 
 <!-- omen-test: test -->
-```omn
+```rust
 require date("2030-01-01") <= now;
 
 data Readings: Series<USD>;
@@ -148,8 +153,7 @@ check exact first { assert_eq(total(date("2029-11-15")), 92.USD) }
 check exact revised { total(date("2030-01-01")) == as_revised }
 ```
 
-A row is `(id, event date, date it became available, revision, value)`, with `None` as the
-value for a deletion.
-
-`require` states what the model assumes about the run date. Running it with an earlier
-`--as-of` fails with E-DATA.
+In a `provide` fixture, each tuple is `(id, event_date, available_date, revision, value)`, where
+`None` marks a deletion. Notice the `require` line at the top: it guards the `--as-of` date so the
+model can prove `2030-01-01 <= now` statically (running with an earlier `--as-of` fails up front
+with `E-DATA`).
