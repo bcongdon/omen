@@ -193,6 +193,22 @@ const sessions = [
     // Provenance.
     await t.open('#party_tent'); await page.locator('.o-val').first().click(); await page.click('text=Trace in X-Ray'); await page.waitForSelector('#inspector:not([hidden])'); t.ok('a number opens at its node in X-Ray', await t.count('.node.chosen') === 1 && /mode=xray/.test(await t.hash()), await t.hash());
   }],
+  ['the rail', async t => {
+    const { page } = t, top = () => page.locator('.o-rail-box').evaluate(e => Math.round(e.getBoundingClientRect().top)), down = async () => { await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight)); await page.waitForTimeout(150); };
+    for (const [hash, where, knob] of [['#portfolio_glidepath', 'index.html', 'tax_rate'], ['#saas_runway', 'index.html', 'multiple'], ['?view=examples/used_van.view.js', 'page.html', 'repair']]) {
+      await page.setViewportSize({ width: 1280, height: 900 }); await t.open(hash, where); await down();
+      const far = await page.evaluate(() => scrollY), entry = `[data-knob=${knob}] .o-entry`, was = await page.inputValue(entry);
+      t.ok(`${hash} keeps its rail under the bar`, far > 700 && await top() === 46, `top ${await top()} at ${far}`);
+      // By hand, because a locator would scroll the page to reach the slider.
+      const box = await page.locator(`[data-knob=${knob}] input[type=range]`).boundingBox(), y = box.y + box.height / 2;
+      await page.mouse.move(box.x + box.width * 0.4, y); await page.mouse.down(); await page.mouse.move(box.x + box.width * 0.7, y, { steps: 4 }); await page.mouse.up(); await t.ready();
+      t.ok('and a slider there still works', box.y > 46 && box.y < 900 && await page.inputValue(entry) !== was && await page.evaluate(() => scrollY) > 700, `${was} to ${await page.inputValue(entry)}`);
+      // A rail taller than the window scrolls by itself, to its last slider.
+      await page.setViewportSize({ width: 1280, height: 420 }); await down();
+      const last = await page.locator('.o-rail-box aside').evaluate(e => { e.scrollTop = e.scrollHeight; const r = [...e.querySelectorAll('.o-slider')].at(-1).getBoundingClientRect(); return { own: e.scrollHeight > e.clientHeight, top: r.top, bottom: r.bottom, foot: e.getBoundingClientRect().bottom }; });
+      t.ok('a tall rail scrolls to its end', last.own && last.top > 46 && last.bottom <= 420 && last.foot <= 420, JSON.stringify(last));
+    }
+  }],
   ['van page', async t => {
     await t.open('#used_van'); const { page } = t; await t.settled();
     t.ok('a hundred vans', await t.count('[data-hundred] svg g') === 100 && await page.locator('[data-hundred]').getAttribute('data-hundred') === '63,3,27,7', await page.locator('[data-hundred]').getAttribute('data-hundred'));
