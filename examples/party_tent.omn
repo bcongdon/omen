@@ -1,0 +1,31 @@
+// Rent a tent for Saturday's garden party? A forecast arrives on Thursday.
+let thursday = date("2030-06-06");
+let tent_price = fact(200.USD, "rental shop's quote");
+let spoiled = guess(800.USD, "food and chairs ruined by rain");
+
+fn rain() -> Bool { believe("rain", Bernoulli(guess(0.3, "June rain rate in recent years"))) }
+sensor bulletin(wet: Bool) -> Bool because "Thursday evening weather forecast" {
+    Bernoulli(if wet {
+        guess(0.8, "rainy Saturdays it calls")
+    } else {
+        guess(0.2, "dry Saturdays it calls wet")
+    })
+}
+fn forecast() -> Bool { measure(bulletin, "bulletin", rain(), thursday) }
+
+enum Cover { Tent, Open }
+policy Choose(warned: Bool) -> Cover {
+    if warned { Tent } else { Open }
+}
+fn outcome() -> USD {
+    match decide @ thursday Choose(forecast()) {
+        Tent => -tent_price,
+        Open => if rain() { -spoiled } else { 0.USD }
+    }
+}
+report party = compare_actions(EU, Choose, outcome());
+
+// P(forecast) = 0.3 * 0.8 + 0.7 * 0.2 = 0.38.
+// Following it costs 0.38 * 200 + 0.3 * 0.2 * 800 = 124 USD on average, vs 200 USD for always Tent.
+check exact forecast_rate { assert_eq(probability(forecast()), 0.38) }
+check exact follow_forecast { assert_eq(value(compare_actions(EU, Choose, outcome())), -124.USD) }

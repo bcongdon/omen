@@ -76,6 +76,7 @@ fn every_program_checks_cleanly() {
             let expected: &[&str] = match name.rsplit('/').next().unwrap() {
                 "power_contract_composed.omn"
                 | "offshore_commissioning.omn"
+                | "party_tent.omn"
                 | "port_buffer.omn"
                 | "used_van.omn" => &["W-DECLASSIFY"],
                 n if n.starts_with("05_") => {
@@ -109,7 +110,7 @@ fn every_program_passes_its_own_tests() {
     let schema = jsonschema::validator_for(&report_schema()).unwrap();
     let dirs = ["tests/decision-theory", "tests/corpus", "examples"];
     let names: Vec<String> = dirs.iter().flat_map(|dir| programs(dir)).collect();
-    assert_eq!(names.len(), 17);
+    assert_eq!(names.len(), 18);
     for name in names {
         let response = json(&["test", &name]);
         assert_eq!(response["exit"], 0, "{name}");
@@ -156,7 +157,9 @@ fn corpus_models_run_and_draw() {
         // Every path of the others runs through arithmetic or a table, which
         // has no site to record.
         let weighted = edges.iter().any(|e| !e["variance"].is_null());
-        let expected = ["power_contract", "offshore", "used_van"].iter().any(|n| name.contains(n));
+        let expected = ["power_contract", "offshore", "party_tent", "used_van"]
+            .iter()
+            .any(|n| name.contains(n));
         assert_eq!(weighted, expected, "{name}");
         // Human `run` names roots without their kind.
         for (op, wanted) in [("run", first.trim_start_matches("report:")), ("xray", first)] {
@@ -175,7 +178,11 @@ fn examples_reach_their_conclusions() {
         String::from_utf8(output.stdout).unwrap()
     };
     for (name, lines) in [
-        ("saas_runway", &["Best: HireEarly, its largest regret is", "Best: Bootstrap, beats"][..]),
+        (
+            "party_tent",
+            &["Best: Tent if true else Open, beats always Tent", "Worth learning first:"][..],
+        ),
+        ("saas_runway", &["Best: HireEarly, its largest regret is", "Best: Bootstrap, beats"]),
         ("portfolio_glidepath", &["Best: Growth, beats", "Best: Cautious, beats"]),
         ("forecast_sizing", &["Best: 0.25, beats 0.5", "Worth learning first:"]),
         ("port_buffer", &["Best: Clear: Wait, Busy: Buffer, Jammed: Air", "Worth learning first:"]),

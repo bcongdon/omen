@@ -142,7 +142,7 @@ fn webassembly_matches_native() {
 #[test]
 fn corpus_reports_match_one_worker() {
     let seeds = omen_testgen::corpus::seeds();
-    assert_eq!(seeds.len(), 17);
+    assert_eq!(seeds.len(), 18);
     for seed in seeds {
         let report = |workers, reversed| {
             with_schedule(Schedule { workers, reversed }, || {

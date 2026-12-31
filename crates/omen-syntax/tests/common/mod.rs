@@ -8,7 +8,7 @@ pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Fenced blocks whose info string is exactly `omn`, as in the specs and guide.
+/// Fenced blocks whose info string is `omn` or `rust`, as in the skill, specs and guide.
 pub fn omn_blocks(markdown: &str) -> Vec<String> {
     let mut blocks = Vec::new();
     let mut current: Option<String> = None;
@@ -20,7 +20,7 @@ pub fn omn_blocks(markdown: &str) -> Vec<String> {
                 block.push_str(line);
                 block.push('\n');
             }
-            (None, Some("omn")) => current = Some(String::new()),
+            (None, Some("omn" | "rust")) => current = Some(String::new()),
             _ => {}
         }
     }
