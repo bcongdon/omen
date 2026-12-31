@@ -1,0 +1,13 @@
+{
+  "name": "tree-sitter-omen",
+  "version": "0.1.0",
+  "description": "Tree-sitter grammar for the Omen language",
+  "private": true,
+  "devDependencies": {
+    "tree-sitter-cli": "0.27.3"
+  },
+  "scripts": {
+    "generate": "tree-sitter generate --abi 15",
+    "test": "tree-sitter test"
+  }
+}

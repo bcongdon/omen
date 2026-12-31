@@ -1,0 +1,455 @@
+==================
+Import and data
+==================
+
+import "shared.omn" as shared;
+pub data demand: List<Option<Date>>;
+
+---
+
+(source_file
+  (import_item
+    (string)
+    (identifier))
+  (data_item
+    (identifier)
+    (type
+      (upper_identifier)
+      (type_arguments
+        (type
+          (upper_identifier)
+          (type_arguments
+            (type
+              (upper_identifier))))))))
+
+==================
+Let with provenance
+==================
+
+pub let fee: USD/Share = fact(12.5.USD, "fee \"rule\"") / 1.Share;
+
+---
+
+(source_file
+  (let_item
+    (identifier)
+    (type
+      (upper_identifier)
+      (unit_factor
+        (upper_identifier)))
+    (binary_expression
+      (call_expression
+        (identifier)
+        (arguments
+          (unit_value
+            (number)
+            (unit_suffix
+              (unit_name)))
+          (string
+            (escape_sequence)
+            (escape_sequence))))
+      (unit_value
+        (number)
+        (unit_suffix
+          (unit_name))))))
+
+==================
+Units and unit suffixes
+==================
+
+unit Loaf;
+unit kWh = 1000 * Wh;
+unit Speed = shared.Meter / (60 * Minutes);
+let a = 5.energy.MWh + 1.5 + 14.Days + 0.16.kTon + 1.5.shared.kWh;
+
+---
+
+(source_file
+  (unit_item
+    (upper_identifier))
+  (unit_item
+    (identifier)
+    (unit_product
+      (number)
+      (unit_name
+        (upper_identifier))))
+  (unit_item
+    (upper_identifier)
+    (unit_product
+      (unit_name
+        (qualified_name
+          (identifier)
+          (upper_identifier)))
+      (unit_product
+        (number)
+        (unit_name
+          (upper_identifier)))))
+  (let_item
+    (identifier)
+    (binary_expression
+      (binary_expression
+        (binary_expression
+          (binary_expression
+            (unit_value
+              (number)
+              (unit_suffix
+                (unit_name)
+                (unit_name)))
+            (number))
+          (unit_value
+            (number)
+            (unit_suffix
+              (unit_name))))
+        (unit_value
+          (number)
+          (unit_suffix
+            (unit_name))))
+      (unit_value
+        (number)
+        (unit_suffix
+          (unit_name)
+          (unit_name))))))
+
+==================
+Type aliases
+==================
+
+type Money<T, U> = PreTax<RealUSD<2030>> where self >= 0.USD;
+type Rate = Qty<1/Year>;
+
+---
+
+(source_file
+  (type_item
+    (upper_identifier)
+    (type_parameters
+      (upper_identifier)
+      (upper_identifier))
+    (type
+      (upper_identifier)
+      (type_arguments
+        (type
+          (upper_identifier)
+          (type_arguments
+            (number)))))
+    (binary_expression
+      (identifier)
+      (unit_value
+        (number)
+        (unit_suffix
+          (unit_name)))))
+  (type_item
+    (upper_identifier)
+    (type
+      (upper_identifier)
+      (type_arguments
+        (reciprocal_unit
+          (number)
+          (unit_factor
+            (upper_identifier)))))))
+
+==================
+Struct and enum
+==================
+
+linear struct Lot { shares: Share, at: Real @ now, p: Prob / {Fact, Guess}, w: USD*Share/Year @ (later) / {Calibrated}, }
+enum Deal { Buy, Walk(Int, List<Date>), }
+
+---
+
+(source_file
+  (struct_item
+    (upper_identifier)
+    (field_list
+      (field_declaration
+        (identifier)
+        (type
+          (upper_identifier)))
+      (field_declaration
+        (identifier)
+        (type
+          (upper_identifier)
+          (identifier)))
+      (field_declaration
+        (identifier)
+        (type
+          (upper_identifier)
+          (provenance_set
+            (provenance_kind
+              (upper_identifier))
+            (provenance_kind
+              (upper_identifier)))))
+      (field_declaration
+        (identifier)
+        (type
+          (upper_identifier)
+          (unit_factor
+            (upper_identifier))
+          (unit_factor
+            (upper_identifier))
+          (parenthesized_expression
+            (identifier))
+          (provenance_set
+            (provenance_kind
+              (upper_identifier)))))))
+  (enum_item
+    (upper_identifier)
+    (variant_list
+      (variant
+        (upper_identifier))
+      (variant
+        (upper_identifier)
+        (type
+          (upper_identifier))
+        (type
+          (upper_identifier)
+          (type_arguments
+            (type
+              (upper_identifier))))))))
+
+==================
+Function with rows
+==================
+
+stochastic fn noisy(day: Date) -> Prob / {Fact} introduces {} needs { Sample, Data<Log> } { low }
+
+---
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type
+          (upper_identifier))))
+    (type
+      (upper_identifier)
+      (provenance_set
+        (provenance_kind
+          (upper_identifier))))
+    (introduces_clause)
+    (needs_clause
+      (type
+        (upper_identifier))
+      (type
+        (upper_identifier)
+        (type_arguments
+          (type
+            (upper_identifier)))))
+    (block
+      (identifier))))
+
+==================
+Groups
+==================
+
+facts "synthetic schedule" { let low: Prob = 0.05; pub let high = 0.2; }
+guesses "a hunch" { let n = 2; }
+preferences "taste" { let p = 3; }
+
+---
+
+(source_file
+  (group_item
+    (string)
+    (group_body
+      (group_member
+        (identifier)
+        (type
+          (upper_identifier))
+        (number))
+      (group_member
+        (identifier)
+        (number))))
+  (group_item
+    (string)
+    (group_body
+      (group_member
+        (identifier)
+        (number))))
+  (group_item
+    (string)
+    (group_body
+      (group_member
+        (identifier)
+        (number)))))
+
+==================
+Policy, sensor and credal
+==================
+
+policy Act(view: Bool) -> Deal { if view { Buy } else { Walk } }
+sensor lab(state: Bool,) -> Bool because "weekly report" { state }
+credal Tilted(One, shared.Axis) because "draw records" { (A, B) >= 3 / 5, 2 * (A, B) == 1, }
+
+---
+
+(source_file
+  (policy_item
+    (upper_identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type
+          (upper_identifier))))
+    (type
+      (upper_identifier))
+    (block
+      (if_expression
+        (identifier)
+        (block
+          (upper_identifier))
+        (block
+          (upper_identifier)))))
+  (sensor_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type
+          (upper_identifier))))
+    (type
+      (upper_identifier))
+    (string)
+    (block
+      (identifier)))
+  (credal_item
+    (upper_identifier)
+    (upper_identifier)
+    (qualified_name
+      (identifier)
+      (upper_identifier))
+    (string)
+    (bound_list
+      (binary_expression
+        (tuple_expression
+          (upper_identifier)
+          (upper_identifier))
+        (binary_expression
+          (number)
+          (number)))
+      (binary_expression
+        (binary_expression
+          (number)
+          (tuple_expression
+            (upper_identifier)
+            (upper_identifier)))
+        (number)))))
+
+==================
+Roots and checks
+==================
+
+require now <= date("2030-01-01") && now >= date("2029-01-01");
+provide shared.Rows = shared.default;
+report first = body(1);
+xray first;
+check exact one { a == a }
+reject "E-UNIT" { 1.USD + 1.Share }
+
+---
+
+(source_file
+  (require_item
+    (binary_expression
+      (binary_expression
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (string))))
+      (binary_expression
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (string))))))
+  (provide_item
+    (qualified_name
+      (identifier)
+      (upper_identifier))
+    (field_expression
+      (identifier)
+      (identifier)))
+  (report_item
+    (identifier)
+    (call_expression
+      (identifier)
+      (arguments
+        (number))))
+  (xray_item
+    (identifier))
+  (check_item
+    (check_mode)
+    (identifier)
+    (block
+      (binary_expression
+        (identifier)
+        (identifier))))
+  (reject_item
+    (string)
+    (block
+      (binary_expression
+        (unit_value
+          (number)
+          (unit_suffix
+            (unit_name)))
+        (unit_value
+          (number)
+          (unit_suffix
+            (unit_name)))))))
+
+==================
+Contextual words are names
+==================
+
+fn words(data: Int, unit: Int) -> Int {
+    let report = data + unit;
+    let from = policy.exact + where;
+    let type = x.match + x.true;
+    report
+}
+
+---
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type
+          (upper_identifier)))
+      (parameter
+        (identifier)
+        (type
+          (upper_identifier))))
+    (type
+      (upper_identifier))
+    (block
+      (let_statement
+        (binding_pattern
+          (identifier))
+        (binary_expression
+          (identifier)
+          (identifier)))
+      (let_statement
+        (binding_pattern
+          (identifier))
+        (binary_expression
+          (field_expression
+            (identifier)
+            (identifier))
+          (identifier)))
+      (let_statement
+        (binding_pattern
+          (identifier))
+        (binary_expression
+          (field_expression
+            (identifier)
+            (identifier))
+          (field_expression
+            (identifier)
+            (identifier))))
+      (identifier))))

@@ -1,0 +1,60 @@
+// A bakery decides how much flour to order.
+// <- comment
+unit Loaf;
+// <- keyword
+//   ^ type
+pub data sales: List<Int>;
+// <- keyword
+//  ^ keyword
+//       ^ variable
+//              ^ type.builtin
+//                   ^ type.builtin
+
+let price = fact(6.USD, "shelf label");
+// <- keyword
+//  ^ variable
+//          ^ function.builtin
+//               ^ number
+//                 ^ type
+//                      ^ string
+let demand = guess(120.Loaf, "last spring");
+//           ^ function.builtin
+//                     ^ type
+
+enum Order { Small, Large }
+// <- keyword
+//   ^ type
+//           ^ constructor
+
+policy Restock(sold_out: Bool) -> Order {
+// <- keyword
+//     ^ function
+//             ^ variable.parameter
+//                       ^ type.builtin
+    if sold_out { Large } else { Small }
+//  ^ keyword
+//                        ^ keyword
+}
+
+fn buy(unit: USD/Loaf) -> Prob / {Guess} {
+// <- keyword
+// ^ function
+//     ^ variable.parameter
+//                 ^ type
+//                                 ^ type.builtin
+    let data = true;
+//  ^ keyword
+//      ^ variable
+//             ^ boolean
+    let day = decide @ now Restock(false);
+//            ^ keyword
+//                     ^ constant.builtin
+//                         ^ function.call
+    guess(0.5, "chance of rain")
+//  ^ function.builtin
+//        ^ number
+}
+check exact cheap { assert_eq(price, 6.USD) }
+// <- keyword
+//    ^ keyword
+//                  ^ function.call

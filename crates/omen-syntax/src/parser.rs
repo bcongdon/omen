@@ -62,7 +62,8 @@ struct Parser<'a> {
     fatal: bool,
 }
 
-const ITEM_WORDS: &[&str] = &[
+/// Words that begin an item. Elsewhere all but `let` are ordinary names.
+pub const ITEM_WORDS: &[&str] = &[
     "facts",
     "guesses",
     "preferences",
@@ -90,7 +91,7 @@ const ITEM_WORDS: &[&str] = &[
 ];
 
 /// Words that begin or continue an expression, and so can never be read back as a name.
-const RESERVED: &[&str] =
+pub const RESERVED: &[&str] =
     &["true", "false", "if", "else", "match", "let", "decide", "update", "belief"];
 
 use TokenKind as T;

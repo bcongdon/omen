@@ -1,0 +1,14 @@
+id = "omen"
+name = "Omen"
+description = "Omen language support"
+version = "0.1.0"
+schema_version = 1
+authors = ["Omen contributors"]
+
+# The grammar is not published, and the generated parser is not checked in.
+# Zed needs a git repository that holds src/parser.c, so make a local one and
+# fill in the two values below. See editors/README.md, "Zed". Do not commit
+# your local values.
+[grammars.omen]
+repository = "file:///path/to/your/local/tree-sitter-omen"
+rev = "0000000000000000000000000000000000000000"

@@ -13,5 +13,5 @@ mod token;
 
 pub use format::{format_source, respond};
 pub use lexer::lex;
-pub use parser::{MAX_DEPTH, Parsed, parse};
+pub use parser::{ITEM_WORDS, MAX_DEPTH, Parsed, RESERVED, parse};
 pub use token::{Token, TokenKind, Tokens};

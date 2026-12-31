@@ -1,0 +1,164 @@
+==================
+Chained comparison
+:error
+==================
+
+let a = 1 < 2 < 3;
+
+---
+
+
+
+==================
+Mixed chained comparison
+:error
+==================
+
+let a = x == y < z;
+
+---
+
+
+
+==================
+Bare leading decimal point
+:error
+==================
+
+let a = .5;
+
+---
+
+
+
+==================
+Exponent
+:error
+==================
+
+let a = 1e6;
+
+---
+
+
+
+==================
+Missing fraction
+:error
+==================
+
+let a = 5.;
+
+---
+
+
+
+==================
+Spaced unit suffix
+:error
+==================
+
+let a = 5 .USD;
+
+---
+
+
+
+==================
+Missing else
+:error
+==================
+
+let a = if x { 1 };
+
+---
+
+
+
+==================
+Reserved word as a name
+:error
+==================
+
+let match = 1;
+
+---
+
+
+
+==================
+Reserved word as a parameter
+:error
+==================
+
+fn f(update: Int) -> Int { 1 }
+
+---
+
+
+
+==================
+Underscore as a value
+:error
+==================
+
+let a = _ + 1;
+
+---
+
+
+
+==================
+Zero parameter lambda
+:error
+==================
+
+let a = || 1;
+
+---
+
+
+
+==================
+Lowercase enum name
+:error
+==================
+
+enum deal { Buy }
+
+---
+
+
+
+==================
+Block without a result
+:error
+==================
+
+fn f() -> Int { let a = 1; }
+
+---
+
+
+
+==================
+Stray semicolon
+:error
+==================
+
+let a = 1;;
+
+---
+
+
+
+==================
+Public report
+:error
+==================
+
+pub report a = 1;
+
+---
+
+
