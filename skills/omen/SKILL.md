@@ -17,6 +17,28 @@ report risk = probability(delay());
 check exact calibration { assert_eq(probability(delay()), 0.25) }
 ~~~
 
+## Write this [v0-core]
+
+| Write | Not |
+|---|---|
+| `if a { x } else { y }` | `if a { x }` |
+| `0 < x && x < 1` | `0 < x < 1` |
+| `1000000`, `0.5`, `-1` | `1e6`, `1_000_000`, `.5` |
+| `14.Days`, `35.USD` | `14 Days`, `$35` |
+| `fact(35.USD, "tariff")`, `guess(0.2, "why")` | `35.USD` alone. Only 0, 1 and 2 need no source |
+| `fold(xs, 0, \|n, x\| n + x)`, `scan`, `map` | `for`, `while`, recursion |
+| `let y = 1; y + 1` | `let mut y`, `return y + 1;` |
+| `map(xs, \|x\| { x + 1 })` | `map(xs, \|x\| { x } + 1)`: the lambda ends at `}` |
+| `P { ..p, x: 2 }` | `P { x: 2, ..p }` |
+| `get(xs, i)` for a computed `i`, `xs[0]` for a proved one | `xs.get(i)`, `xs[i]` for any `i` |
+| `sample(("rain", day), law, latent)` | `sample(law)`, `"rain" + day` |
+| `check exact c { assert_eq(f(), 3) }` | `check c { f() == 3 }` |
+| `import "prices.omn" as prices;` | `use prices;` |
+| `compare_actions(EU, P, x)`, or `under(CDT, EU, P, x)` when a `shadow` predicts P | `under(EU, P, x)` |
+| `fact(42.USD, "quote") / 1.MWh` for a price | `unit MWh = 42 * USD;` |
+
+[Traps](../../docs/guide/traps.md) shows each common error with its fix, [patterns](../../docs/guide/modeling-patterns.md) has working recipes, and [style](../../docs/guide/style.md) says how to lay a model out.
+
 ## Edit loop [v0-core]
 
 1. Run `omen check model.omn --format json`. Read the first primary span and related sources. Look up the code with `omen guide E-KEY` or the relevant card. Never silence a grade error by changing an assumption's label. Unsure what belongs somewhere? Write `?` and check: the error gives its type, unit, deadline, allowed sources and names that fit.
@@ -24,6 +46,32 @@ check exact calibration { assert_eq(probability(delay()), 0.25) }
 3. Run `omen xray model.omn --format json`. Trace each report back through decision views, noise, source dates and implicit branches. Check shared procedure IDs against the intended causal story.
 4. Run `omen run model.omn --as-of 2030-01-01 --seed 0 --worlds 10000 --format json` for a fixture. Use the actual snapshot date for real inputs. Report conditional denominators, Pending mass, paired differences and assumptions that would change the answer.
 5. Finish with `omen fmt model.omn --check`, full check and test. Keep fixtures synthetic. Never paste sensitive snapshots into a test.
+
+## Command line [v0-core]
+
+| Command | For |
+|---|---|
+| `omen check m.omn` | The full static checker. No simulation |
+| `omen run m.omn --as-of DATE` | Simulate the reports. The date is required |
+| `omen test m.omn` | Run `check` and `reject` items, as of 2030-01-01 unless told |
+| `omen xray m.omn` | What each report depends on. Add `--as-of` for simulated weights |
+| `omen fmt m.omn` | Print the canonical text, without writing the file |
+| `omen guide [TOPIC or CODE]` | Offline cards |
+
+| Flag | On | Effect |
+|---|---|---|
+| `--format json` | all | One JSON envelope on stdout |
+| `--check` | `fmt` | Exit 1 if not canonical |
+| `--as-of DATE`, `--seed N`, `--worlds N` | `run`, `test`, `xray` | Seed 0 and 10,000 worlds by default |
+| `--data PATH`, `--data Hook=PATH` | `run`, `test`, `xray` | A JSON snapshot, or a `.csv` or `.tsv` table with a header. Repeats |
+| `--allow-unused-data` | `run`, `test`, `xray` | Accept entries for hooks nothing reads |
+| `--no-sweeps` | `run`, `xray` | Skip flip points. Faster drafts |
+| `--root NAME` | `xray` | One report or check |
+| `--replay TOKEN` | `test` | Rerun one failing world |
+| `--cache`, `--cache-dir DIR`, `--no-cache` | `run`, `test`, `xray` | Keep results between runs. Off by default |
+| `--backend scalar\|soa\|jit`, `--jit` | `run`, `test`, `xray` | What runs the worlds. Same bytes |
+
+Exit status is 0 for success, 1 for a model or test failure, 2 for a bad request or data. [Defaults](../../docs/defaults.md) lists the limits.
 
 ## Presenting a model: Model Pages [v0-core]
 
@@ -75,7 +123,7 @@ Preview with `node ui/serve.mjs name.view.js` after `./ui/build.sh` (it reloads 
 | Counting seats, tons, MWh | Declare it: `unit Seat;`, `unit MWh = 1000 * kWh;`. Operators convert between scales, signatures do not: `convert(x, kWh)`. A price or exchange rate is a sourced value, `fact(42.USD, "…") / 1.MWh`, never a unit. |
 | Prior is not conjugate | `update` takes any law that fits the likelihood. Beta/Bernoulli, Gamma/Poisson, Normal/Normal and Categorical priors stay exact; other pairs need simulation. |
 
-For theory changes use the [eight analytical games](../../tests/decision-theory/) and [composed models](../../tests/corpus/). For compiler changes find the owning crate in the [ABI map](../../docs/spec/HOST_ABI.md). Add a failing canary, run local tests, then verify both targets, JSON, guide drift and all fixtures.
+For theory changes use the [eight analytical games](../../tests/decision-theory/) and [composed models](../../tests/corpus/). For compiler changes find the owner in [invariants](../../docs/invariants.md) and follow the [workflow](../../docs/compiler-workflow.md). Add a failing canary, run local tests, then verify both targets, JSON, guide drift and all fixtures.
 
 ## Optional analyses [v1-solver]
 

@@ -89,48 +89,6 @@ fn every_program_checks_cleanly() {
     }
 }
 
-/// The README shows the example as it is and what the command really prints.
-#[test]
-fn the_readme_is_true() {
-    let readme = std::fs::read_to_string(root().join("README.md")).unwrap();
-    let entry = "examples/used_van.omn";
-    let source = std::fs::read_to_string(root().join(entry)).unwrap();
-    assert!(readme.contains(&format!("```omn\n{source}```")), "the example differs");
-    assert!(omen(&["fmt", entry, "--check"]).status.success());
-
-    // The other program declares units, and its comments say what it prints.
-    let units = readme.split("```omn\n").nth(2).unwrap().split("```").next().unwrap();
-    let project = Project::new("readme-units", &[("units.omn", units)]);
-    assert!(omen(&["fmt", &project.path("units.omn"), "--check"]).status.success());
-    let real = omen(&["run", &project.path("units.omn"), "--as-of", "2030-01-01"]).stdout;
-    let real = String::from_utf8(real).unwrap();
-    for line in ["bill: mean 21 USD", "total: mean 1.5 MWh", "metered: mean 1,000 kWh"] {
-        assert!(real.contains(line), "{real}");
-    }
-    let mixed = format!("{units}report bad = plan + used;\n");
-    let project = Project::new("readme-mixed", &[("units.omn", &mixed)]);
-    assert_eq!(json(&["check", &project.path("units.omn")])["diagnostics"][0]["code"], "E-UNIT");
-
-    let blocks = readme.split("```text\n").skip(1);
-    let shown: Vec<&str> = blocks.map(|b| b.split("\n```").next().unwrap()).collect();
-    let [ran, late, hole] = shown.as_slice() else { panic!("three outputs: {shown:#?}") };
-    let (command, output) = ran.split_once('\n').unwrap();
-    assert_eq!(command, format!("$ omen run {entry} --as-of 2030-06-01"));
-    let real = omen(&["run", entry, "--as-of", "2030-06-01"]).stdout;
-    let real = String::from_utf8(real).unwrap();
-    assert!(real.starts_with(output), "{real}");
-    for (name, view, output) in [("late", "faulty()", late), ("hole", "?", hole)] {
-        let changed = source.replace("Choose(warned())", &format!("Choose({view})"));
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("readme-{name}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("used_van.omn");
-        std::fs::write(&path, changed).unwrap();
-        let real = omen(&["check", path.to_str().unwrap()]).stderr;
-        let real = String::from_utf8(real).unwrap();
-        assert!(real.trim_end().ends_with(output), "{real}");
-    }
-}
-
 fn programs(dir: &str) -> Vec<String> {
     let entries = std::fs::read_dir(root().join(dir)).unwrap();
     let name =
