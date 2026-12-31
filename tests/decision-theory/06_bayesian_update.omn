@@ -1,7 +1,10 @@
 data Trials: List<Bool>;
 provide Trials = [true, false, true, true];
 fn posterior() -> Dist<Prob> needs { Data<Trials> } {
-    let prior = Beta(guess(2, "prior successes"), guess(3, "prior failures"));
+    let prior = Beta(
+        guess(2, "successes assumed before the trials"),
+        guess(3, "failures assumed before the trials")
+    );
     update prior from Trials using Bernoulli
 }
 // 3 successes, 1 failure. Beta(5,4), mean 5/9.

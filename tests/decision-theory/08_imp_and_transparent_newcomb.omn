@@ -1,6 +1,9 @@
 // Part one: which draws are one draw. An imp picks a coin of bias 1/5 or 4/5.
 fn bias(imp: String) -> Prob {
-    let low = believe(("bias", imp), Bernoulli(guess(0.5, "the imp is even-handed")));
+    let low = believe(
+        ("bias", imp),
+        Bernoulli(guess(0.5, "how often the imp picks the 1-in-5 coin"))
+    );
     if low { fact(0.2, "coin table") } else { fact(0.8, "coin table") }
 }
 fn toss(imp: String, key: String) -> Bool { sample((imp, key), Bernoulli(bias(imp)), latent) }
@@ -13,7 +16,7 @@ check exact two_imps { assert_eq(probability(toss("a", "x") != toss("b", "x")), 
 // on seeing the prize, and the agent sees the result before choosing.
 enum Box { OneBox, TwoBox }
 policy Take(full: Bool) -> Box {
-    if sample("disposition", Bernoulli(guess(0.5, "balanced population")), latent) {
+    if sample("disposition", Bernoulli(guess(0.5, "how often players take one box")), latent) {
         OneBox
     } else {
         TwoBox
@@ -43,7 +46,7 @@ check exact open_functional { assert_eq(value(under(FDT, EU, Take, open_boxes())
 // Part three: the hitchhiker. The act exists only in worlds with a rescue.
 enum Reply { Pay, Refuse }
 policy Settle(view: Unit) -> Reply {
-    if sample("honesty", Bernoulli(guess(0.5, "balanced population")), latent) {
+    if sample("honesty", Bernoulli(guess(0.5, "how often riders pay")), latent) {
         Pay
     } else {
         Refuse

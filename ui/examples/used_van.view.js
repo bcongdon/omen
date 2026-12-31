@@ -32,11 +32,11 @@ export default function UsedVan({ model }) {
   const [faulty, hit, alarm] = ['faulty', 'inspection.1', 'inspection.2'].map(k => model.knob(k)?.value ?? 0);
   const passed = (1 - faulty) * (1 - alarm) + faulty * (1 - hit), bad = passed ? faulty * (1 - hit) / passed : 0;
   return html`<${Page} controls=${html`
-    <${Slider} knob="faulty" label="Chance the gearbox is failing" format="percent" />
-    <${Slider} knob="inspection.1" label="Mechanic spots a failing one" format="percent" />
-    <${Slider} knob="inspection.2" label="Mechanic warns about a sound one" format="percent" />
-    <${Slider} knob="sound_value" label="Worth, if sound" />
-    <${Slider} knob="repair" label="A new gearbox" />`}>
+    <${Slider} knob="faulty" label="Chance the gearbox is failing" format="percent" hint="Judged by its age and mileage." />
+    <${Slider} knob="inspection.1" label="Mechanic spots a failing one" format="percent" hint="Of failing gearboxes, the share caught." />
+    <${Slider} knob="inspection.2" label="Mechanic warns about a sound one" format="percent" hint="Of sound ones, the share called bad." />
+    <${Slider} knob="sound_value" label="Worth, if sound" hint="What similar vans nearby sell for." />
+    <${Slider} knob="repair" label="A new gearbox" hint="What you pay if you buy a failing one." />`}>
     <h1>Is it worth having a mechanic look at the van first?</h1>
     <p class="lead">The seller wants $6,000. A sound van like it is worth <${Knob} name="sound_value" />, but there is a <${Knob} name="faulty" /> chance the gearbox is on its way out, and that costs <${Knob} name="repair" /> to put right.</p>
     <${Verdict} root="van" labels=${['Best plan for Friday']} showDeltas />

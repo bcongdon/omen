@@ -1,6 +1,6 @@
 enum Trade { Buy, Pass }
 let later = date("2030-02-01");
-fn good() -> Bool { sample("demand", Bernoulli(guess(0.5, "balanced demand")), later) }
+fn good() -> Bool { sample("demand", Bernoulli(guess(0.5, "chance demand is strong")), later) }
 policy Invest(view: Bool) -> Trade {
     if view { Buy } else { Pass }
 }
@@ -34,7 +34,9 @@ check exact perfect {
 }
 
 // The same stakes with a survey that is right three times in four.
-fn demand() -> Bool { sample("state", Bernoulli(guess(0.5, "balanced demand")), latent) }
+fn demand() -> Bool {
+    sample("state", Bernoulli(guess(0.5, "chance demand is strong, with a survey")), latent)
+}
 sensor survey(up: Bool) -> Bool because "the panel reports before the offer closes" {
     Bernoulli(if up { fact(3 / 4, "panel audit P1") } else { fact(1 / 4, "panel audit P1") })
 }

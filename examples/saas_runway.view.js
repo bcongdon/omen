@@ -22,14 +22,14 @@ export default function Runway({ model }) {
   const [demand, setDemand] = useState(null), [by, setBy] = useState('2031-06-01');
   const ruin = PLANS.map(policy => model.prob('no_odds', '==', 0, { policy, stratum: 'Soft' }));
   return html`<${Page} controls=${html`
-    <${Slider} knob="signups" label="New seats a month" hint="Founders selling. Nine in ten chances it is in this range." />
-    <${Slider} knob="lift" label="A sales team multiplies that by" />
-    <${Slider} knob="churn" label="Seats lost each month" format="percent" />
+    <${Slider} knob="signups" label="New seats a month" hint="With only the founders selling." />
+    <${Slider} knob="lift" label="A sales team multiplies that by" hint="From four months after you hire." />
+    <${Slider} knob="churn" label="Seats lost each month" format="percent" hint="The share of paying seats that cancel." />
     <h3>What the company is worth</h3>
-    <${Slider} knob="multiple" label="Months of revenue, once profitable" />
-    <${Slider} knob="unproven" label="Months of revenue, if never" />
+    <${Slider} knob="multiple" label="Months of revenue, once profitable" hint="What it’s worth, besides its cash." />
+    <${Slider} knob="unproven" label="Months of revenue, if never" hint="The same, if it still loses money." />
     <h3>Only for the hunch</h3>
-    <${Simplex} knob="odds" label="Odds of each kind of demand" labels=${KINDS} />`}>
+    <${Simplex} knob="odds" label="Odds of each kind of demand" hint="Shares of 100%. Drag a divider to trade." labels=${KINDS} />`}>
     <h1>Stay lean, or hire a sales team now?</h1>
     <p class="lead">A small software company has $600k in the bank and 200 seats paying $50 a month. Founders cost $30k a month. A sales team adds $45k from the first day, and takes four months to start selling.</p>
     <${Verdict} roots=${['no_odds', 'hunch']} showDeltas />

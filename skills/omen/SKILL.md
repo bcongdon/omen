@@ -75,7 +75,7 @@ Exit status is 0 for success, 1 for a model or test failure, and 2 for a bad req
 
 ## Presenting a model: Model Pages
 
-Any `.omn` opens in the browser with an auto-generated page of verdicts, distributions, odds, and levers. When an actual decision maker will read it, write `name.view.js` beside `name.omn` (plain JS, no build step):
+Any `.omn` opens in the browser with an auto-generated page of verdicts, distributions, odds, and levers. When an actual decision maker will read it, write `name.view.js` beside `name.omn` (plain JS, no build):
 
 ```js
 import { html, useState, Page, Verdict, Density, Cdf, Slider, Knob, Val, Levers, Assumptions, XrayPreview } from 'omen-ui';
@@ -95,13 +95,14 @@ export default function View({ model }) {
 ```
 
 - **Order.** Lead with the question, then the verdict, why it comes out that way, the shape of outcomes, what would change the answer, and finally the sources. Put the three to six assumptions that matter most in the control rail.
-- **Names.** `root` and `policy` match names in the `.omn` source. `knob` can be a `let`, a match arm, a function holding a single unnamed guess, or `function.1` for the first of several. A typo shows the valid names right on the page.
-- **More components.** Use `Fan` for `(Date, number)` paths, `Simplex` for `simplex([...])` odds, `ScenarioPick` for scenario axes, and `Cdf mode="cdf"` for a `By<Date, _>` deadline. When two decision rules evaluate the same outcome, put both in one `Verdict roots=${[...]}`.
+- **Names.** `root` and `policy` match names in the `.omn` source. `knob` can be a `let`, a match arm, a function holding a single unnamed guess, or `function.1` for the first of several. A typo lists valid names.
+- **Hints.** Give each `Slider` a one-line `hint`, or its source note shows. Say when percentages are alternatives, not shares.
+- **More components.** Use `Fan` for `(Date, number)` paths, `Simplex` for `simplex([...])` odds, `ScenarioPick` for scenario axes, and `Cdf mode="cdf"` for a `By<Date, _>` deadline. Put two rules over one outcome in one `Verdict roots=${[...]}`.
 - **In code.** `model.stat(root, 'p50', { policy, stratum })`, `.prob(root, '>=', x, …)`, `.best(root)`, `.delta(root, a, b)`, and `.knob(ref)` all return `null` until the first run completes, so guard them. Draw a custom SVG when the domain has a natural visual of its own, as in [the van page](../../examples/used_van.view.js).
 
-Never hard-code a simulated number into prose: always render it through `Val` or `model`, and keep any interpretive claim conditional on what the numbers actually say. Never average across scenarios (name a `stratum` or display them side by side), and call it out when two rules disagree. `Val` underlines numbers in the color of their weakest provenance standing, so leave its styling intact.
+Never hard-code a simulated number into prose: always render it through `Val` or `model`, and keep any interpretive claim conditional on what the numbers actually say. Never average across scenarios (name a `stratum` or display them side by side), and call it out when two rules disagree. Leave `Val`'s underline alone: its color is the number's weakest standing.
 
-Preview locally with `node ui/serve.mjs name.view.js` after `./ui/build.sh` (reloads on save, loopback only). Exercise every control and fix every red box or console error. With `--wait`, it exits when the reader clicks "Send to agent", printing what changed, what moved, and what they asked (also in `name.feedback.md`, or clipboard via "Copy diff"). Treat changed assumptions as the reader's view and ask before writing them into the model.
+Preview locally with `node ui/serve.mjs name.view.js` after `./ui/build.sh` (reloads on save). Exercise every control and fix every red box or console error. With `--wait`, it exits when the reader clicks "Send to agent", printing what changed, what moved, and what they asked (also in `name.feedback.md`, or clipboard via "Copy diff"). Treat changed assumptions as the reader's view and ask before writing them into the model.
 
 ## Repairs worth remembering
 

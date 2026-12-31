@@ -1,4 +1,4 @@
-import { html, useState, Page, Verdict, Density, Cdf, Fan, Slider, Knob, Val, Levers, Assumptions, XrayPreview, compact, show, useWidth } from 'omen-ui';
+import { html, useState, Page, Verdict, Density, Cdf, Fan, Slider, Knob, Val, Levers, Assumptions, XrayPreview, compact, percent, show, useWidth } from 'omen-ui';
 
 export const config = {
   title: 'Savings over ten years',
@@ -35,13 +35,14 @@ export default function Savings({ model, baseline }) {
   const odds = MIXES.map(policy => [policy, model.prob('average', '>=', target, { policy })]).sort((a, b) => b[1] - a[1]), [safest] = odds;
   const score = (root, policy) => model.ranking(root)?.scores.find(s => s.policy === policy)?.score ?? 0, changes = v => v < 0 ? `takes ${money(-v)} from` : `adds ${money(v)} to`, win = model.delta('average', 'Growth', 'Cautious')?.win, gap = root => score(root, 'Growth') - score(root, 'Cautious');
   return html`<${Page} controls=${html`
-    <${Slider} knob="shortfall" label="Stocks trail their record, monthly" format="percent" hint="A range, since nobody knows. 0.5% a month is about 6% a year." />
-    <${Slider} knob="tax_rate" label="Tax on withdrawal" min=${0} max=${0.5} step=${0.01} />
-    <${Slider} knob="tail" label="How bad is a bad decade" min=${0.02} max=${0.3} step=${0.01} hint="The worst share of futures to judge by." />
-    <${Slider} knob="deferral" label="Into retirement, yearly" />
-    <${Slider} knob="saving" label="Into brokerage, yearly" />
-    <h3>What each mix holds in stocks</h3>
-    ${MIXES.map(m => html`<${Slider} knob=${m} />`)}`}>
+    <${Slider} knob="shortfall" label="Stocks trail their record, monthly" format="percent" hint="0.5% a month is about 6% a year." />
+    <${Slider} knob="tax_rate" label="Tax on withdrawal" hint="Paid when retirement money comes out." min=${0} max=${0.5} step=${0.01} />
+    <${Slider} knob="tail" label="How bad is a bad decade" min=${0.02} max=${0.3} step=${0.01} hint="The share of worst futures to judge by." />
+    <${Slider} knob="deferral" label="Into retirement, yearly" hint="Before tax, added at each year’s end." />
+    <${Slider} knob="saving" label="Into brokerage, yearly" hint="After tax, added at each year’s end." />
+    <h3>Three mixes to choose between</h3>
+    <p class="note">Each is a whole portfolio, so these don’t add up to 100%.</p>
+    ${MIXES.map(m => html`<${Slider} knob=${m} hint="The other ${percent(1 - (model.knob(m)?.value ?? 0))} is in bonds." />`)}`}>
     <h1>How much of these savings should sit in stocks?</h1>
     <p class="lead">A household has $180k in a retirement account and $60k in a taxed one. It adds <${Knob} name="deferral" /> and <${Knob} name="saving" /> a year for ten years, and expects to pay <${Knob} name="tax_rate" /> tax on the retirement money.</p>
     <${Verdict} roots=${['average', 'bad_decades']} showDeltas />

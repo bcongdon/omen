@@ -1,14 +1,20 @@
 // Synthetic game. Lesion causes natural action and harm, independent of intervention.
 enum Habit { Smoke, Abstain }
-fn lesion() -> Bool { sample("lesion", Bernoulli(guess(0.5, "toy prevalence")), latent) }
+fn lesion() -> Bool {
+    sample("lesion", Bernoulli(guess(0.5, "share of people with the lesion")), latent)
+}
 policy HabitChoice(view: Unit) -> Habit {
-    let follows = sample("inclination", Bernoulli(guess(0.9, "toy association")), latent);
+    let follows = sample(
+        "inclination",
+        Bernoulli(guess(0.9, "how often the habit follows the lesion")),
+        latent
+    );
     if lesion() == follows { Smoke } else { Abstain }
 }
 fn utility() -> Rat {
     let action = decide @ now HabitChoice(());
-    let bonus = if action == Smoke { preference(10, "enjoyment") } else { 0 };
-    bonus - (if lesion() { preference(100, "harm") } else { 0 })
+    let bonus = if action == Smoke { preference(10, "what smoking is worth") } else { 0 };
+    bonus - (if lesion() { preference(100, "what the harm costs") } else { 0 })
 }
 // Smoke vs abstain. CDT and FDT -40 vs -50. EDT -80 vs -10.
 check exact causal { best(under(CDT, EU, HabitChoice, utility())) == [Smoke] }

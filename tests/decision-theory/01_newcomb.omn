@@ -1,7 +1,7 @@
 // Exact finite test. The predictor reads the linked policy cell before play.
 enum Box { OneBox, TwoBox }
 policy Pick(view: Unit) -> Box {
-    if sample("disposition", Bernoulli(guess(0.5, "balanced population")), latent) {
+    if sample("disposition", Bernoulli(guess(0.5, "how often players take one box")), latent) {
         OneBox
     } else {
         TwoBox

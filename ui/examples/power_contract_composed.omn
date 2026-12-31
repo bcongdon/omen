@@ -10,7 +10,7 @@ let exit_day = date("2030-09-01");
 let price = fact(12.USD, "quote A") / 1.Share;
 let size = fact(100.Share, "fixture allocation");
 let cost = fact(600.USD, "fixture basis");
-let grid_fee = guess(75.USD, "grid interconnection fee");
+let grid_fee = guess(75.USD, "owed once the site is online");
 fn phase(t: Date) -> Phase {
     if reached(build.complete(t)) { Online } else { Building }
 }
@@ -29,9 +29,9 @@ fn settle(l: Lot, p: USD/Share, at: Phase) -> USD {
 }
 fn multiplier() -> Rat {
     match scenario(Market) {
-        Down => guess(0.6, "contraction"),
+        Down => guess(0.6, "price against today, in a falling market"),
         Flat => 1,
-        Up => guess(1.5, "expansion")
+        Up => guess(1.5, "price against today, in a rising market")
     }
 }
 policy Hedge(view: Phase) -> Action {

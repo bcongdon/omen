@@ -12,7 +12,10 @@ provide Calls = [true, true, true, false, true, true];
 
 // A Beta prior is like having already seen some calls: here two right and two wrong.
 fn record() -> Dist<Prob> needs { Data<Calls> } {
-    let prior = Beta(guess(2, "as if right before"), guess(2, "as if wrong before"));
+    let prior = Beta(
+        guess(2, "right calls assumed before her record"),
+        guess(2, "wrong calls assumed before her record")
+    );
     update prior from Calls using Bernoulli
 }
 let coin = fact(0.5, "a coin with no edge");
@@ -37,7 +40,17 @@ fn growth(staked: Real) -> Real {
 }
 report sizing = compare_actions(
     EU,
-    Grid(Back, [0, guess(0.25, "timid"), guess(0.5, "half"), guess(0.75, "bold"), 1], scaled),
+    Grid(
+        Back,
+        [
+            0,
+            guess(0.25, "timid stake, as a share of face value"),
+            guess(0.5, "middle stake, as a share of face value"),
+            guess(0.75, "bold stake, as a share of face value"),
+            1
+        ],
+        scaled
+    ),
     growth(decide @ order_day Back(face_value()))
 );
 xray sizing;

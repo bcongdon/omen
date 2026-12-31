@@ -44,9 +44,9 @@ policy Allocation(view: Unit) -> Mix { Balanced }
 
 fn stock_share(mix: Mix) -> Prob {
     match mix {
-        Cautious => preference(0.3, "the cautious fund"),
-        Balanced => preference(0.6, "the balanced fund"),
-        Growth => preference(0.9, "the growth fund")
+        Cautious => preference(0.3, "the cautious fund's share in stocks, the rest in bonds"),
+        Balanced => preference(0.6, "the balanced fund's share in stocks, the rest in bonds"),
+        Growth => preference(0.9, "the growth fund's share in stocks, the rest in bonds")
     }
 }
 // Two six-month blocks a year. Every mix meets the same ones.

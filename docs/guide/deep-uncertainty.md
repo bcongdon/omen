@@ -139,7 +139,7 @@ CDT defects while FDT cooperates:
 ```rust
 enum Move { Cooperate, Defect }
 policy Play(view: Unit) -> Move {
-    if sample("strategy", Bernoulli(guess(0.5, "symmetric baseline")), latent) {
+    if sample("strategy", Bernoulli(guess(0.5, "how often players cooperate")), latent) {
         Cooperate
     } else {
         Defect

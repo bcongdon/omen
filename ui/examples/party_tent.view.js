@@ -67,11 +67,11 @@ export default function PartyTent({ model }) {
   const price = Math.abs(mean(ALWAYS) ?? 200), wet = rain * hit + (1 - rain) * alarm, ifWet = wet ? rain * hit / wet : rain, ifDry = wet < 1 ? rain * (1 - hit) / (1 - wet) : rain, line = spoiled ? price / spoiled : Infinity, turns = (ifWet > line) !== (ifDry > line);
   const deaf = (mean(ALWAYS) ?? 0) >= (mean(NEVER) ?? 0) ? ALWAYS : NEVER, gain = Math.max(mean(FOLLOW) ?? 0, mean(OPPOSITE) ?? -Infinity) - (mean(deaf) ?? 0), facts = { model, rain, hit, alarm, price, spoiled };
   return html`<${Page} controls=${html`
-    <${Slider} knob="rain" label="Chance of rain on a June Saturday" format="percent" />
-    <${Slider} knob="spoiled" label="Food and chairs, if ruined" />
+    <${Slider} knob="rain" label="Chance of rain" format="percent" hint="On any Saturday in June." />
+    <${Slider} knob="spoiled" label="Food and chairs" hint="What you lose if it rains with no tent." />
     <h3>How good is Thursday’s forecast?</h3>
-    <${Slider} knob="bulletin.1" label="Wet Saturdays it calls" format="percent" />
-    <${Slider} knob="bulletin.2" label="Dry Saturdays it calls wet" format="percent" />`}>
+    <${Slider} knob="bulletin.1" label="Wet Saturdays it calls" format="percent" hint="When it will rain, how often it says so." />
+    <${Slider} knob="bulletin.2" label="Dry Saturdays it calls wet" format="percent" hint="False alarms, when it will stay dry." />`}>
     <h1>Should you rent a tent for Saturday’s garden party?</h1>
     <p class="lead">The tent costs ${usd(price)}. Without one, rain ruins <${Knob} name="spoiled" /> of food and chairs, and it rains on <${Knob} name="rain" /> of June Saturdays. The shop needs an answer on Thursday, just after a forecast that catches <${Knob} name="bulletin.1" /> of wet Saturdays and cries rain before <${Knob} name="bulletin.2" /> of dry ones.</p>
     <${Verdict} root="party" labels=${['Best plan for Thursday']} showDeltas />

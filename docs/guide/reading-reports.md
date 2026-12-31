@@ -150,7 +150,7 @@ table estimates how much of the outcome's spread each uncertain input explains.
 
 ```text
 $ omen run examples/saas_runway.omn --as-of 2030-01-01
-omen run  as of 2030-01-01  seed 0  10,000 worlds  model 41dcbe52
+omen run  as of 2030-01-01  seed 0  10,000 worlds  model 925ef53d
 ...
 saas_runway.profit [Demand=Soft]
   unit Date
@@ -171,7 +171,7 @@ Trajectories render as a date-indexed quantile table in the terminal:
 
 ```text
 $ omen run examples/saas_runway.omn --as-of 2030-01-01
-omen run  as of 2030-01-01  seed 0  10,000 worlds  model 41dcbe52
+omen run  as of 2030-01-01  seed 0  10,000 worlds  model 925ef53d
 ...
 saas_runway.cash [Demand=Soft]
   policy Bootstrap

@@ -22,9 +22,9 @@ let last = date("2031-12-01");
 policy Plan(view: Unit) -> Staffing { Bootstrap }
 fn appetite() -> Real {
     match scenario(Demand) {
-        Soft => guess(0.4, "budgets freeze"),
+        Soft => guess(0.4, "signups against base, if budgets freeze"),
         Base => 1,
-        Boom => guess(1.4, "the category takes off")
+        Boom => guess(1.4, "signups against base, if the category takes off")
     }
 }
 fn payroll(plan: Staffing) -> USD {

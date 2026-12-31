@@ -11,10 +11,10 @@ let daily_use = fact(8.Ton, "production plan") / 1.Days;
 let run_out = monday + on_hand / daily_use; // Jan 27: kTon / (Ton/Days) is Days
 let box_load = fact(20.Ton, "packing spec") / 1.Container;
 let buffer = fact(4.Container, "distributor's stock") * box_load;
-let premium = guess(400.USD, "distributor's markup") / 1.Ton;
-let air_premium = guess(1200.USD, "forwarder's rough quote") / 1.Ton;
+let premium = guess(400.USD, "extra for buffer stock: the distributor's markup") / 1.Ton;
+let air_premium = guess(1200.USD, "extra for air freight: the forwarder's rough quote") / 1.Ton;
 let charter_fee = guess(40000.USD, "booking an air freight slot");
-let idle_cost = guess(25000.USD, "margin and wages lost") / 1.Days;
+let idle_cost = guess(25000.USD, "margin and wages lost while the line is idle") / 1.Days;
 let penalty = fact(100000.USD, "customer contract");
 
 // The queue is a hidden crew shortage plus swings that persist from day to day.
@@ -22,7 +22,8 @@ let limit = guess(0.5, "the ship berths once the queue falls below this");
 stochastic fn queue(day: Date) -> Real {
     let short = believe("crews", Bernoulli(guess(0.25, "how often crane crews are short")));
     let extra = if short { guess(1.5, "queue added by a shortage") } else { 0 };
-    ar1("queue", monday, day, guess(0.93, "day-to-day persistence")) + extra
+    ar1("queue", monday, day, guess(0.93, "how much of one day's queue carries to the next")) +
+        extra
 }
 fn cleared() -> By<Date, Date> {
     let days = weekdays(arrival, deadline, [Mon, Tue, Wed, Thu, Fri, Sat, Sun]);
@@ -35,11 +36,11 @@ fn cleared() -> By<Date, Date> {
 enum Advisory { Clear, Busy, Jammed }
 sensor port_advisory(q: Real) -> Advisory because "a public bulletin, often wrong" {
     let odds = if q < limit {
-        guess(simplex([0.75, 0.2, 0.05]), "bulletin when a berth is open")
+        guess(simplex([0.75, 0.2, 0.05]), "clear, busy, jammed: what it says when a berth is open")
     } else if q < limit + 1 {
-        guess(simplex([0.2, 0.6, 0.2]), "bulletin in a moderate queue")
+        guess(simplex([0.2, 0.6, 0.2]), "clear, busy, jammed: what it says in a moderate queue")
     } else {
-        guess(simplex([0.05, 0.25, 0.7]), "bulletin in a long queue")
+        guess(simplex([0.05, 0.25, 0.7]), "clear, busy, jammed: what it says in a long queue")
     };
     Categorical([Clear, Busy, Jammed], odds)
 }

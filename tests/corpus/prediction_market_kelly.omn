@@ -28,7 +28,10 @@ let resolution = date("2030-06-30");
 let price: Prob = fact(0.6, "order book snapshot K1");
 let drift = guess(uniform(-0.1, 0.1), "conditions may have changed since the record");
 fn record() -> Dist<Prob> needs { Data<Calls> } {
-    let prior = Beta(guess(2, "mildly skilled at most"), guess(2, "mildly skilled at most"));
+    let prior = Beta(
+        guess(2, "right calls assumed before the record"),
+        guess(2, "wrong calls assumed before the record")
+    );
     update prior from Calls using Bernoulli
 }
 // The chance that this kind of call comes true, after any change.
@@ -57,7 +60,14 @@ report sizing = compare_actions(
     EU,
     Grid(
         Stake,
-        [0, guess(1 / 4, "cautious"), guess(1 / 2, "usual"), guess(3 / 4, "bold"), 1, 2],
+        [
+            0,
+            guess(1 / 4, "cautious stake, as a share of full Kelly"),
+            guess(1 / 2, "usual stake, as a share of full Kelly"),
+            guess(3 / 4, "bold stake, as a share of full Kelly"),
+            1,
+            2
+        ],
         fraction
     ),
     growth()

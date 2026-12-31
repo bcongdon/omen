@@ -5,9 +5,9 @@ provide Outages = [false, true, false, false, true, false];
 let start = date("2030-01-01");
 let deadline = date("2030-06-30");
 let target = fact(6, "commissioning spec C1");
-let recheck_gap = guess(14.Days, "idle equipment recertification threshold");
-let rho = guess(0.65, "adjacent day sea state persistence");
-let swell_limit = guess(0.6, "normalized crane transfer threshold");
+let recheck_gap = guess(14.Days, "idle days before a turbine is certified again");
+let rho = guess(0.65, "how much of one day's swell carries to the next");
+let swell_limit = guess(0.6, "swell above which the crane stops");
 // The harbor office shows each crane outage on the day. The true rate stays hidden.
 sensor harbor_bulletin(
     unavailable: Bool
@@ -17,7 +17,10 @@ sensor harbor_bulletin(
 struct Progress { turbines: Int, last: Date, signoff: Option<Date> }
 
 fn outage_rate() -> Prob needs { Data<Outages>, Believe } {
-    let prior = Beta(guess(1, "weak prior"), guess(4, "initial harbor experience"));
+    let prior = Beta(
+        guess(1, "outages assumed before any record"),
+        guess(4, "clear days assumed before any record")
+    );
     let posterior = update prior from Outages using Bernoulli;
     believe("crane", posterior)
 }
@@ -36,7 +39,10 @@ fn advance(s: Progress, day: Date) -> Progress {
         let signoff = if count >= target {
             let wait = sample(
                 ("inspector", day),
-                UniformInt(guess(7, "short queue"), guess(28, "long queue")),
+                UniformInt(
+                    guess(7, "shortest wait for an inspector, in days"),
+                    guess(28, "longest wait for an inspector, in days")
+                ),
                 day
             );
             Some(day + wait * 1.Days)

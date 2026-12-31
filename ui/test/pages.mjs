@@ -209,6 +209,20 @@ const sessions = [
       t.ok('a tall rail scrolls to its end', last.own && last.top > 46 && last.bottom <= 420 && last.foot <= 420, JSON.stringify(last));
     }
   }],
+  ['every slider says what it is', async t => {
+    const { page } = t, rail = () => page.locator('.o-slider').evaluateAll(all => all.map(e => { const about = e.querySelector('.about'); return { name: e.querySelector('label').textContent, says: about?.textContent ?? '', lines: about ? Math.round(about.getBoundingClientRect().height / parseFloat(getComputedStyle(about).lineHeight)) : 0, sums: e.classList.contains('o-simplex') }; }));
+    for (const [model, count] of [['party_tent', 4], ['used_van', 5], ['saas_runway', 6], ['portfolio_glidepath', 8]]) {
+      await t.open(`#${model}?worlds=1000`); const rows = await rail(), poor = rows.filter(r => r.says.length < 12 || r.lines !== 1);
+      t.ok(`${model} describes all ${count}, in a line each`, rows.length === count && !poor.length, JSON.stringify(poor));
+    }
+    // Three funds to choose between, not three slices of one.
+    const bonds = () => t.text('[data-knob=Growth] .about'); t.ok('a fund says what the rest of it holds', /other 10% is in bonds/.test(await bonds()) && /don’t add up to 100%/.test(await t.text('.o-rail-box .note')), await bonds());
+    await page.fill('[data-knob=Growth] .o-entry', '80%'); await page.keyboard.press('Enter'); await t.ready(); t.ok('and keeps up', /other 20% is in bonds/.test(await bonds()), await bonds());
+    // Without a page, the source's own note does it, once.
+    await t.open('#port_buffer?worlds=1000'); const rows = await rail(), same = s => s.toLowerCase().replace(/\W+/g, ' ').trim();
+    t.ok('the note stands in, and never repeats the name', /while the line is idle/.test(rows.find(r => r.name === 'Idle cost')?.says) && rows.every(r => same(r.says) !== same(r.name)), JSON.stringify(rows.find(r => r.name === 'Idle cost')));
+    t.ok('odds that share a whole are one control', rows.filter(r => r.sums).length === 3, rows.filter(r => r.sums).map(r => r.name).join('; '));
+  }],
   ['van page', async t => {
     await t.open('#used_van'); const { page } = t; await t.settled();
     t.ok('a hundred vans', await t.count('[data-hundred] svg g') === 100 && await page.locator('[data-hundred]').getAttribute('data-hundred') === '63,3,27,7', await page.locator('[data-hundred]').getAttribute('data-hundred'));
