@@ -43,18 +43,18 @@ Omen is at edition 0: syntax and semantics can still evolve, and
 
 ## Get started
 
-Requires Rust 1.88+ (1.98+ for the optional `--features jit` Cranelift backend). From a checkout:
+With a coding agent, point it at [`skills/omen/SKILL.md`](skills/omen/SKILL.md) from a checkout:
+
+```text
+Read skills/omen/SKILL.md, then help me model a decision in Omen. Start by asking what I'm deciding.
+```
+
+To build and run the CLI directly (requires Rust 1.88+, or 1.98+ for `--features jit`):
 
 ```sh
 cargo install --path crates/omen-cli
 omen run examples/party_tent.omn --as-of 2030-06-01
 omen guide
-```
-
-For a coding agent, point it at the repo skill:
-
-```text
-Read skills/omen/SKILL.md, then help me model a decision in Omen. Start by asking what I'm deciding.
 ```
 
 The [tour](docs/guide/tour.md) builds the same example from scratch.
