@@ -104,28 +104,58 @@ const NUMBER = String.raw`^\s*(-?\s*\d+(?:\.\d+)?)`;
 const PLAIN = new RegExp(String.raw`${NUMBER}(\s*\/\s*\d+(?:\.\d+)?)?\s*$`);
 const MEASURED = new RegExp(String.raw`${NUMBER}\s*\.\s*([A-Za-z]\w*)(?:\s*\/\s*1(?:\.0+)?\s*\.\s*([A-Za-z]\w*))?\s*$`);
 
+/** Every marked source: its kind, its words, the `let` or match arm it fills, and the function around it. */
+export function markers(text) {
+  const masked = mask(text), scopes = [];
+  // `needs { Data<Calls> }` in a signature is not where the body starts.
+  const plain = masked.replace(/\b(?:needs|introduces)\s*\{[^}]*\}/g, s => ' '.repeat(s.length));
+  for (const m of plain.matchAll(/\b(?:fn|sensor|policy)\s+([A-Za-z_]\w*)[^{;]*\{/g)) scopes.push([m.index, closing(masked, m.index + m[0].length - 1), m[1]]);
+  for (const m of masked.matchAll(/\breport\s+([A-Za-z_]\w*)\s*=[^;]*/g)) scopes.push([m.index, m.index + m[0].length, m[1]]);
+  return [...masked.matchAll(/\b(fact|guess|preference)\s*\(/g)].flatMap(m => {
+    const open = m.index + m[0].length - 1, spans = args(masked, open);
+    if (spans.length < 2) return [];
+    const before = masked.slice(0, m.index).match(/(?:let\s+([A-Za-z_]\w*)(?:\s*:[^=;]*)?\s*=\s*|([A-Z]\w*)\s*=>\s*)$/);
+    return [{
+      kind: m[1], name: before?.[1] ?? before?.[2] ?? null, scope: scopes.findLast(([a, b]) => a < m.index && m.index < b)?.[2] ?? null,
+      note: text.slice(...spans[1]).trim().replace(/^"|"$/g, ''), call: [m.index, closing(masked, open)], body: spans[0], text: text.slice(...spans[0]).trim(),
+    }];
+  });
+}
+
+/** `guess(simplex([0.3, 0.7]), "why")`: weights that must keep summing to one. */
+export function simplexes(file, text) {
+  const masked = mask(text);
+  return markers(text).filter(m => m.kind !== 'fact').flatMap(m => {
+    const head = /^\s*simplex\s*\(\s*\[/.exec(masked.slice(...m.body));
+    if (!head) return [];
+    const open = m.body[0] + head[0].length - 1, spans = args(masked, open), lits = spans.map(s => PLAIN.exec(masked.slice(...s)));
+    if (lits.length < 2 || lits.some(l => !l)) return [];
+    const values = lits.map(l => Number(l[1]) / (l[2] ? Number(l[2].replace(/[\s/]/g, '')) : 1));
+    return [{ file, kind: m.kind, name: m.name, scope: m.scope, note: m.note, call: m.call, span: [open + 1, spans.at(-1)[1]], values }];
+  });
+}
+
+/** What the arguments of a law mean, in order. */
+const PARTS = { uniform: ['lo', 'hi'], lognormal90: ['lo', 'hi'], normal: ['mean', 'variance'] };
+
 /** Numeric `guess(...)` and `preference(...)` literals that a slider can move. */
 export function knobs(file, text) {
   const masked = mask(text), out = [];
-  for (const m of masked.matchAll(/\b(guess|preference)\s*\(/g)) {
-    const open = m.index + m[0].length - 1, spans = args(masked, open);
-    if (spans.length < 2) continue;
-    const call = [m.index, closing(masked, open)];
-    const note = text.slice(...spans[1]).trim().replace(/^"|"$/g, '');
-    const before = masked.slice(0, m.index).match(/(?:let\s+([A-Za-z_]\w*)(?:\s*:[^=;]*)?\s*=\s*|([A-Z]\w*)\s*=>\s*)$/);
-    const name = before?.[1] ?? before?.[2] ?? null;
+  for (const m of markers(text)) {
+    if (m.kind === 'fact') continue;
+    const { name, scope, note, call } = m, spans = [m.body];
     const law = masked.slice(...spans[0]).match(/^\s*(uniform|lognormal90|normal|triangular)\s*\(/i);
-    const add = (span, part) => {
+    const add = (span, part, nth) => {
       const body = masked.slice(...span), plain = PLAIN.exec(body), lit = plain ?? MEASURED.exec(body);
       if (!lit) return;
       const over = plain?.[2] ?? '', unit = plain ? '' : [lit[2], lit[3]].filter(Boolean).join('/');
       const value = Number(lit[1].replace(/\s/g, '')) / (over ? Number(over.replace(/[\s/]/g, '')) : 1);
       const from = span[0] + body.length - body.trimStart().length;
-      out.push({ file, kind: m[1], name, part, whole: !law, note, unit, value, call, span: [from, from + (lit[1] + over).length], ...range(value, unit, !over && !lit[1].includes('.')) });
+      out.push({ file, kind: m.kind, name, scope, part, law: law?.[1].toLowerCase() ?? null, role: law ? PARTS[law[1].toLowerCase()]?.[nth] ?? String(nth + 1) : null, whole: !law, note, unit, value, call, span: [from, from + (lit[1] + over).length], ...range(value, unit, !over && !lit[1].includes('.')) });
     };
     if (law) {
-      args(masked, spans[0][0] + law[0].length - 1).forEach((s, i) => add(s, `${law[1].toLowerCase()} ${i + 1}`));
-    } else add(spans[0], name ? null : slot(masked, m.index));
+      args(masked, spans[0][0] + law[0].length - 1).forEach((s, i) => add(s, `${law[1].toLowerCase()} ${i + 1}`, i));
+    } else add(spans[0], name ? null : slot(masked, call[0]));
   }
   return out.map((k, nth) => ({ ...k, nth }));
 }
@@ -145,7 +175,7 @@ function slot(masked, at) {
   return null;
 }
 
-function range(value, unit, whole) {
+export function range(value, unit, whole) {
   if (!unit && value > 0 && value < 1) return { min: 0.01, max: 0.99, step: 0.01 };
   if (value < 0) return { min: nice(value * 3), max: 0, step: nice(-value / 50) };
   if (whole && !unit) return { min: value ? 1 : 0, max: Math.max(10, nice(value * 3)), step: 1 };
@@ -154,7 +184,7 @@ function range(value, unit, whole) {
 }
 
 /** Rounds to 1, 2 or 5 times a power of ten, keeping the sign. */
-function nice(x) {
+export function nice(x) {
   if (!x) return 0;
   const p = 10 ** Math.floor(Math.log10(Math.abs(x)) + 1e-9), r = Math.abs(x) / p;
   return Math.sign(x) * Number(((r <= 1.01 ? 1 : r <= 2.01 ? 2 : r <= 5.01 ? 5 : 10) * p).toPrecision(3));

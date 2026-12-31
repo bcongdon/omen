@@ -1,7 +1,7 @@
 // A quantity over time: quantile bands, the median, and a few whole simulated worlds.
 // Draws `report.trajectories`, and any outcome that carries `steps`. README.md has the shape.
 import { h, s, fill, num, pct, brief, unitOf, tipAt, hideTip } from './dom.js';
-import { day, group, isDate, place, rankingOf, ticks, timeTicks, where } from './scale.js';
+import { group, isDate, moment, place, rankingOf, ticks, timeTicks, where } from './scale.js';
 
 const LEVELS = [['p05', 0.05], ['p25', 0.25], ['p50', 0.5], ['p75', 0.75], ['p95', 0.95]];
 // Panels are rebuilt on every draft, so what the reader chose lives out here.
@@ -56,7 +56,7 @@ function section(root, rows, report, baseline) {
   const x = v => (v - x0) / (x1 - x0) * W, y = v => H - (v - y0) / (y1 - y0) * H;
   const strata = group(rows, where), across = Math.max(...[...strata.values()].map(l => l.length));
   const waiting = rows.some(t => t.steps.some(p => p.pending > 0)), sampled = rows.some(t => t.paths.length);
-  const time = v => dates ? day(v) : num(v), value = v => v == null ? 'n/a' : `${num(v)}${unit ? ` ${unit}` : ''}`;
+  const time = v => moment(v, dates, x0, x1), value = v => v == null ? 'n/a' : `${num(v)}${unit ? ` ${unit}` : ''}`;
   const panels = [], pin = h('span.pin', { 'aria-live': 'polite' });
 
   /** Puts the crosshair at a time and lights one world, in every panel at once. */

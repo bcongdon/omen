@@ -24,9 +24,14 @@ export function ticks(lo, hi, most = 7) {
   return out;
 }
 
+/** Whether whole numbers are calendar years, which take no thousands separator. */
+export const years = (lo, hi) => Number.isInteger(lo) && Number.isInteger(hi) && lo >= 1500 && hi <= 2500 && hi - lo <= 400;
+/** A time on an axis from `lo` to `hi`, in words. */
+export const moment = (v, dates, lo, hi) => dates ? day(v) : years(lo, hi) ? String(v) : num(v);
+
 /** Ticks for a time axis as [position, label], on calendar boundaries when the times are dates. */
 export function timeTicks(lo, hi, dates, most) {
-  if (!dates) return ticks(lo, hi, most).map(t => [t, num(t)]);
+  if (!dates) return years(lo, hi) ? ticks(lo, hi, Math.min(most, hi - lo)).map(t => [t, String(t)]) : ticks(lo, hi, most).map(t => [t, num(t)]);
   const days = (hi - lo) / DAY, out = [];
   if (days < 62) {
     const step = [1, 2, 7, 14, 28].find(d => days / d <= most) ?? 28;
