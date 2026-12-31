@@ -33,8 +33,9 @@ body[data-mode=xray] > #brief { display: none; }
 .o-page { display: grid; grid-template-columns: 296px minmax(0, 1fr); max-width: 1320px; margin: 0 auto; }
 .o-page.solo { grid-template-columns: minmax(0, 1fr); max-width: 900px; }
 .o-page > main { padding: 44px 56px 120px; max-width: 900px; }
-.brief .o-rail-box { margin: 0; border-right: 1px solid var(--line); } .o-rail-box > summary { display: none; }
-.o-rail-box aside { position: sticky; top: 46px; max-height: calc(100vh - 46px); overflow-y: auto; padding: 30px 22px 60px 24px; scrollbar-width: thin; }
+/* The box sticks, not the list in it: what a `details` holds is no taller than itself, which leaves nothing to stick within. */
+.brief .o-rail-box { position: sticky; top: 46px; align-self: start; margin: 0; } .o-rail-box > summary { display: none; } .o-page:not(.solo) > main { border-left: 1px solid var(--line); }
+.o-rail-box aside { max-height: calc(100vh - 46px); overflow-y: auto; padding: 30px 22px 60px 24px; scrollbar-width: thin; }
 .brief .o-rail-box h2 { margin: 0 0 14px; font: 600 13px/1.4 system-ui, sans-serif; color: var(--ink2); letter-spacing: 0; } .brief .o-rail-box h3 { margin: 22px 0 8px; font: 600 12px/1.4 system-ui, sans-serif; color: var(--ink2); letter-spacing: 0; } .o-rail-box p.note { margin: 0 0 14px; font-size: 12.5px; }
 .o-page :is(h1, h2, h3, .lead, p, li, dl) { overflow-wrap: break-word; }
 .o-page main > :is(p, ul, ol, .callout, .lead, h1, h2, h3), .o-page main section > :is(p, h2, h3) { max-width: 44em; }
@@ -130,9 +131,9 @@ body[data-mode=xray] > #brief { display: none; }
 .o-more { margin-top: 12px; }
 
 @media (max-width: 940px) {
-  .o-page { display: block; } .o-page > main { padding: 28px 22px 90px; margin: 0 auto; } .o-notes { padding: 0 22px 70px; }
-  .brief .o-rail-box { position: sticky; z-index: 6; top: 46px; border-right: 0; border-bottom: 1px solid var(--line); background: var(--surface); } .o-rail-box > summary { display: flex; justify-content: space-between; padding: 9px 22px; font-weight: 600; color: var(--ink); } .o-rail-box > summary::before { content: '▸'; margin-right: 8px; color: var(--ink2); } .o-rail-box[open] > summary::before { content: '▾'; } .o-rail-box > summary span { flex: 1; } .o-rail-box > summary b { color: color-mix(in srgb, var(--accent) 72%, var(--ink)); }
-  .o-rail-box aside { position: static; max-height: 52vh; padding: 6px 22px 20px; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0 34px; align-items: start; } .brief .o-rail-box aside > h2 { display: none; } .o-rail-box aside > :is(h3, .o-more, .note) { grid-column: 1 / -1; }
+  .o-page { display: block; } .o-page > main { padding: 28px 22px 90px; margin: 0 auto; } .o-page:not(.solo) > main { border-left: 0; } .o-notes { padding: 0 22px 70px; }
+  .brief .o-rail-box { z-index: 6; border-bottom: 1px solid var(--line); background: var(--surface); } .o-rail-box > summary { display: flex; justify-content: space-between; padding: 9px 22px; font-weight: 600; color: var(--ink); } .o-rail-box > summary::before { content: '▸'; margin-right: 8px; color: var(--ink2); } .o-rail-box[open] > summary::before { content: '▾'; } .o-rail-box > summary span { flex: 1; } .o-rail-box > summary b { color: color-mix(in srgb, var(--accent) 72%, var(--ink)); }
+  .o-rail-box aside { max-height: 52vh; padding: 6px 22px 20px; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0 34px; align-items: start; } .brief .o-rail-box aside > h2 { display: none; } .o-rail-box aside > :is(h3, .o-more, .note) { grid-column: 1 / -1; }
   .cols-3 { gap: 18px; }
 }
 @media (max-width: 780px) { .brief .o-model { max-width: 150px; } .brief .o-bar { gap: 6px; padding: 0 12px; } }
