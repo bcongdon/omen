@@ -1,6 +1,7 @@
 # Omen model explorer
 
-A static page that runs `omen-wasm` in Web Workers. There is no server and no dependency.
+A static page that runs `omen-wasm` in Web Workers. There is no server, and nothing to install.
+Each model opens as a **Brief**, a page to read and play with. **X-Ray** is the workbench: source, graph, tests. Both hold the same edits, settings and data.
 
 ```sh
 ./build.sh                                  # wasm + bundled models
@@ -19,7 +20,17 @@ It must be served over HTTP. Modules, workers and `fetch` do not work from `file
 | `js/trajectory.js` | fan charts with sample worlds, for a quantity over time |
 | `js/scale.js` | grouping, axis placement and ticks shared by the two above |
 | `js/editor.js`, `js/guide.js`, `js/app.js` | editor, guide cards, state and wiring |
+| `kit/omen-ui.js`, `kit/components/` | what a model page is made of |
+| `kit/runner.js`, `kit/store.js`, `kit/query.js` | runs for a page, its state, and the `model` a page asks |
+| `kit/state.js`, `kit/diff.js` | the state in a link, and the text a reader sends back |
+| `page.html`, `serve.mjs` | one page on its own, and a local preview with reload and feedback |
+| `vendor/` | Preact and htm, as published |
 | `icon.svg` | the sailboat, in the tab and beside the title |
+
+**Model pages.** `name.view.js` beside `name.omn` is the page for that model. Without one the Brief is made from the reports.
+`skills/omen/SKILL.md` says how to write one, and `examples/` has three. `node serve.mjs ../examples/used_van.view.js` previews one.
+A link holds the reader's edits, thresholds and settings after the `#`, so they never reach a server, and never holds data files.
+A page runs 250 worlds at once, then all of them, then the sweeps that find flip points.
 
 **Lifted reports.** `run` and `xray` refuse a file that holds checks and no report. For such a file the explorer copies each `under(...)` or `compare_actions(...)` out of its checks into a
 `report`, appended after the author's text so byte offsets still hold. The page says so and shows the
@@ -65,4 +76,4 @@ Null is a gap, for a quantile hidden by pending worlds or a world with no value 
 same simulated world in every item, because pointing at one lights it in every panel.
 
 `PLAYWRIGHT=/path/to/playwright-core node test/verify.mjs [screenshot-dir]` drives every bundled model in
-headless Chrome. `ONLY=pattern` picks sessions by name. `test/fixture.mjs` supplies the trajectories.
+headless Chrome, and `test/pages.mjs` does the same for model pages and `serve.mjs`. `ONLY=pattern` picks sessions by name. `test/fixture.mjs` supplies the trajectories.

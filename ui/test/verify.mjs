@@ -35,7 +35,7 @@ async function session(name, steps) {
     panel: id => page.click(`[data-panel=${id}]`),
     text: sel => page.locator(sel).allInnerTexts().then(a => a.join(' ').replace(/\s+/g, ' ')),
     shot: async n => { if (shots) await page.screenshot({ path: join(shots, `${n}.png`) }); },
-    open: async (model, under = '') => { await page.goto(`${base}${under}#${model}`); await t.settled(); },
+    open: async (model, under = '') => { await page.goto(`${base}${under}#${model}?mode=xray`); await t.settled(); },
     /** Waits out the pauses between an edit, its check and its run. */
     rerun: async () => { await page.waitForTimeout(900); await t.settled(); },
     source: () => page.inputValue('.editor textarea'),

@@ -25,6 +25,36 @@ check exact calibration { assert_eq(probability(delay()), 0.25) }
 4. Run `omen run model.omn --as-of 2030-01-01 --seed 0 --worlds 10000 --format json` for a fixture. Use the actual snapshot date for real inputs. Report conditional denominators, Pending mass, paired differences and assumptions that would change the answer.
 5. Finish with `omen fmt model.omn --check`, full check and test. Keep fixtures synthetic. Never paste sensitive snapshots into a test.
 
+## Presenting a model: Model Pages [v0-core]
+
+Any `.omn` opens in the browser with a page made for it: verdict, shapes, odds, levers. When a person has to decide something, write `name.view.js` beside `name.omn` and say it properly. It is plain JavaScript with no build step.
+
+~~~js
+import { html, useState, Page, Verdict, Density, Cdf, Slider, Knob, Val, Levers, Assumptions, XrayPreview } from 'omen-ui';
+export const config = { title: 'Savings', labels: { average: 'On average', Growth: 'Mostly stocks', 'knob:Growth': 'Stocks in Growth' } };
+export default function View({ model }) {
+  const [target, setTarget] = useState(500_000);
+  return html`<${Page} controls=${html`<${Slider} knob="tax_rate" label="Tax on withdrawal" />`}>
+    <h1>How much should sit in stocks?</h1>
+    <p class="lead">Taxed at <${Knob} name="tax_rate" />, the middle decade ends at <${Val} root="average" policy="Growth" stat="p50" />.</p>
+    <${Verdict} root="average" showDeltas />
+    <${Density} root="average" refs=${[{ value: target, label: 'Target' }]} shade=${{ below: target }} />
+    <${Cdf} root="average" threshold=${target} onThresholdChange=${setTarget} thresholdLabel="Target" />
+    <h2>What would change the answer</h2><${Levers} root="average" />
+    <details class="appendix"><summary>Sources and structure</summary><${Assumptions} /><${XrayPreview} root="average" /></details>
+  <//>`;
+}
+~~~
+
+- **Order.** The question, the verdict, why, the shape of outcomes, what would change it, sources. Put the three to six assumptions that matter most in the rail.
+- **Names.** `root` and `policy` are names in the source. `knob` is a `let`, a match arm, a function that holds one unnamed guess, or `function.1` for the first of several. A wrong name shows the right ones on the page.
+- **More parts.** `Fan` for `(Date, number)` paths, `Simplex` for `simplex([...])` odds, `ScenarioPick`, and `Cdf mode="cdf"` for a `By<Date, _>`. Two rules over one outcome go in one `Verdict roots=${[...]}`.
+- **In code.** `model.stat(root, 'p50', { policy, stratum })`, `.prob(root, '>=', x, …)`, `.best(root)`, `.delta(root, a, b)`, `.knob(ref)`. They are null until the first run, so guard them. Draw your own SVG when the subject has a picture of its own, as in [the van page](../../examples/used_van.view.js).
+
+Never type a result into the prose. Use `Val` or `model`, and make any claim that an edit could falsify conditional. Never average over scenarios: name a `stratum` or show them side by side. Say when two rules disagree. A `Val` is underlined in the colour of the weakest thing it rests on, so do not restyle it.
+
+Preview with `node ui/serve.mjs name.view.js` after `./ui/build.sh` (it reloads on save, only on this computer). Move every control, and fix every red box and console error. With `--wait` it exits when the reader presses "Send to agent", and prints what they changed, what moved and what they asked. The same text is in `name.feedback.md`, or in their clipboard from "Copy diff". Treat a changed assumption as the reader's view and ask before writing it into the model.
+
 ## Repairs worth remembering [v0-core]
 
 | Symptom | Inspect |
