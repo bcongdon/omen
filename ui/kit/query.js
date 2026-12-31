@@ -36,8 +36,8 @@ export class Model {
     const all = [...this.report?.outcomes ?? [], ...this.report?.trajectories ?? []].map(o => o.root);
     return all.find(id => id === `report:${name}`) ?? all.find(id => id.split('.').pop() === short) ?? null;
   }
-  /** What to call a policy, report, scenario or assumption on the page. */
-  label(name) { return this.labels[name] ?? name; }
+  /** What to call a policy, report, scenario or assumption on the page. Policies that tie come joined by "or". */
+  label(name) { return this.labels[name] ?? (String(name).includes(' or ') ? name.split(' or ').map(n => this.labels[n] ?? n).join(' or ') : name); }
   /** A fund's name and its share of stocks can share a word, so `knob:Growth` names only the assumption. */
   labelOf(knob) { return this.labels[`knob:${knob.ref}`] ?? this.labels[knob.ref] ?? this.labels[knob.name] ?? (knob.name ? humanize(knob.name) : humanize(knob.note)); }
 

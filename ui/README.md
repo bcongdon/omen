@@ -8,6 +8,8 @@ Each model opens as a **Brief**, a page to read and play with. **X-Ray** is the 
 python3 -m http.server -b 127.0.0.1 8000    # from ui/
 ```
 
+`#name` opens a bundled model, and no name opens `party_tent`. Every model in `examples/`, `tests/corpus/` and `tests/decision-theory/` is bundled.
+
 It must be served over HTTP. Modules, workers and `fetch` do not work from `file://`.
 
 | File | Owns |
@@ -28,7 +30,7 @@ It must be served over HTTP. Modules, workers and `fetch` do not work from `file
 | `icon.svg` | the sailboat, in the tab and beside the title |
 
 **Model pages.** `name.view.js` beside `name.omn` is the page for that model. Without one the Brief is made from the reports.
-`skills/omen/SKILL.md` says how to write one, and `examples/` has three. `node serve.mjs ../examples/used_van.view.js` previews one.
+`skills/omen/SKILL.md` says how to write one, and `examples/` has four. `node serve.mjs ../examples/used_van.view.js` previews one.
 A link holds the reader's edits, thresholds and settings after the `#`, so they never reach a server, and never holds data files.
 A page runs 250 worlds at once, then all of them, then the sweeps that find flip points.
 
@@ -76,4 +78,4 @@ Null is a gap, for a quantile hidden by pending worlds or a world with no value 
 same simulated world in every item, because pointing at one lights it in every panel.
 
 `PLAYWRIGHT=/path/to/playwright-core node test/verify.mjs [screenshot-dir]` drives every bundled model in
-headless Chrome, and `test/pages.mjs` does the same for model pages and `serve.mjs`. `ONLY=pattern` picks sessions by name. `test/fixture.mjs` supplies the trajectories.
+headless Chrome, and `test/pages.mjs` does the same for model pages and `serve.mjs`. `ONLY=pattern` picks sessions by name. Sessions share the cores, so one that times the page runs alone, against a yardstick from the same browser. `test/fixture.mjs` supplies the trajectories.

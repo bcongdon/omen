@@ -520,11 +520,18 @@ report r = (price + toll + pair + sum) * order * share * third;
     await stray(t);
   }),
   session('the other worked examples', async t => {
-    for (const [model, checks] of [['portfolio_glidepath', 6], ['forecast_sizing', 8], ['used_van', 0]]) {
+    for (const [model, checks] of [['portfolio_glidepath', 6], ['forecast_sizing', 8], ['used_van', 0], ['party_tent', 2]]) {
       await t.page.goto('about:blank'); await t.open(model);
       t.ok(`${model} runs`, /worlds in/.test(await t.text('#status')) && await t.page.locator('.problem.error').count() === 0, await t.text('#status'));
       if (checks) { await t.panel('tests'); t.ok(`${model} passes its tests`, new RegExp(`${checks} pass`).test(await t.text('.tally')), await t.text('.tally')); await t.panel('outcomes'); }
       await stray(t);
+    }
+  }),
+  session('the small decision-theory models', async t => {
+    for (const [model, checks] of [['02_smoking_lesion', 3], ['03_twin_prisoners_dilemma', 2], ['06_bayesian_update', 2], ['07_linear_conservation_and_coupling', 5]]) {
+      await t.page.goto('about:blank'); await t.open(model); await t.panel('tests'); await t.page.waitForSelector('.tally');
+      t.ok(`${model} runs and passes its tests`, new RegExp(`${checks} pass`).test(await t.text('.tally')) && /worlds in/.test(await t.text('#status')) && await t.page.locator('.node').count() > 2 && await t.page.locator('.problem.error').count() === 0, `${await t.text('.tally')}; ${await t.text('#status')}`);
+      await t.panel('outcomes'); await stray(t);
     }
   }),
   session('fan chart', async t => {

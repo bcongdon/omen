@@ -67,6 +67,7 @@ The [tour](docs/guide/tour.md) builds the same example from scratch.
 [`examples/party_tent.omn`](examples/party_tent.omn) models a Saturday garden party: renting a tent
 costs $200, rain without one ruins ~$800 of food and chairs, and a noisy Thursday forecast
 (`sensor bulletin`) observes Saturday's hidden `rain()` before the decision deadline.
+[Open in playground](https://bcongdon.github.io/omen/#party_tent).
 
 <!-- omen-test: file examples/party_tent.omn -->
 ```rust
@@ -122,11 +123,9 @@ verify `-124 USD` and `0.38` via rational enumeration, without sampling). EVPI o
 above the forecast, and if the forecast's true-positive rate drops below ~0.42, always renting ties
 or wins.
 
-All four policies face the same simulated weather per world (common random numbers), canceling
-shared variance in the paired difference. The full report adds per-policy distributions, sweep
-curves, and the constant provenance ledger. The run also warns `W-DECLASSIFY`: `measure` exposes a
-hidden value at `thursday`, so the checker flags every boundary where hidden state becomes
-observable.
+All four policies face the same weather in each world (common random numbers), canceling shared
+variance in the paired difference. The run also warns `W-DECLASSIFY`: `measure` exposes a hidden
+value at `thursday`, and the checker flags every such boundary.
 
 ### Timing checks and typed holes
 
@@ -286,17 +285,16 @@ All examples use synthetic data. [`examples/`](examples/README.md) indexes them 
 
 | Model | Question | Features exercised |
 |---|---|---|
-| [`party_tent.omn`](examples/party_tent.omn) | Rent a tent for Saturday? | `sensor`/`measure`, `decide`, EVPI, `check exact` |
-| [`used_van.omn`](examples/used_van.omn) | Buy a used van, or walk away? | Noisy inspection, custom `*.view.js` Model Page |
-| [`forecast_sizing.omn`](examples/forecast_sizing.omn) | How much to stake on a forecaster? | Conjugate `update` from a track record, `Grid` policy search |
-| [`port_buffer.omn`](examples/port_buffer.omn) | Wait for the ship, or pay for buffer stock? | `ar1` delays, `By` deadlines, compile-fail `reject` checks |
-| [`portfolio_glidepath.omn`](examples/portfolio_glidepath.omn) | Equity allocation for a savings horizon? | Block-bootstrapped history, `EU` vs. `CVaR` disagreement |
-| [`saas_runway.omn`](examples/saas_runway.omn) | Hire sales now, or stay lean? | Unweighted `scenario`, `MinimaxRegret`, monthly cash fans |
+| [`party_tent.omn`](examples/party_tent.omn) ([playground](https://bcongdon.github.io/omen/#party_tent)) | Rent a tent for Saturday? | `sensor`/`measure`, `decide`, EVPI, `check exact` |
+| [`used_van.omn`](examples/used_van.omn) ([playground](https://bcongdon.github.io/omen/#used_van)) | Buy a used van, or walk away? | Noisy inspection, custom Model Page |
+| [`forecast_sizing.omn`](examples/forecast_sizing.omn) ([playground](https://bcongdon.github.io/omen/#forecast_sizing)) | How much to stake on a forecaster? | Conjugate `update` from a track record, `Grid` policy search |
+| [`port_buffer.omn`](examples/port_buffer.omn) ([playground](https://bcongdon.github.io/omen/#port_buffer)) | Wait for the ship, or pay for buffer stock? | `ar1` delays, `By` deadlines, compile-fail `reject` checks |
+| [`portfolio_glidepath.omn`](examples/portfolio_glidepath.omn) ([playground](https://bcongdon.github.io/omen/#portfolio_glidepath)) | Equity allocation for a savings horizon? | Block-bootstrapped history, `EU` vs. `CVaR` disagreement |
+| [`saas_runway.omn`](examples/saas_runway.omn) ([playground](https://bcongdon.github.io/omen/#saas_runway)) | Hire sales now, or stay lean? | Unweighted `scenario`, `MinimaxRegret`, monthly cash fans |
 
 [`tests/corpus`](tests/corpus) holds four larger composed models, and
 [`tests/decision-theory`](tests/decision-theory) encodes eight canonical decision-theory problems
-(Newcomb's problem, smoking lesion, twin prisoner's dilemma, Ellsberg's urn, transparent Newcomb,
-etc.) with exact analytical checks.
+(Newcomb, smoking lesion, twin prisoner's dilemma, Ellsberg's urn, etc.) with exact checks.
 
 ## Tools
 
@@ -320,9 +318,8 @@ flip thresholds and EVPI rankings for prioritizing which assumptions to refine n
 **Editors.** [`editors/`](editors/README.md) ships a Tree-sitter grammar plus Zed and Neovim setup.
 
 **Browser UI.** [`ui/`](ui/README.md) runs the same engine compiled to WebAssembly (`omen-wasm`)
-with no backend server -- live at [bcongdon.github.io/omen](https://bcongdon.github.io/omen/) or
-locally from a checkout. It renders parameter sliders, distributions, and fan charts for any `.omn`
-file, plus optional `*.view.js` Model Pages (three examples include one):
+with no backend. It renders sliders, distributions, and fan charts for any `.omn` file, plus optional
+`*.view.js` Model Pages (four examples include one):
 
 ```sh
 ./ui/build.sh
@@ -338,11 +335,10 @@ node ui/serve.mjs examples/used_van.view.js
 | [`examples/`](examples/README.md) | Worked `.omn` models and `*.view.js` Model Pages |
 | [`editors/`](editors/README.md) | Tree-sitter grammar, Zed and Neovim configs |
 | [`skills/omen/`](skills/omen/SKILL.md) | Modeling and CLI instructions for coding agents |
-| [`ui/`](ui/README.md) | WASM explorer and Model Pages kit ([live playground](https://bcongdon.github.io/omen/)) |
+| [`ui/`](ui/README.md) | WASM explorer and Model Pages kit |
 | [`crates/`](AGENTS.md) | Compiler pipeline, bytecode VM, SQLite cache, Cranelift JIT, CLI, and WASM crates |
 
-For compiler or runtime development, see [AGENTS.md](AGENTS.md) and
-[docs/compiler-workflow.md](docs/compiler-workflow.md):
+For compiler work, see [AGENTS.md](AGENTS.md) and [the workflow](docs/compiler-workflow.md):
 
 ```sh
 cargo test --workspace    # requires Rust 1.98+ for omen-jit

@@ -161,6 +161,38 @@ const sessions = [
     const [lo, hi] = await page.locator('[data-knob=churn] .o-entry').evaluateAll(all => all.map(e => parseFloat(e.value)));
     t.ok('the upper end moves alone', lo === 2 && hi > 4, `${lo} to ${hi}`);
   }],
+  ['party page', async t => {
+    const { page } = t, grid = () => page.locator('[data-saturdays]').evaluate(e => [e.dataset.saturdays, e.dataset.total].join(' ')), dots = () => page.locator('[data-break] circle').evaluateAll(all => all.map(c => ({ ...c.dataset })));
+    await t.open(''); await t.settled();
+    t.ok('no name in the address opens the party', /garden party/.test(await t.text('h1')) && await page.inputValue('.o-model') === 'party_tent' && /^#party_tent/.test(await t.hash()), await t.hash());
+    t.ok('a hundred Saturdays, and what they cost', await t.count('[data-saturdays] > svg > g') === 100 && await grid() === '56,6,24,14 12400', await grid());
+    t.ok('the plan and its reason', /Rent if Thursday says rain/.test(await t.text('.o-call')) && /likelier than 25%/.test(await t.text('main')) && /becomes 63%, and if Thursday says dry, 10%/.test(await t.text('main')));
+    // The lines are worked out on the page and the dots by the engine. Four standard errors apart at most.
+    const near = list => list.length > 0 && list.every(d => Math.abs(d.mean - d.exact) <= 24);
+    t.ok('the arithmetic agrees with the engine', (await dots()).length === 3 && near(await dots()), JSON.stringify(await dots()));
+    t.ok('the ways to be cheapest, in order', /^Never to 0\.075,Listen to 0\.57,Always to 1$/.test(await page.locator('[data-break]').getAttribute('data-break')), await page.locator('[data-break]').getAttribute('data-break'));
+    t.ok('no policy goes by its raw name', !/(true|false): /.test(await t.text('.brief')), /.{20}(true|false): .{20}/.exec(await t.text('.brief'))?.[0]);
+    await t.clean();
+    await page.click('.o-segments >> text=never rent'); t.ok('another plan redraws the hundred', await grid() === '56,6,24,14 24000' && /30 Rain, no tent/.test(await t.text('[data-saturdays]')), await t.text('[data-saturdays]'));
+    await page.click('.o-segments >> text=rent if Thursday says rain');
+    // The rail stays where it can be used, however far down the reader is.
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight)); await page.waitForTimeout(150);
+    const rail = await page.locator('[data-knob=rain]').boundingBox(); t.ok('the sliders stay in view at the bottom of the page', await page.evaluate(() => scrollY) > 900 && rail.y > 40 && rail.y < 300, `${JSON.stringify(rail)} at ${await page.evaluate(() => scrollY)}`);
+    await t.shot('party-scrolled');
+    // Dragging the chart moves the assumption, and everything that rests on it.
+    await t.drag('[data-break] svg', 0.35, 0.8); await t.draft();
+    t.ok('the chart, the prose and the rail move together', await t.text('.lead .o-knob >> nth=1') === await page.inputValue('[data-knob=rain] .o-entry') && parseFloat(await t.text('.lead .o-knob >> nth=1')) > 60, await t.text('.lead .o-knob >> nth=1'));
+    await page.mouse.up(); await t.settled();
+    t.ok('likely rain means renting whatever Thursday says', /Rent whatever it says/.test(await t.text('.o-call')) && /Both fall on the same side/.test(await t.text('main')) && near(await dots()), `${await t.text('.o-call')}; ${JSON.stringify(await dots())}`);
+    t.ok('and the hundred follow the best plan', / 20000$/.test(await grid()) && await page.getAttribute('.o-segments [role=radio] >> nth=1', 'aria-checked') === 'true', await grid());
+    await t.clean('no stray values after the drag'); await t.shot('party-edited', { fullPage: true });
+    await page.click('.o-bar >> text=Reset'); await page.waitForTimeout(150); await t.settled(); t.ok('Reset takes it back', await grid() === '56,6,24,14 12400', await grid());
+    // The odd corners: a tent dearer than the ruin, and a forecast that is wrong more often than right.
+    await t.open('#party_tent?k.spoiled=150&k.bulletin.1=0.1&k.bulletin.2=0.9'); await t.settled(); t.ok('a tent that can never pay says so', /never pays for itself/.test(await t.text('main')) && /Never rent/.test(await t.text('.o-call')), await t.text('.o-call')); await t.clean('nor in the corners');
+    await t.open('#party_tent?k.bulletin.1=0.1&k.bulletin.2=0.9'); await t.settled(); t.ok('a forecast that is always wrong is worth reversing', /Rent if Thursday says dry/.test(await t.text('.o-call')) && await t.count('.o-segments button') === 4, await t.text('.o-call')); await t.clean('nor when reversed');
+    // Provenance.
+    await t.open('#party_tent'); await page.locator('.o-val').first().click(); await page.click('text=Trace in X-Ray'); await page.waitForSelector('#inspector:not([hidden])'); t.ok('a number opens at its node in X-Ray', await t.count('.node.chosen') === 1 && /mode=xray/.test(await t.hash()), await t.hash());
+  }],
   ['van page', async t => {
     await t.open('#used_van'); const { page } = t; await t.settled();
     t.ok('a hundred vans', await t.count('[data-hundred] svg g') === 100 && await page.locator('[data-hundred]').getAttribute('data-hundred') === '63,3,27,7', await page.locator('[data-hundred]').getAttribute('data-hundred'));
@@ -186,7 +218,7 @@ const sessions = [
     await t.page.selectOption('.o-model', 'used_van'); await t.page.waitForSelector('[data-hundred]'); t.ok('the menu switches pages', /mechanic/.test(await t.text('h1')) && /^#used_van/.test(await t.hash()));
   }],
   ['every other model has a page', async t => {
-    for (const model of ['01_newcomb', '04_ellsberg_knightian', '05_clairvoyance_and_real_options', '08_imp_and_transparent_newcomb', 'endowment_trajectory', 'offshore_commissioning', 'power_contract_composed', 'prediction_market_kelly']) {
+    for (const model of ['01_newcomb', '02_smoking_lesion', '03_twin_prisoners_dilemma', '04_ellsberg_knightian', '05_clairvoyance_and_real_options', '06_bayesian_update', '07_linear_conservation_and_coupling', '08_imp_and_transparent_newcomb', 'endowment_trajectory', 'offshore_commissioning', 'power_contract_composed', 'prediction_market_kelly']) {
       await t.open(`#${model}?worlds=1000`); t.ok(model, await t.count('.o-verdict, .o-chart, .o-figures') > 0, `${await t.count('.o-chart')} charts`); await t.clean(`${model} reads cleanly`); await t.shot(`auto-${model}`, { fullPage: true });
     }
   }],
@@ -240,7 +272,7 @@ const sessions = [
     } finally { child.kill(); await rm(folder, { recursive: true, force: true }); }
   }, { expect: /ERR_CONNECTION_REFUSED|ERR_INCOMPLETE_CHUNKED|ERR_CONNECTION_RESET/ }],
 ];
-for (const [name, hash] of [['savings', 'portfolio_glidepath'], ['company', 'saas_runway'], ['van', 'used_van'], ['auto', 'port_buffer']]) sessions.push([`looks: ${name}`, async t => {
+for (const [name, hash] of [['party', 'party_tent'], ['savings', 'portfolio_glidepath'], ['company', 'saas_runway'], ['van', 'used_van'], ['auto', 'port_buffer']]) sessions.push([`looks: ${name}`, async t => {
   await t.open(`#${hash}`); await t.settled();
   for (const scheme of ['light', 'dark']) for (const width of [1280, 720]) {
     await t.page.emulateMedia({ colorScheme: scheme }); await t.page.setViewportSize({ width, height: 900 }); await t.page.waitForTimeout(250);

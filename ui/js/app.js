@@ -14,11 +14,11 @@ import { decode } from '../kit/state.js';
 
 const MODELS = [
   ['Composed models', [['power_contract_composed.omn', 'Power contract', ['offshore_commissioning.omn']], ['offshore_commissioning.omn', 'Offshore commissioning'], ['prediction_market_kelly.omn', 'Prediction market, Kelly stake'], ['endowment_trajectory.omn', 'Endowment over six years']]],
-  ['Worked examples', [['used_van.omn', 'Used van'], ['saas_runway.omn', 'Software company runway'], ['port_buffer.omn', 'Port delays and buffer stock'], ['portfolio_glidepath.omn', 'Savings over ten years'], ['forecast_sizing.omn', 'Backing a forecaster']]],
-  ['Decision theory', [['01_newcomb.omn', 'Newcomb'], ['04_ellsberg_knightian.omn', 'Ellsberg, Knightian urn'], ['05_clairvoyance_and_real_options.omn', 'Clairvoyance and real options'], ['08_imp_and_transparent_newcomb.omn', 'Imp and transparent Newcomb']]],
+  ['Worked examples', [['party_tent.omn', 'A tent for Saturday'], ['used_van.omn', 'Used van'], ['saas_runway.omn', 'Software company runway'], ['port_buffer.omn', 'Port delays and buffer stock'], ['portfolio_glidepath.omn', 'Savings over ten years'], ['forecast_sizing.omn', 'Backing a forecaster']]],
+  ['Decision theory', [['01_newcomb.omn', 'Newcomb'], ['02_smoking_lesion.omn', 'Smoking lesion'], ['03_twin_prisoners_dilemma.omn', 'Twin prisoner’s dilemma'], ['04_ellsberg_knightian.omn', 'Ellsberg, Knightian urn'], ['05_clairvoyance_and_real_options.omn', 'Clairvoyance and real options'], ['06_bayesian_update.omn', 'Bayesian update'], ['07_linear_conservation_and_coupling.omn', 'Conservation and coupling'], ['08_imp_and_transparent_newcomb.omn', 'Imp and transparent Newcomb']]],
 ];
 /** Bundled models with a page of their own. The others get one made for them. */
-const PAGES = new Set(['used_van', 'saas_runway', 'portfolio_glidepath']);
+const PAGES = new Set(['party_tent', 'used_van', 'saas_runway', 'portfolio_glidepath']);
 const DRAFT = 250;
 const LIMIT = 16 << 20;
 const PANELS = [['outcomes', 'Outcomes'], ['decisions', 'Decisions'], ['leverage', 'Leverage'], ['sources', 'Sources'], ['tests', 'Tests']];
@@ -538,7 +538,7 @@ async function main() {
   addEventListener('keydown', e => { if (mode === 'xray' && (e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); $('run').click(); } else if (e.key === 'Escape' && mode === 'xray') { if (!$('drawer').hidden) closeGuide(); else dag.select(null); } });
   addEventListener('hashchange', () => { const { name, ...state } = decode(location.hash); if (name) guarded(name, state); });
   const { name, ...state } = decode(location.hash);
-  await guarded(name || 'portfolio_glidepath', state);
+  await guarded(name || 'party_tent', state);
 }
 main();
 follow();

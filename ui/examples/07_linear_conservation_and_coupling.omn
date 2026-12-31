@@ -1,0 +1,23 @@
+unit Share;
+linear struct Lot { shares: Share }
+fn sell(l: Lot) -> USD {
+    let Lot { shares } = l;
+    shares * fact(2.USD / 1.Share, "contract L1")
+}
+reject "E-LINEAR" {
+    let l = Lot { shares: 1.Share };
+    sell(l) + sell(l)
+}
+check exact settlement { sell(Lot { shares: 1.Share }) == 2.USD }
+
+// Same population draw, different thresholds. Independent redraws could reverse dominance.
+// Sampling Bernoulli(p) twice at the same key with different p would instead be E-KEY.
+fn accepts(p: Prob) -> Bool { sample("customer", Uniform01(), now) < p }
+let low = guess(0.25, "baseline");
+let high = guess(0.75, "offer");
+check possible switcher { accepts(high) && !accepts(low) }
+check always dominance { !accepts(low) || accepts(high) }
+check always identical { accepts(low) == accepts(low) }
+// Expected switchers ~50%, zero dominance violations. A frozen Bool fails switcher.
+
+report switchers = accepts(high) && !accepts(low);
