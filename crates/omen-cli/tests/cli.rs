@@ -62,8 +62,7 @@ impl Project {
 #[test]
 fn every_program_checks_cleanly() {
     for dir in ["tests/decision-theory", "tests/corpus", "examples"] {
-        for entry in std::fs::read_dir(root().join(dir)).unwrap() {
-            let name = format!("{dir}/{}", entry.unwrap().file_name().to_str().unwrap());
+        for name in programs(dir) {
             let response = json(&["check", &name]);
             assert_eq!(response["exit"], 0, "{name}");
             assert!(omen(&["fmt", &name, "--check"]).status.success(), "{name}");
@@ -137,6 +136,8 @@ fn programs(dir: &str) -> Vec<String> {
     let name =
         |e: std::io::Result<std::fs::DirEntry>| e.unwrap().file_name().into_string().unwrap();
     let mut names: Vec<String> = entries.map(|e| format!("{dir}/{}", name(e))).collect();
+    // Pages for people to read, `*.view.js`, sit beside the programs.
+    names.retain(|n| n.ends_with(".omn"));
     names.sort();
     names
 }

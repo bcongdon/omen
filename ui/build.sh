@@ -22,5 +22,6 @@ for model in \
     tests/decision-theory/05_clairvoyance_and_real_options tests/decision-theory/08_imp_and_transparent_newcomb
 do
     cp "$root/$model.omn" "$ui/examples/"
+    if [ -f "$root/$model.view.js" ]; then cp "$root/$model.view.js" "$ui/examples/"; fi
 done
-echo "ui/ is ready: $(wc -c < "$ui/omen_wasm.wasm" | tr -d ' ') bytes of wasm, $(ls "$ui/examples" | wc -l | tr -d ' ') models"
+echo "ui/ is ready: $(wc -c < "$ui/omen_wasm.wasm" | tr -d ' ') bytes of wasm, $(ls "$ui/examples"/*.omn | wc -l | tr -d ' ') models"

@@ -112,6 +112,7 @@ fn programs(dir: &str) -> Vec<String> {
     let entries = std::fs::read_dir(root().join(dir)).unwrap();
     let mut names: Vec<String> =
         entries.map(|e| format!("{dir}/{}", e.unwrap().file_name().to_str().unwrap())).collect();
+    names.retain(|n| n.ends_with(".omn"));
     names.sort();
     names
 }
