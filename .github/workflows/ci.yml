@@ -1,4 +1,4 @@
-# Tests only. Nothing here publishes: the explorer in ui/ stays local while the repository is private.
+# Tests and checks only; GitHub Pages deploys separately in pages.yml.
 name: ci
 
 on:

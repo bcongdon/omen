@@ -7,6 +7,7 @@
 <p align="center"><b>An agent-native programming language for possible worlds.</b></p>
 
 <p align="center">
+  <a href="https://bcongdon.github.io/omen/">Playground</a> ·
   <a href="#get-started">Get started</a> ·
   <a href="#examples">Examples</a> ·
   <a href="docs/guide/README.md">Guide</a> ·
@@ -318,9 +319,10 @@ flip thresholds and EVPI rankings for prioritizing which assumptions to refine n
 
 **Editors.** [`editors/`](editors/README.md) ships a Tree-sitter grammar plus Zed and Neovim setup.
 
-**Browser UI (offline).** [`ui/`](ui/README.md) runs the same engine compiled to WebAssembly
-(`omen-wasm`) locally with no backend server -- parameter sliders, distributions, and fan charts for
-any `.omn` file, plus optional `*.view.js` Model Pages (three examples include one):
+**Browser UI.** [`ui/`](ui/README.md) runs the same engine compiled to WebAssembly (`omen-wasm`)
+with no backend server -- live at [bcongdon.github.io/omen](https://bcongdon.github.io/omen/) or
+locally from a checkout. It renders parameter sliders, distributions, and fan charts for any `.omn`
+file, plus optional `*.view.js` Model Pages (three examples include one):
 
 ```sh
 ./ui/build.sh
@@ -336,7 +338,7 @@ node ui/serve.mjs examples/used_van.view.js
 | [`examples/`](examples/README.md) | Worked `.omn` models and `*.view.js` Model Pages |
 | [`editors/`](editors/README.md) | Tree-sitter grammar, Zed and Neovim configs |
 | [`skills/omen/`](skills/omen/SKILL.md) | Modeling and CLI instructions for coding agents |
-| [`ui/`](ui/README.md) | Offline WASM explorer and Model Pages kit |
+| [`ui/`](ui/README.md) | WASM explorer and Model Pages kit ([live playground](https://bcongdon.github.io/omen/)) |
 | [`crates/`](AGENTS.md) | Compiler pipeline, bytecode VM, SQLite cache, Cranelift JIT, CLI, and WASM crates |
 
 For compiler or runtime development, see [AGENTS.md](AGENTS.md) and
