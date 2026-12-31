@@ -4,14 +4,14 @@
 omen check ENTRY [--format human|json]
 omen run ENTRY --as-of DATE [--data [Hook=]PATH]... [--seed U64] [--worlds N]
 omen test ENTRY [--as-of DATE] [--data [Hook=]PATH]... [--seed U64] [--worlds N] [--replay TOKEN]
-omen xray ENTRY [--root NAME] [--as-of DATE --worlds N]
+omen xray ENTRY [--root NAME] [--as-of DATE [--worlds N]]
 omen guide [TOPIC|CODE] [--format human|json]
 omen fmt ENTRY [--check]
 ```
 
 All commands accept `--format`. `check` runs the full static checker without sampling, `test`
 runs the checks and `run` simulates the reports. `xray` prints a static graph, and adds
-simulated weights when given `--as-of` and `--worlds`.
+simulated weights when given `--as-of`.
 
 ```omn
 fn delay() -> Bool { sample("delay", Bernoulli(guess(0.25, "provisional rate")), now) }

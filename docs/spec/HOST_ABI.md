@@ -302,6 +302,7 @@ Validate unique IDs, reachable roots, endpoint integrity and acyclicity with a t
 | omen-infer | world schedule, fitting, interventions, reductions, verification | exercise analytical games and reference enumeration |
 | omen-diag | code registry, spans, schema and renderers | no dependency on driver or engine |
 | omen-cache | private SQLite store of modules, fits and rows by content | native only, a problem is a miss |
+| omen-jit | machine code for the numeric plans of omen-vm | native only, same bytes as the interpreter |
 | omen-cli | file and snapshot adapters, CLI, offline guide | one response envelope |
 | omen-wasm | memory adapter, embedded guide | same conformance fixtures as CLI |
 

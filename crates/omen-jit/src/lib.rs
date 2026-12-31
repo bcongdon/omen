@@ -9,7 +9,7 @@
 //! does not compile, and all of them on a host without a code generator, runs
 //! in the interpreter's loops.
 //!
-//! This is the only crate of the workspace with `unsafe` code.
+//! Running generated code takes `unsafe`. `docs/invariants.md` lists the few other places.
 
 mod lower;
 

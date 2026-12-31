@@ -127,6 +127,7 @@ Scenario rules choose one table before seeing the scenario. Risk functions apply
 whole outcome law (for EDT, after mixing). `best` returns all ties in declaration order
 (false before true). `value` returns the criterion (positive loss for regret).
 `value_of_waiting(a, b)` needs comparable EU studies; include fees in `b`.
-Under `EU`, `CVaR` and `MinimaxRegret` every hidden input has an EVPI: how much the criterion of
-the best plan rises if that input is known before the choice. The other rules have none.
+Under `EU`, `CVaR` and `MinimaxRegret` a `believe` draw, a guessed range and a weighted scenario
+have an EVPI: how much the criterion of the best plan rises if that input is known before the
+choice. A plain `sample` is luck and has none, and so have the other rules.
 The choice of theory and rule is a substantive input. State who chose it.
