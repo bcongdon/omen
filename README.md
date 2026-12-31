@@ -14,30 +14,36 @@
   <a href="docs/README.md">Docs</a>
 </p>
 
-Omen is a small language for modeling decisions whose outcomes you don't know yet. The core idea is
-pretty straightforward: you write down what might happen, what you can choose, and when you will
-actually find things out. Omen simulates those possible worlds and tells you how the choices compare,
-which assumptions would flip the recommendation, and what is worth learning before you commit.
+Omen is a statically-typed language for forward probabilistic and decision modeling. Its type system
+tracks units, assumption provenance (`fact`, `guess`, `calibrated`), and timing (when an event
+happens vs. when it becomes observable), so bugs like mixed units, unattributed constants, or
+lookahead leaks surface as compile errors. Running a program evaluates its possible worlds
+deterministically -- natively or in WebAssembly -- and computes policy comparisons
+(`CDT`/`EDT`/`FDT`; `EU`, `CVaR`, `MinimaxRegret`), flip thresholds, and EVPI directly.
 
-- **Analysis is built into the model.** Rather than bolting sensitivity checks on after the fact,
-  every comparison automatically reports paired gains, flip points, and the value of learning
-  hidden inputs first.
-- **The type checker catches modeling bugs, not just syntax errors.** It refuses mixed units,
-  unattributed numbers, and decisions that accidentally peek at information from the future.
-- **You don't have to make up probabilities.** When nobody can put honest odds on an uncertainty,
-  you can declare a `scenario` and compare plans using regret or worst-case rules instead of
-  inventing a prior.
-- **Runs are bit-for-bit reproducible.** The same model, data, date, and seed produce identical
-  bytes across machines, whether on one thread or many (and in both the CLI and WebAssembly).
-- **Humans and coding agents share the same workflow.** Reference cards live offline in the binary,
-  type errors come with compiler-checked suggestions, and every command speaks JSON.
+- **Paired comparisons and provenance:** `compare_actions` runs candidate policies over shared keyed
+  BLAKE3 world streams (common random numbers), emitting paired differences, win rates, flip sweeps,
+  EVPI, and a constant provenance ledger.
+- **Unweighted scenarios (`scenario`):** Uncertainties without credible priors can be declared with
+  `scenario` and compared under `MinimaxRegret`, `Maximin`, or `EAdmissible` without assigning
+  weights.
+- **Deterministic across backends:** The same model, data, `--as-of` date, seed, and world count
+  produce identical bytes across machines, thread counts, backends (`scalar`, 64-lane `soa`,
+  Cranelift `--jit`), and WebAssembly -- no ambient clock, RNG, or filesystem I/O.
+- **In-file checks:** `check exact` runs rational enumeration on finite subgraphs. Sampled checks
+  (`check always`, `check possible`, `check estimate`) and compile-fail `reject` items live in the
+  model and run via `omen test`.
+- **Machine-readable tooling:** Every command supports `--format json` against a versioned schema,
+  diagnostics verify suggested fixes through the type checker before printing them, and offline
+  topic/error cards ship in `omen guide`.
 
-To be clear, Omen is at edition 0: the language can still evolve, and
-[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) documents the boundaries it deliberately leaves out for now.
+Omen is at edition 0: syntax and semantics can still evolve, and
+[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) lists the boundaries intentionally left out for now
+(multi-stage decisions, general posterior queries, non-nominal policy linkage).
 
 ## Get started
 
-You'll need Rust 1.88 or later (1.98 for the optional Cranelift JIT). From a checkout of this repo:
+Requires Rust 1.88+ (1.98+ for the optional `--features jit` Cranelift backend). From a checkout:
 
 ```sh
 cargo install --path crates/omen-cli
@@ -45,23 +51,21 @@ omen run examples/party_tent.omn --as-of 2030-06-01
 omen guide
 ```
 
-Or hand it straight to a coding agent:
+For a coding agent, point it at the repo skill:
 
 ```text
 Read skills/omen/SKILL.md, then help me model a decision in Omen. Start by asking what I'm deciding.
 ```
 
-If you want to build a first model from scratch, the [tour](docs/guide/tour.md) walks through the
-same garden party example step by step.
+The [tour](docs/guide/tour.md) builds the same example from scratch.
 
 ## Examples
 
-### Decide after an imperfect forecast
+### Noisy forecast and policy comparison
 
-Suppose you're hosting an outdoor garden party on Saturday. Renting a tent costs $200 up front,
-while getting rained on without one ruins roughly $800 of food and chairs. On Thursday evening a
-weather forecast comes out -- helpful, though obviously not infallible. Here is the complete model
-in [`examples/party_tent.omn`](examples/party_tent.omn):
+[`examples/party_tent.omn`](examples/party_tent.omn) models a Saturday garden party: renting a tent
+costs $200, rain without one ruins ~$800 of food and chairs, and a noisy Thursday forecast
+(`sensor bulletin`) observes Saturday's hidden `rain()` before the decision deadline.
 
 <!-- omen-test: file examples/party_tent.omn -->
 ```rust
@@ -98,8 +102,8 @@ check exact forecast_rate { assert_eq(probability(forecast()), 0.38) }
 check exact follow_forecast { assert_eq(value(compare_actions(EU, Choose, outcome())), -124.USD) }
 ```
 
-Running it simulates 10,000 worlds and compares all four possible rules for mapping Thursday's
-forecast to a choice:
+`omen run` simulates 10,000 worlds and compares all four policies mapping Thursday's forecast
+(`Bool`) to `Cover`:
 
 ```text
 $ omen run examples/party_tent.omn --as-of 2030-06-01
@@ -112,23 +116,21 @@ party_tent.party
     about 0.42
 ```
 
-Following the forecast saves about $76 on average over always renting (the two `check exact` lines
-at the bottom verify the exact hand-worked arithmetic without sampling). Even with Thursday's
-forecast, knowing Saturday's weather with certainty would still be worth about $65 more, and if the
-forecast's hit rate dropped below roughly 42%, you'd be better off ignoring it and always renting.
+Following the forecast beats always renting by ~76 USD in expectation (the two `check exact` items
+verify `-124 USD` and `0.38` via rational enumeration, without sampling). EVPI on `rain` is ~65 USD
+above the forecast, and if the forecast's true-positive rate drops below ~0.42, always renting ties
+or wins.
 
-Because every candidate plan faces the exact same simulated weather (common random numbers), luck
-that affects all plans cancels out in the paired comparison. The full report continues with each
-plan's distribution, flip sweeps, and the provenance ledger behind every number. Notice that Omen
-also emits a `W-DECLASSIFY` warning here: `measure` turns a hidden state into something public on
-Thursday, so the checker flags it as a reminder to make sure that forecast actually exists in time.
+All four policies face the same simulated weather per world (common random numbers), canceling
+shared variance in the paired difference. The full report adds per-policy distributions, sweep
+curves, and the constant provenance ledger. The run also warns `W-DECLASSIFY`: `measure` exposes a
+hidden value at `thursday`, so the checker flags every boundary where hidden state becomes
+observable.
 
-### Catch mistakes about time before running anything
+### Timing checks and typed holes
 
-In a spreadsheet or an ad-hoc script, it is surprisingly easy to let a simulated decision peek at
-an outcome it couldn't actually know yet -- which makes the plan look much better than it really is.
-If you accidentally hand Thursday's decision Saturday's `rain()` instead of Thursday's
-`forecast()`, the checker refuses to compile it:
+Passing Saturday's hidden `rain()` directly to Thursday's `decide @ thursday` is a lookahead leak
+and fails type-checking with `E-CLAIRVOYANCE`:
 
 <!-- omen-test: mutate examples/party_tent.omn | replace: Choose(forecast()) | with: Choose(rain()) -->
 ```text
@@ -143,9 +145,9 @@ Help: If the choice can wait, move its date.
 Guide: omen guide E-CLAIRVOYANCE
 ```
 
-That suggestion isn't a guess: Omen actually substituted `forecast()` into the expression and
-re-checked the entire program to verify it compiles cleanly. You can ask the checker the same
-question directly by writing a typed hole (`?`) wherever you aren't sure what fits:
+Before printing a suggestion, the checker substitutes the candidate (`forecast()`) and re-checks the
+program to confirm it introduces no new errors. A typed hole (`?`) queries the same solver directly,
+reporting the required type, observability cutoff, and valid in-scope candidates:
 
 <!-- omen-test: mutate examples/party_tent.omn | replace: Choose(forecast()) | with: Choose(?) -->
 ```text
@@ -157,10 +159,10 @@ Help: It could be `forecast()`, which fits and adds no error.
 Guide: omen guide E-TYPE
 ```
 
-### Count in your own units
+### Declared units and tax states
 
-Omen checks dimensions and scales statically, and keeps pre-tax and after-tax money separate so you
-can't accidentally add them together:
+Dimensions, linear unit scales, and tax status (`PreTax<USD>` vs. `AfterTax<USD>`) are checked
+statically:
 
 <!-- omen-test: run --as-of 2030-01-01 | expect: bill: mean 21 USD | expect: total: mean 1.5 MWh | expect: kept: mean 700 AfterTax<USD> | reject E-UNIT: report bad = plan + used; | reject E-UNIT: report bad = bonus + after_tax(bonus, 0); -->
 ```rust
@@ -180,16 +182,16 @@ let bonus = fact(1000.Gross, "offer letter");
 report kept = after_tax(bonus, guess(0.3, "last year's rate")); // 700 USD, after tax
 ```
 
-Adding `plan` to `used` fails with `E-UNIT`, and so does adding `bonus` to `after_tax(bonus, ...)`.
-By contrast, prices and exchange rates change over time, so they are always sourced values (like
-`42.USD / 1.MWh`) rather than fixed unit conversions.
+Both `plan + used` and `bonus + after_tax(bonus, ...)` fail with `E-UNIT`. Fixed scale ratios belong
+in `unit` declarations (`kWh = 1000 * Wh`), while time-varying prices and FX rates remain sourced
+values (`42.USD / 1.MWh`) so their provenance and uncertainty stay visible.
 
-### Compare plans without inventing odds
+### Unweighted scenarios and trajectories
 
-Sometimes you genuinely don't have a defensible probability distribution -- say, deciding whether to
-lease a second coffee cart when nobody knows if the new location will be quiet or busy. Declaring a
-`scenario` keeps those cases unweighted, and a rule like `MinimaxRegret` picks the plan with the
-smallest worst-case regret across them:
+When an input has no defensible prior, `scenario` keeps its branches unweighted. Below, `Footfall`
+(`Quiet` or `Busy`) carries no probability weights: `compare_actions(MinimaxRegret, ...)` chooses
+between one cart and two by minimizing worst-case regret across scenarios, while `scan`,
+`by_scenario`, and `by_policy` produce monthly cash trajectories:
 
 <!-- omen-test: name coffee_carts.omn -->
 ```rust
@@ -235,13 +237,13 @@ coffee_carts.choice
   Flips to OneCart if path (second cart's sales, if busy) goes below about 1.3
 ```
 
-The second report produces a month-by-month cash trajectory (essentially a fan chart) for each plan
-under each footfall scenario, with both plans experiencing the same simulated weather.
+`coffee_carts.cash` emits monthly quantile bands for each `(Footfall, Plan)` pair, coupled on the
+same keyed `("weather", m)` draws across plans.
 
-### Update a belief from a file
+### Updating beliefs from external data
 
-Models never read files directly; instead, they declare a typed `data` hook and you pass records in
-at runtime:
+Programs perform no filesystem I/O. External records enter through typed `data` hooks, bound at
+runtime via `--data` and folded into priors with `update`:
 
 <!-- omen-test: name parcels.omn -->
 ```rust
@@ -252,7 +254,7 @@ fn late() -> Dist<Prob> needs { Data<Late> } { update prior from Late using Bern
 report rate = late();
 ```
 
-Suppose you pass in a CSV log recording one late parcel out of eight deliveries:
+Passing a CSV log with one late delivery in eight (`late.csv`):
 
 <!-- omen-test: name late.csv -->
 ```csv
@@ -273,53 +275,52 @@ $ omen run parcels.omn --as-of 2030-04-01 --data late.csv
 parcels.rate: mean 0.1538, median 0.136, 90% between 0.03046 and 0.3387
 ```
 
-`--data` accepts CSV and TSV tables as well as JSON snapshots carrying source URIs, sync timestamps,
-and freshness limits, so the model itself doesn't need to change as new records arrive. See
-[data and snapshots](docs/guide/data-and-snapshots.md) for the details.
+`--data` accepts CSV, TSV, and JSON snapshots (which can carry source URIs, observation timestamps,
+and `max_age_days` freshness limits -- snapshots dated after `--as-of` are rejected, and stale ones
+warn `W-STALE-FACT`). See [data and snapshots](docs/guide/data-and-snapshots.md).
 
 ## More models
 
-All of the worked models use synthetic numbers; [`examples/`](examples/README.md) lists them in a
-suggested reading order.
+All examples use synthetic data. [`examples/`](examples/README.md) indexes them in reading order.
 
-| Model | The question | What it illustrates |
+| Model | Question | Features exercised |
 |---|---|---|
-| [`party_tent.omn`](examples/party_tent.omn) | Rent a tent for Saturday? | A Thursday forecast (`sensor`), `decide`, EVPI, and exact checks |
-| [`used_van.omn`](examples/used_van.omn) | Buy a used van, or walk away? | Noisy mechanic inspection and a custom interactive Model Page |
-| [`forecast_sizing.omn`](examples/forecast_sizing.omn) | How much to stake on an amateur forecaster? | Updating from a track record and searching a `Grid` of stakes |
-| [`port_buffer.omn`](examples/port_buffer.omn) | Wait for the ship, or pay for buffer stock? | Persistent delays (`ar1`), `By` deadlines, and `reject` tests |
-| [`portfolio_glidepath.omn`](examples/portfolio_glidepath.omn) | How much savings to keep in stocks? | Block-bootstrapped history, `EU` vs `CVaR` disagreement |
-| [`saas_runway.omn`](examples/saas_runway.omn) | Hire a sales team now or stay lean? | Unweighted scenarios, `MinimaxRegret`, and monthly cash fans |
+| [`party_tent.omn`](examples/party_tent.omn) | Rent a tent for Saturday? | `sensor`/`measure`, `decide`, EVPI, `check exact` |
+| [`used_van.omn`](examples/used_van.omn) | Buy a used van, or walk away? | Noisy inspection, custom `*.view.js` Model Page |
+| [`forecast_sizing.omn`](examples/forecast_sizing.omn) | How much to stake on a forecaster? | Conjugate `update` from a track record, `Grid` policy search |
+| [`port_buffer.omn`](examples/port_buffer.omn) | Wait for the ship, or pay for buffer stock? | `ar1` delays, `By` deadlines, compile-fail `reject` checks |
+| [`portfolio_glidepath.omn`](examples/portfolio_glidepath.omn) | Equity allocation for a savings horizon? | Block-bootstrapped history, `EU` vs. `CVaR` disagreement |
+| [`saas_runway.omn`](examples/saas_runway.omn) | Hire sales now, or stay lean? | Unweighted `scenario`, `MinimaxRegret`, monthly cash fans |
 
-There are also four larger composed models in [`tests/corpus`](tests/corpus), plus eight classic
-decision-theory problems (Newcomb's problem, smoking lesion, Ellsberg's urn, and so on) with exact
-analytical checks in [`tests/decision-theory`](tests/decision-theory).
+[`tests/corpus`](tests/corpus) holds four larger composed models, and
+[`tests/decision-theory`](tests/decision-theory) encodes eight canonical decision-theory problems
+(Newcomb's problem, smoking lesion, twin prisoner's dilemma, Ellsberg's urn, transparent Newcomb,
+etc.) with exact analytical checks.
 
 ## Tools
 
 ```sh
-omen check model.omn                      # types, units, provenance, and time bounds
-omen run model.omn --as-of 2030-01-01     # simulate the reports
-omen test model.omn                       # run the model's check and reject items
-omen xray model.omn                       # inspect the dependency graph behind each report
-omen fmt model.omn
-omen guide E-UNIT                         # offline card for any topic or diagnostic code
+omen check model.omn                      # types, units, provenance, and timing checks
+omen run model.omn --as-of 2030-01-01     # simulate reports, sweeps, and EVPI
+omen test model.omn                       # run check and reject assertions
+omen xray model.omn                       # static (or with --as-of, weighted) dependency graph
+omen fmt model.omn                        # canonical formatter
+omen guide E-UNIT                         # offline reference card for a topic or diagnostic code
 ```
 
-Every command supports `--format json`, `--cache` persists intermediate results in SQLite between
-runs, and [defaults](docs/defaults.md) lists all settings and engine limits.
+Every command supports `--format json` against the [host ABI](docs/spec/HOST_ABI.md) schema.
+`--cache` persists content-addressed modules, fits, and world rows in a local SQLite database, and
+`--jit` enables the optional Cranelift backend for numeric plans. Defaults and engine limits live in
+[docs/defaults.md](docs/defaults.md).
 
-**Coding agents** can start directly from [`skills/omen/SKILL.md`](skills/omen/SKILL.md). Every
-JSON payload has a [published schema](docs/spec/HOST_ABI.md), and reports call out which assumption
-is most worth researching next.
+**Coding agents.** Start from [`skills/omen/SKILL.md`](skills/omen/SKILL.md). JSON reports include
+flip thresholds and EVPI rankings for prioritizing which assumptions to refine next.
 
-**Editors.** [`editors/`](editors/README.md) provides a Tree-sitter grammar along with setup notes
-for Zed and Neovim.
+**Editors.** [`editors/`](editors/README.md) ships a Tree-sitter grammar plus Zed and Neovim setup.
 
-**In the browser.** [`ui/`](ui/README.md) compiles the exact same engine to WebAssembly and runs it
-locally in the browser with no backend server. Opening any model gives you live sliders and fan
-charts, and dropping a `*.view.js` file beside a model lets you tailor the narrative around it.
-Three of the examples include custom pages:
+**Browser UI (offline).** [`ui/`](ui/README.md) runs the same engine compiled to WebAssembly
+(`omen-wasm`) locally with no backend server -- parameter sliders, distributions, and fan charts for
+any `.omn` file, plus optional `*.view.js` Model Pages (three examples include one):
 
 ```sh
 ./ui/build.sh
@@ -330,19 +331,19 @@ node ui/serve.mjs examples/used_van.view.js
 
 | Path | Contents |
 |---|---|
-| [`docs/guide/`](docs/guide/README.md) | Step-by-step tour, modeling patterns, report reading, style, and traps |
+| [`docs/guide/`](docs/guide/README.md) | Tour, modeling patterns, report reading, style, and common traps |
 | [`docs/`](docs/README.md) | Language specs, ADRs, defaults, and compiler invariants |
-| [`examples/`](examples/README.md) | Worked models and browser Model Pages |
-| [`editors/`](editors/README.md) | Tree-sitter grammar, Zed and Neovim support |
-| [`skills/omen/`](skills/omen/SKILL.md) | Operating instructions for coding agents |
-| [`ui/`](ui/README.md) | Browser explorer and Model Pages kit |
-| [`crates/`](AGENTS.md) | Compiler, bytecode VM, cache, JIT, CLI, and WASM crates |
+| [`examples/`](examples/README.md) | Worked `.omn` models and `*.view.js` Model Pages |
+| [`editors/`](editors/README.md) | Tree-sitter grammar, Zed and Neovim configs |
+| [`skills/omen/`](skills/omen/SKILL.md) | Modeling and CLI instructions for coding agents |
+| [`ui/`](ui/README.md) | Offline WASM explorer and Model Pages kit |
+| [`crates/`](AGENTS.md) | Compiler pipeline, bytecode VM, SQLite cache, Cranelift JIT, CLI, and WASM crates |
 
-If you're working on Omen itself, start with [AGENTS.md](AGENTS.md) and the
-[compiler workflow](docs/compiler-workflow.md):
+For compiler or runtime development, see [AGENTS.md](AGENTS.md) and
+[docs/compiler-workflow.md](docs/compiler-workflow.md):
 
 ```sh
-cargo test --workspace    # requires Rust 1.98 for the Cranelift JIT crate
+cargo test --workspace    # requires Rust 1.98+ for omen-jit
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
