@@ -1,0 +1,111 @@
+# Tests only. Nothing here publishes: the explorer in ui/ stays local while the repository is private.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # `omen-jit` needs 1.98 or later. Pinned, so a new lint or format arrives in its own commit.
+  RUST: "1.100.1"
+  NODE: "24"
+  PLAYWRIGHT_CORE: "1.66.1"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+          rustup default "$RUST"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: lint-${{ runner.os }}-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo check --target wasm32-unknown-unknown -p omen-wasm --locked
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        # One test builds the WASM engine and compares its answers with the native ones.
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown
+          rustup default "$RUST"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: test-${{ runner.os }}-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --workspace --locked
+      - run: cargo test -p omen-cli --features jit --locked
+
+  ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE }}
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown
+          rustup default "$RUST"
+      - run: ./ui/build.sh
+      # The bundled models are copies, and are checked in.
+      - run: git diff --exit-code -- ui/examples
+      # The runner image has Chrome, which the tests ask for by name.
+      - run: npm install --prefix "$RUNNER_TEMP/playwright" --no-audit --no-fund "playwright-core@$PLAYWRIGHT_CORE"
+      - name: Explorer
+        run: PLAYWRIGHT="$RUNNER_TEMP/playwright/node_modules/playwright-core" node ui/test/verify.mjs
+      - name: Model pages
+        run: PLAYWRIGHT="$RUNNER_TEMP/playwright/node_modules/playwright-core" node ui/test/pages.mjs
+
+  grammar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: editors/tree-sitter
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE }}
+      # The version is pinned in package.json.
+      - run: npm install --no-audit --no-fund
+      - run: npm run generate
+      - run: npm test
+      # Every program in the repository, with no error node.
+      - run: >
+          npx tree-sitter parse -q -s ../../examples/*.omn ../../tests/*/*.omn
+          ../../crates/omen-syntax/tests/fixtures/*.omn ../../crates/omen-testgen/tests/models/*.omn
