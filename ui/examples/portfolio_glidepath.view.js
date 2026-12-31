@@ -36,7 +36,7 @@ export default function Savings({ model, baseline }) {
   const score = (root, policy) => model.ranking(root)?.scores.find(s => s.policy === policy)?.score ?? 0, changes = v => v < 0 ? `takes ${money(-v)} from` : `adds ${money(v)} to`, win = model.delta('average', 'Growth', 'Cautious')?.win, gap = root => score(root, 'Growth') - score(root, 'Cautious');
   return html`<${Page} controls=${html`
     <${Slider} knob="shortfall" label="Stocks trail their record, monthly" format="percent" hint="0.5% a month is about 6% a year." />
-    <${Slider} knob="tax_rate" label="Tax on withdrawal" hint="Paid when retirement money comes out." min=${0} max=${0.5} step=${0.01} />
+    <${Slider} knob="tax_rate" label="Tax on withdrawal" hint="Tax paid when savings come out." min=${0} max=${0.5} step=${0.01} />
     <${Slider} knob="tail" label="How bad is a bad decade" min=${0.02} max=${0.3} step=${0.01} hint="The share of worst futures to judge by." />
     <${Slider} knob="deferral" label="Into retirement, yearly" hint="Before tax, added at each year’s end." />
     <${Slider} knob="saving" label="Into brokerage, yearly" hint="After tax, added at each year’s end." />

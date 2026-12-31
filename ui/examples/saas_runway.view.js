@@ -29,7 +29,7 @@ export default function Runway({ model }) {
     <${Slider} knob="multiple" label="Months of revenue, once profitable" hint="What it’s worth, besides its cash." />
     <${Slider} knob="unproven" label="Months of revenue, if never" hint="The same, if it still loses money." />
     <h3>Only for the hunch</h3>
-    <${Simplex} knob="odds" label="Odds of each kind of demand" hint="Shares of 100%. Drag a divider to trade." labels=${KINDS} />`}>
+    <${Simplex} knob="odds" label="Odds of each kind of demand" hint="Sums to 100%. Drag dividers." labels=${KINDS} />`}>
     <h1>Stay lean, or hire a sales team now?</h1>
     <p class="lead">A small software company has $600k in the bank and 200 seats paying $50 a month. Founders cost $30k a month. A sales team adds $45k from the first day, and takes four months to start selling.</p>
     <${Verdict} roots=${['no_odds', 'hunch']} showDeltas />

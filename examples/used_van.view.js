@@ -33,7 +33,7 @@ export default function UsedVan({ model }) {
   const passed = (1 - faulty) * (1 - alarm) + faulty * (1 - hit), bad = passed ? faulty * (1 - hit) / passed : 0;
   return html`<${Page} controls=${html`
     <${Slider} knob="faulty" label="Chance the gearbox is failing" format="percent" hint="Judged by its age and mileage." />
-    <${Slider} knob="inspection.1" label="Mechanic spots a failing one" format="percent" hint="Of failing gearboxes, the share caught." />
+    <${Slider} knob="inspection.1" label="Mechanic spots a failing one" format="percent" hint="Share of failing gearboxes caught." />
     <${Slider} knob="inspection.2" label="Mechanic warns about a sound one" format="percent" hint="Of sound ones, the share called bad." />
     <${Slider} knob="sound_value" label="Worth, if sound" hint="What similar vans nearby sell for." />
     <${Slider} knob="repair" label="A new gearbox" hint="What you pay if you buy a failing one." />`}>
