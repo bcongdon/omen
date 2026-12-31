@@ -30,12 +30,13 @@ body[data-mode=xray] > #brief { display: none; }
 
 /* Column and rail */
 .brief main { display: block; min-width: 0; }
-.o-page { display: grid; grid-template-columns: 296px minmax(0, 1fr); max-width: 1320px; margin: 0 auto; }
+.o-page { display: grid; grid-template-columns: 312px minmax(0, 1fr); max-width: 1320px; margin: 0 auto; }
 .o-page.solo { grid-template-columns: minmax(0, 1fr); max-width: 900px; }
 .o-page > main { padding: 44px 56px 120px; max-width: 900px; }
 /* The box sticks, not the list in it: what a `details` holds is no taller than itself, which leaves nothing to stick within. */
 .brief .o-rail-box { position: sticky; top: 46px; align-self: start; margin: 0; } .o-rail-box > summary { display: none; } .o-page:not(.solo) > main { border-left: 1px solid var(--line); }
-.o-rail-box aside { max-height: calc(100vh - 46px); overflow-y: auto; padding: 30px 22px 60px 24px; scrollbar-width: thin; }
+/* The scrollbar has its own strip, clear of the rule beside it and of the sliders, whether or not there is one. */
+.o-rail-box aside { max-height: calc(100vh - 46px); margin-right: 4px; padding: 30px 20px 48px 24px; overflow: hidden auto; scrollbar-width: thin; scrollbar-gutter: stable; scrollbar-color: var(--line2) transparent; }
 .brief .o-rail-box h2 { margin: 0 0 14px; font: 600 13px/1.4 system-ui, sans-serif; color: var(--ink2); letter-spacing: 0; } .brief .o-rail-box h3 { margin: 22px 0 8px; font: 600 12px/1.4 system-ui, sans-serif; color: var(--ink2); letter-spacing: 0; } .o-rail-box p.note { margin: 0 0 10px; font-size: 12.5px; color: var(--ink2); }
 .o-page :is(h1, h2, h3, .lead, p, li, dl) { overflow-wrap: break-word; }
 .o-page main > :is(p, ul, ol, .callout, .lead, h1, h2, h3), .o-page main section > :is(p, h2, h3) { max-width: 44em; }

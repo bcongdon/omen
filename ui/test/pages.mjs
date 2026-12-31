@@ -207,6 +207,9 @@ const sessions = [
       await page.setViewportSize({ width: 1280, height: 420 }); await down();
       const last = await page.locator('.o-rail-box aside').evaluate(e => { e.scrollTop = e.scrollHeight; const r = [...e.querySelectorAll('.o-slider')].at(-1).getBoundingClientRect(); return { own: e.scrollHeight > e.clientHeight, top: r.top, bottom: r.bottom, foot: e.getBoundingClientRect().bottom }; });
       t.ok('a tall rail scrolls to its end', last.own && last.top > 46 && last.bottom <= 420 && last.foot <= 420, JSON.stringify(last));
+      // Headless Chrome hides scrollbars, so this measures the strip kept for one.
+      const strip = await page.locator('.o-rail-box aside').evaluate(e => { const box = e.getBoundingClientRect(), end = box.left + e.clientLeft + e.clientWidth; return { gutter: getComputedStyle(e).scrollbarGutter, rule: e.parentElement.getBoundingClientRect().right - box.right, sliders: end - Math.max(...[...e.querySelectorAll('.o-slider')].map(s => s.getBoundingClientRect().right)) }; });
+      t.ok('its scrollbar touches neither the rule nor a slider', strip.gutter === 'stable' && strip.rule >= 4 && strip.sliders >= 8, JSON.stringify(strip));
     }
   }],
   ['every slider says what it is', async t => {
