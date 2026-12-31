@@ -43,10 +43,10 @@ Omen is at edition 0: syntax and semantics can still evolve, and
 
 ## Get started
 
-With a coding agent, point it at [`skills/omen/SKILL.md`](skills/omen/SKILL.md) from a checkout:
+Paste this into your coding agent (uses [`skills/omen/SKILL.md`](skills/omen/SKILL.md)):
 
 ```text
-Read skills/omen/SKILL.md, then help me model a decision in Omen. Start by asking what I'm deciding.
+Read https://raw.githubusercontent.com/bcongdon/omen/main/skills/omen/SKILL.md and follow it. Help me model a decision in Omen -- start by asking what I'm deciding.
 ```
 
 To build and run the CLI directly (requires Rust 1.88+, or 1.98+ for `--features jit`):
