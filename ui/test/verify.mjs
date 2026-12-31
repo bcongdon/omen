@@ -183,36 +183,43 @@ report choice = compare_actions(EU, Bet, if decide @ now Bet(()) && face() > 0 {
 const json = value => ({ name: 'outages.json', mimeType: 'application/json', buffer: Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)) });
 const OUTAGES = { hook: 'offshore_commissioning.Outages', schema: 'List<Bool>', standing: 'Fact', source_uri: 'urn:fixture:harbor-log', synced_at: '2029-12-31T00:00:00Z', max_age_days: 7, n: null, value: Array(8).fill(true) };
 
+// This one times the page, so it has the machine to itself.
+await session('long labels', async t => {
+  await t.page.addInitScript(() => {
+    globalThis.seen = { calls: 0, longest: 0, task: 0 };
+    const measure = CanvasRenderingContext2D.prototype.measureText;
+    CanvasRenderingContext2D.prototype.measureText = function (text) { seen.calls++; seen.longest = Math.max(seen.longest, text.length); return measure.call(this, text); };
+    new PerformanceObserver(list => { for (const e of list.getEntries()) seen.task = Math.max(seen.task, e.duration); }).observe({ type: 'longtask' });
+  });
+  await t.open('prediction_market_kelly');
+  const list = Array.from({ length: 10000 }, (_, i) => (1 + (i * 7919 % 997) / 1000).toFixed(3)).join(', '), note = 'e\u0301👩‍🚀🌊'.repeat(8000);
+  // What this browser on this machine takes to lay out a text that long once. A slow runner gets a longer budget, in proportion.
+  const yard = await t.page.evaluate(text => [1, 2, 3].map(() => {
+    const box = document.createElement('div'), began = performance.now(); box.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;font:12px/18px var(--mono)';
+    box.append(...text.split(' ').map(w => Object.assign(document.createElement('span'), { textContent: `${w} ` }))); document.body.append(box); box.getBoundingClientRect(); box.remove();
+    return performance.now() - began;
+  }).sort((a, b) => a - b)[1], list), budget = Math.max(1000, yard * 45);
+  for (const [what, source, node, size] of [
+    ['literal', `let table = fact([${list}], "generic table");\nreport r = fold(table, 0.0, |a, x| a + x);\n`, 'prediction_market_kelly.table#value', list.length],
+    ['note', `report r = guess(2, "${note}") * 2;\n`, null, note.length],
+  ]) {
+    await t.page.evaluate(() => Object.assign(seen, { calls: 0, longest: 0, task: 0 }));
+    await t.edit(() => source); await t.rerun();
+    const nodes = await t.page.locator('.node').count(), seen = await t.page.evaluate(() => globalThis.seen);
+    // Nine measurements for each of two lines of text, over at most four redraws.
+    t.ok(`a ${Math.round(size / 1000)} KB ${what} costs few measurements`, nodes > 1 && nodes < 9 && seen.calls >= nodes * 2 && await t.page.locator('.problem.error').count() === 0 && seen.calls <= nodes * 2 * 9 * 4 && seen.longest < 1700, `${seen.calls} calls over ${nodes} nodes, longest ${seen.longest}`);
+    t.ok(`a ${what} that long never holds the page up`, seen.task < budget, `longest task ${Math.round(seen.task)} of ${Math.round(budget)} ms`);
+    t.ok('labels are cut between characters', await t.page.evaluate(() => [...document.querySelectorAll('.node text, .node')].every(n => (n.getAttribute('aria-label') ?? n.textContent).isWellFormed())) && (await t.page.locator('.node .title, .node .sub').allTextContents()).some(s => s.endsWith('…')));
+    await (node ? t.page.locator(`.node[data-id="${node}"]`) : t.page.locator('.node.k-source')).first().dispatchEvent('click');
+    const more = t.page.locator('#inspector .more').last(), short = (await t.page.locator('#inspector').textContent()).length;
+    await more.click();
+    const whole = (await t.page.locator('#inspector').textContent()).length;
+    t.ok('the inspector holds the whole text behind a button', short < 2500 && whole > size, `${short} then ${whole} characters`);
+    if (node) await t.shot('long-label');
+    await more.click(); t.ok('and folds it away again', (await t.page.locator('#inspector').textContent()).length === short);
+  }
+});
 await Promise.all([
-  session('long labels', async t => {
-    await t.page.addInitScript(() => {
-      globalThis.seen = { calls: 0, longest: 0, task: 0 };
-      const measure = CanvasRenderingContext2D.prototype.measureText;
-      CanvasRenderingContext2D.prototype.measureText = function (text) { seen.calls++; seen.longest = Math.max(seen.longest, text.length); return measure.call(this, text); };
-      new PerformanceObserver(list => { for (const e of list.getEntries()) seen.task = Math.max(seen.task, e.duration); }).observe({ type: 'longtask' });
-    });
-    await t.open('prediction_market_kelly');
-    const list = Array.from({ length: 10000 }, (_, i) => (1 + (i * 7919 % 997) / 1000).toFixed(3)).join(', '), note = 'e\u0301👩‍🚀🌊'.repeat(8000);
-    for (const [what, source, node, size] of [
-      ['literal', `let table = fact([${list}], "generic table");\nreport r = fold(table, 0.0, |a, x| a + x);\n`, 'prediction_market_kelly.table#value', list.length],
-      ['note', `report r = guess(2, "${note}") * 2;\n`, null, note.length],
-    ]) {
-      await t.page.evaluate(() => Object.assign(seen, { calls: 0, longest: 0, task: 0 }));
-      await t.edit(() => source); await t.rerun();
-      const nodes = await t.page.locator('.node').count(), seen = await t.page.evaluate(() => globalThis.seen);
-      // Nine measurements for each of two lines of text, over at most four redraws.
-      t.ok(`a ${Math.round(size / 1000)} KB ${what} costs few measurements`, nodes > 1 && nodes < 9 && seen.calls >= nodes * 2 && await t.page.locator('.problem.error').count() === 0 && seen.calls <= nodes * 2 * 9 * 4 && seen.longest < 1700, `${seen.calls} calls over ${nodes} nodes, longest ${seen.longest}`);
-      t.ok(`a ${what} that long never holds the page up`, seen.task < 1000, `longest task ${Math.round(seen.task)} ms`);
-      t.ok('labels are cut between characters', await t.page.evaluate(() => [...document.querySelectorAll('.node text, .node')].every(n => (n.getAttribute('aria-label') ?? n.textContent).isWellFormed())) && (await t.page.locator('.node .title, .node .sub').allTextContents()).some(s => s.endsWith('…')));
-      await (node ? t.page.locator(`.node[data-id="${node}"]`) : t.page.locator('.node.k-source')).first().dispatchEvent('click');
-      const more = t.page.locator('#inspector .more').last(), short = (await t.page.locator('#inspector').textContent()).length;
-      await more.click();
-      const whole = (await t.page.locator('#inspector').textContent()).length;
-      t.ok('the inspector holds the whole text behind a button', short < 2500 && whole > size, `${short} then ${whole} characters`);
-      if (node) await t.shot('long-label');
-      await more.click(); t.ok('and folds it away again', (await t.page.locator('#inspector').textContent()).length === short);
-    }
-  }),
   session('a file with checks and no report', async t => {
     await t.open('01_newcomb');
     await t.edit(s => s.replace(/^report .*$/gm, '')); await t.rerun();
