@@ -6,12 +6,19 @@ import { markdown, code } from './guide.js';
 import { charAt, knobs, lens, reports, setKnob, site } from './source.js';
 import { where } from './scale.js';
 import * as view from './report.js';
+import { follow, send } from '../kit/serve.js';
+import { Runner } from '../kit/runner.js';
+import { mount } from '../kit/host.js';
+import { loadAny, loadView } from '../kit/load.js';
+import { decode } from '../kit/state.js';
 
 const MODELS = [
   ['Composed models', [['power_contract_composed.omn', 'Power contract', ['offshore_commissioning.omn']], ['offshore_commissioning.omn', 'Offshore commissioning'], ['prediction_market_kelly.omn', 'Prediction market, Kelly stake'], ['endowment_trajectory.omn', 'Endowment over six years']]],
   ['Worked examples', [['used_van.omn', 'Used van'], ['saas_runway.omn', 'Software company runway'], ['port_buffer.omn', 'Port delays and buffer stock'], ['portfolio_glidepath.omn', 'Savings over ten years'], ['forecast_sizing.omn', 'Backing a forecaster']]],
   ['Decision theory', [['01_newcomb.omn', 'Newcomb'], ['04_ellsberg_knightian.omn', 'Ellsberg, Knightian urn'], ['05_clairvoyance_and_real_options.omn', 'Clairvoyance and real options'], ['08_imp_and_transparent_newcomb.omn', 'Imp and transparent Newcomb']]],
 ];
+/** Bundled models with a page of their own. The others get one made for them. */
+const PAGES = new Set(['used_van', 'saas_runway', 'portfolio_glidepath']);
 const DRAFT = 250;
 const LIMIT = 16 << 20;
 const PANELS = [['outcomes', 'Outcomes'], ['decisions', 'Decisions'], ['leverage', 'Leverage'], ['sources', 'Sources'], ['tests', 'Tests']];
@@ -24,6 +31,8 @@ const snapshot = () => snapshots.get(S.entry);
 const issue = (code, message) => ({ code, severity: 'error', message, primary: null, related: [], fixes: [], guide: code });
 const quiet = (rest = {}) => ({ check: [], run: [], test: [], format: [], data: [], ...rest });
 const S = { entry: null, files: {}, tab: null, root: null, lens: null, valid: true, static: null, dynamic: null, report: null, draft: false, tests: null, problems: quiet(), panel: 'outcomes', baselines: new Map(), knobs: [], stale: false, version: 0 };
+/** The page a reader sees first. It and the workbench hand each other the source, the settings and the data. */
+let mode = 'brief', runner;
 let engine, editor, dag;
 
 // ---- Requests -------------------------------------------------------------
@@ -136,7 +145,7 @@ async function simulate() {
 
 /** Reads snapshots and tables. Only the outer shape of JSON is checked here: what any of it means is the engine's to judge. */
 async function attach(files) {
-  const entry = S.entry, refuse = message => { if (entry === S.entry) { S.problems.data = [issue('E-DATA', message)]; drawAll(); } };
+  const entry = S.entry, refuse = message => { if (entry !== S.entry) return; if (mode === 'brief') return runner.store.set({ notice: message }); S.problems.data = [issue('E-DATA', message)]; drawAll(); };
   const size = files.reduce((sum, f) => sum + f.size, 0), names = files.map(f => f.name);
   if (size > LIMIT) return refuse(`\`${names.join('`, `')}\` is ${(size / (1 << 20)).toFixed(1)} MiB. The engine takes at most 16 MiB, source included.`);
   const items = [], hooks = [];
@@ -158,7 +167,7 @@ async function attach(files) {
   const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`, unique = [...new Set(hooks)];
   const label = `${tables ? count(files.length, 'file') : count(unique.length, 'hook')} · ${names.join(', ')}`;
   snapshots.set(entry, { id: ++loads, label, text, holds: [...names, ...unique.slice(0, 20)], tests: snapshots.get(entry)?.tests ?? false, extra: snapshots.get(entry)?.extra ?? false });
-  if (entry === S.entry) await rebase();
+  if (entry === S.entry) await (mode === 'brief' ? runner.setData(snapshot()) : rebase());
 }
 function detach() { snapshots.delete(S.entry); return rebase(); }
 
@@ -188,6 +197,7 @@ function edited(text) {
   S.files[S.tab] = text;
   S.stale = true;
   S.tests = null;
+  void hash();
   engine.stop();
   clearTimeout(timer);
   timer = setTimeout(async () => { if (await check()) timer = setTimeout(simulate, 500); }, 220);
@@ -210,7 +220,7 @@ function slide(k, value, done) {
   S.stale = true;
   engine.stop(!done);
   drawEditor();
-  if (done) timer = setTimeout(async () => { if (await check()) simulate(); }, 60);
+  if (done) { void hash(); timer = setTimeout(async () => { if (await check()) simulate(); }, 60); }
   else void preview();
 }
 
@@ -221,11 +231,13 @@ function drawAll() { drawEditor(); drawProblems(); drawKnobs(); drawPanel(); dra
 function drawEditor(focus = null) {
   fill($('files'), ...Object.keys(S.files).map(f => h('button', { role: 'tab', 'aria-selected': String(f === S.tab), onclick: () => { S.tab = f; drawEditor(); } },
     f, S.files[f] !== pristine[f] && h('i.changed', { title: 'Edited' }), all().some(d => d.primary?.file === f && d.severity === 'error') && h('i.broken', { title: 'Has errors' }))),
-    dirty() && h('button.link.revert', { onclick: () => load(S.entry) }, 'Revert'));
+    dirty() && h('button.link.revert', { onclick: revert }, 'Revert'));
   const text = S.files[S.tab];
   editor.show(text, all().filter(d => d.primary?.file === S.tab && charAt(text, d.primary.start) < text.length).map(d => ({ ...d.primary, severity: d.severity })), focus);
 }
 const all = () => Object.values(S.problems).flat().filter((d, i, list) => list.findIndex(o => same(o, d)) === i);
+
+function revert() { S.files = { ...pristine }; drawEditor(); edited(S.files[S.tab]); }
 
 /** Opens a file at a character span. */
 function go(at) { S.tab = at.file; drawEditor(at); editor.reveal(at.start); }
@@ -293,6 +305,7 @@ function drawRoots(names) {
 }
 async function pick(name) {
   S.root = name;
+  void hash();
   drawRoots(S.lens ? S.lens.reports.map(r => r.name) : reports(S.files[S.entry]).names);
   const version = S.version, drawn = await track('outline', 'Drawing', engine.outline(S.entry, lifted(), name));
   if (!drawn?.graph || version !== S.version || name !== S.root) return;
@@ -392,18 +405,89 @@ function showLens() {
 
 // ---- Setup ------------------------------------------------------------------
 
-async function load(entry) {
+const listed = entry => MODELS.flatMap(g => g[1]).find(m => m[0] === entry);
+/** A bundled model by its short name, or a view or model by its path on this site. */
+async function find(name) {
+  const known = listed(`${name}.omn`), at = f => `examples/${f}`;
+  if (!known) return loadAny(name);
+  if (PAGES.has(name)) return loadView(at(`${name}.view.js`));
+  return { View: null, config: { title: known[1] }, ...await loadAny(at(known[0])) };
+}
+async function load(name, state = {}) {
   clearTimeout(timer);
   engine.stop();
-  const imports = MODELS.flatMap(g => g[1]).find(m => m[0] === entry)[2] ?? [];
-  for (const f of [entry, ...imports]) pristine[f] ??= await fetch(`examples/${f}`).then(r => { if (!r.ok) throw new Error(`examples/${f} is missing. Run ui/build.sh first.`); return r.text(); });
-  Object.assign(S, { entry, files: Object.fromEntries([entry, ...imports].map(f => [f, pristine[f]])), tab: entry, root: null, static: null, dynamic: null, report: null, tests: null, draft: false, stale: false, problems: quiet() });
-  $('model').value = entry;
-  drawData();
-  history.replaceState(null, '', `#${entry.replace('.omn', '')}`);
+  runner?.halt();
+  let found;
+  try { found = await find(name); } catch (e) {
+    // The page says what is wrong with a view. Its model may still open in the workbench.
+    runner.store.clear(); runner.store.set({ name, broken: e }); enter('brief');
+    return;
+  }
+  const { entry, files, config, View } = found;
+  for (const f of Object.keys(pristine)) delete pristine[f];
+  Object.assign(pristine, files);
+  Object.assign(S, { name, entry, files: { ...files }, tab: entry, root: null, static: null, dynamic: null, report: null, tests: null, draft: false, stale: false, problems: quiet(), baselines: new Map(), lens: null });
+  $('model').value = listed(`${name}.omn`) ? `${name}.omn` : '';
   dag.clear();
   $('inspector').hidden = true;
-  if (await check()) await simulate();
+  runner.store.asleep = state.mode === 'xray';
+  await runner.open({ name, config, View, entry, files, state, data: snapshot() ?? null, run: state.mode !== 'xray' });
+  adopt(runner.store);
+  $('asof').value = runner.store.settings.asOf; $('seed').value = runner.store.settings.seed; count(runner.store.settings.worlds);
+  if (state.root) S.root = state.root;
+  drawData();
+  enter(state.mode === 'xray' ? 'xray' : 'brief', { fresh: true });
+}
+/** Ticks the nearest world count on offer. */
+function count(n) { const all = [...document.querySelectorAll('[name=worlds]')]; all.reduce((a, b) => Math.abs(b.value - n) < Math.abs(a.value - n) ? b : a).checked = true; }
+
+/** Takes what the page holds. Says whether the workbench has to run again. */
+function adopt(store) {
+  const same = S.reportId && Object.keys(store.files).every(f => store.files[f] === S.files[f]);
+  S.files = { ...store.files };
+  if (store.data !== (snapshot() ?? null)) { if (store.data) snapshots.set(S.entry, { holds: [], tests: false, ...store.data }); else snapshots.delete(S.entry); }
+  return same;
+}
+/** Shows the page or the workbench. Both keep every edit; whichever opens picks up where the other was. */
+async function enter(next, { root, node, fresh } = {}) {
+  const { store } = runner, was = mode;
+  mode = document.body.dataset.mode = next;
+  $('brief').hidden = next !== 'brief';
+  for (const el of document.querySelectorAll('[data-to]')) el.setAttribute('aria-pressed', String(el.dataset.to === next));
+  store.asleep = next === 'xray';
+  if (next === 'xray') {
+    if (store.broken) { void hash(); return; }
+    const idle = !store.busy && !store.stale;
+    runner.halt();
+    $('asof').value = store.settings.asOf; $('seed').value = store.settings.seed; count(store.settings.worlds);
+    const same = adopt(store), settled = same && !S.stale && S.reportId === settings(worlds());
+    if (root) S.root = root.replace(/^report:/, '').split('.').pop();
+    drawData();
+    if (await check() && !settled) {
+      if (idle && store.full && worlds() === store.settings.worlds) {
+        // The page already ran this. Only the weights of the graph are missing.
+        S.report = store.full; S.ms = store.ms; S.draft = S.stale = false; S.reportId = settings(worlds()); S.tests = store.tests;
+        if (store.base) S.baselines.set(S.reportId, view.baseline(store.base));
+        drawAll(); void pick(S.root); if (!S.tests) void test();
+      } else { if (store.base) S.baselines.set(settings(worlds()), view.baseline(store.base)); void simulate(); }
+    } else if (settled) void pick(S.root);
+    if (node || root) { const id = node ?? S.static?.roots[0]; if (id) openNode(id); }
+  } else if (was === 'xray' && !fresh) {
+    engine.stop(); clearTimeout(timer);
+    const now = { asOf: $('asof').value, worlds: worlds(), seed: $('seed').value.trim() || '0' }, data = snapshot() ?? null;
+    const same = Object.keys(S.files).every(f => S.files[f] === store.files[f]) && JSON.stringify(now) === JSON.stringify(store.settings) && data?.id === store.data?.id && data?.extra === store.data?.extra;
+    if (data?.id !== store.data?.id) runner.bases.clear();
+    store.set({ files: { ...S.files }, settings: now, data });
+    if (!same || !store.swept) void runner.settle(); else store.set({ stale: false });
+  }
+  void hash();
+}
+/** Keeps the address bar in step, so a reload or a copied link opens this state. */
+let writing = null;
+function hash() { clearTimeout(writing); writing = setTimeout(async () => { const next = await linked(); if (next !== location.hash) history.replaceState(null, '', next); }, 300); }
+async function linked() {
+  if (mode === 'xray' && !runner.store.broken) runner.store.set({ files: { ...S.files }, settings: { asOf: $('asof').value, worlds: worlds(), seed: $('seed').value.trim() || '0' }, data: snapshot() ?? null });
+  return runner.link({ mode: mode === 'xray' ? 'xray' : null, root: mode === 'xray' ? S.root : null });
 }
 
 function splitter(id, apply, key) {
@@ -423,8 +507,16 @@ async function main() {
   splitter('split-h', (v, e) => { if (v == null) { const r = document.querySelector('.right').getBoundingClientRect(); v = Math.min(85, Math.max(15, (e.clientY - r.top) / r.height * 100)); } document.body.style.setProperty('--top', `${v}%`); return v; }, 'omen-top');
 
   try { engine = await start('omen_wasm.wasm'); } catch (e) { return status(e.message, 'bad'); }
-  const guarded = entry => load(entry).catch(e => status(e.message, 'bad'));
-  $('model').addEventListener('change', e => guarded(e.target.value));
+  const guarded = (name, state) => load(name, state).catch(e => status(e.message, 'bad'));
+  runner = new Runner(engine, {
+    models: MODELS.map(([group, list]) => [group, list.map(([f, name]) => [f.replace('.omn', ''), name])]),
+    open: name => guarded(name), changed: () => void hash(), hash: () => linked(), pickData: () => $('data-file').click(),
+    trace: (root, node) => void enter('xray', { root, node }),
+    ...document.querySelector('meta[name=omen-serve]') && { send },
+  });
+  mount($('brief'), runner.store);
+  for (const el of document.querySelectorAll('[data-to]')) el.addEventListener('click', () => { if (mode !== el.dataset.to) void enter(el.dataset.to); });
+  $('model').addEventListener('change', e => guarded(e.target.value.replace('.omn', ''), { mode: 'xray' }));
   $('run').addEventListener('click', async () => { clearTimeout(timer); if (await check()) { S.stale = true; void test(); if (worlds() > DRAFT) void run(DRAFT, true); await run(); } });
   $('test').addEventListener('click', async () => { S.panel = 'tests'; clearTimeout(timer); await check(); void test().then(() => { if (S.stale && S.valid) void run(); }); drawPanel(); });
   $('format').addEventListener('click', async () => {
@@ -433,8 +525,8 @@ async function main() {
     if (reply.text != null && !errors(reply)) { if (reply.text !== S.files[file]) { S.files[file] = reply.text; drawEditor(); edited(reply.text); } else status('Already in canonical form', 'good'); }
     else { S.problems.format = fresh(reply.diagnostics); drawAll(); }
   });
-  for (const id of ['asof', 'seed']) $(id).addEventListener('change', e => { if (e.target.reportValidity() && S.valid) simulate(); });
-  $('worlds').addEventListener('change', () => { if (S.valid) simulate(); });
+  for (const id of ['asof', 'seed']) $(id).addEventListener('change', e => { void hash(); if (e.target.reportValidity() && S.valid) simulate(); });
+  $('worlds').addEventListener('change', () => { void hash(); if (S.valid) simulate(); });
   $('data-pick').addEventListener('click', () => $('data-file').click());
   $('data-file').addEventListener('change', e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) void attach(files); });
   $('data-clear').addEventListener('click', () => { $('data-pick').focus(); void detach(); });
@@ -443,9 +535,10 @@ async function main() {
   $('guide').addEventListener('click', () => $('drawer').hidden ? openGuide() : closeGuide());
   $('zoom-in').addEventListener('click', () => dag.zoom(1.3)); $('zoom-out').addEventListener('click', () => dag.zoom(1 / 1.3)); $('zoom-fit').addEventListener('click', () => { dag.touched = true; dag.fit(); });
   $('theme').addEventListener('click', () => { const dark = getComputedStyle(document.documentElement).colorScheme.includes('dark'), t = dark ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('omen-theme', t); });
-  addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); $('run').click(); } else if (e.key === 'Escape') { if (!$('drawer').hidden) closeGuide(); else dag.select(null); } });
-  addEventListener('hashchange', () => { const f = `${location.hash.slice(1)}.omn`; if (f !== S.entry && [...$('model').options].some(o => o.value === f)) guarded(f); });
-  const wanted = `${location.hash.slice(1)}.omn`;
-  await guarded([...$('model').options].some(o => o.value === wanted) ? wanted : MODELS[0][1][0][0]);
+  addEventListener('keydown', e => { if (mode === 'xray' && (e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); $('run').click(); } else if (e.key === 'Escape' && mode === 'xray') { if (!$('drawer').hidden) closeGuide(); else dag.select(null); } });
+  addEventListener('hashchange', () => { const { name, ...state } = decode(location.hash); if (name) guarded(name, state); });
+  const { name, ...state } = decode(location.hash);
+  await guarded(name || 'portfolio_glidepath', state);
 }
 main();
+follow();
