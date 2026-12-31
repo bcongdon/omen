@@ -1,8 +1,8 @@
-# Diagnostic and verification contract [v0-core]
+# Diagnostic and verification contract
 
 Edition 0. A diagnostic is a stable code plus evidence and possible edits. Its English wording is for readers. Branch on code, phase and structured context. The same record drives terminal, JSON and WASM renderers. Order by relative path, start byte, phase in pipeline order, then code. Suppress derivative errors on poisoned nodes. Never suppress independent errors. Include the shortest dependency path and related introducing spans when available.
 
-## Closed registry [v0-core]
+## Closed registry
 
 | Code | Trigger and first repair |
 |---|---|
@@ -40,7 +40,7 @@ Edition 0. A diagnostic is a stable code plus evidence and possible edits. Its E
 
 Errors before execution stop the affected root. Dynamic E-KEY, E-DATA, E-NUMERIC or exhausted budgets invalidate its entire estimate. Never drop just the offending worlds. Warnings are deduplicated by (code, site, stratum). Report counts in context. Guess and Preference always appear in the source ledger, including when no warning fires.
 
-## Human and JSON views [v0-core]
+## Human and JSON views
 
 Given the following line, with `news: Bool @ later`, later strictly after now and a Bool policy view:
 
@@ -86,7 +86,7 @@ Guide: omen guide E-SCENARIO
 
 The proposed edit produces two labeled means. A single mean needs a justified prior. Neither fix is automatic.
 
-## Diagnostic.schema.json [v0-core]
+## Diagnostic.schema.json
 
 UTF-8 byte ranges are zero-based, half-open in original bytes. Line and Unicode scalar column are one-based. Terminal rendering may expand tabs. Primary is null for request-level errors. Edits refer to the same immutable source version and cannot overlap. Only syntax-preserving fixes may be safe. Context keys have string values, including decimal counts. The registry above constrains code and severity beyond structural validation.
 
@@ -121,7 +121,7 @@ UTF-8 byte ranges are zero-based, half-open in original bytes. Line and Unicode 
 }
 ~~~
 
-## Campaign semantics [v0-core]
+## Campaign semantics
 
 Register named sites statically, including guard sites in checks. Accumulate visits, positive-weight trials, hits, violations and first witness IDs per site, stratum and candidate. Merge by sums and minimum world ID. Zero-weight trials cannot satisfy coverage. The `check` command runs the static checker on all roots, including tests, without sampling. `test` executes checks. Root IDs are `report:<module>.<name>`, `check:<module>.<name>` and `reject:<module>.<zero-based ordinal>`, used in reports, diagnostic context, site prefixes, replay and graph references. Names are unique per kind. `xray foo;` and `--root foo` look up an entry report, and `--root` also takes the full report ID. Root identity never enters a random address.
 
@@ -151,10 +151,10 @@ check estimate increasing {
 
 These are fragments with typed model bindings in scope. Correlation is Pearson on matched worlds, undefined for a constant input. For independent unweighted worlds use a paired world bootstrap (2000 resamples, diagnostic RNG stage, percentile bounds). For monotone_increasing require at least two distinct increasing grid points and every adjacent paired difference nonnegative, with simultaneous Bonferroni-adjusted intervals. Exact ties pass. Dependence without a valid resampling unit gives W-INCONCLUSIVE.
 
-## Replay [v0-core]
+## Replay
 
 `omen test file.omn --replay TOKEN` selects the recorded campaign, including snapshot, bounds, candidate, observation mode and seed. Token = `om0_` plus unpadded base64url of canonical UTF-8 JSON (sorted keys, no whitespace). Required fields are engine, modelDigest, dataDigest, asOf, root, site, stratum, policy, seed (decimal strings or textual IDs), worlds (integer), world (integer or null for aggregate), mode, outcome, traceDigest and overrides (initially empty array). Use full campaign for aggregate failures. Verify summary identity and ordered address/law/result digest for replayed worlds. Refuse drift, never silently restart a fresh run. Tokens exclude raw data but can reveal model structure. Treat as sensitive. A counterexample and a successful possibility witness have distinct outcome tags.
 
-## Identity-preserving shrinking [v1-solver]
+## Identity-preserving shrinking
 
 For local failures or witnesses, freeze (root, site, outcome, stratum, policy). Record addressed uniform words and their law descriptors. Try deleting unvisited entries and whole optional steps, then reducing integers and words toward canonical small values. Overrides contain address digest, subcounter, descriptor digest and replacement word as strings. Replay strictly, rejecting missing or surplus required draws, changed laws, invalid widths, failed refinements or a different failure. Regenerate derived quantities. Accept strict decreases in (trace length, lexicographic words in address order). Stop on budget or fixed point. Report both tokens, attempts and budget exhaustion. No global minimality claim. Never shrink aggregate significance into a one-world assertion. Keep original and minimized traces separate from estimation samples.

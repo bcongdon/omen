@@ -1,8 +1,8 @@
-# Omen core calculus [v0-core]
+# Omen core calculus
 
 Edition 0 is a design contract for a checker and bytecode VM. A program describes a generator, its information boundaries and a set of closed queries. Mode belongs to computations. A realized number can have no remaining effects and still depend on an unknown parameter, choice or future event. Handlers must retain those dependencies.
 
-## Kernel [v0-core]
+## Kernel
 
 Strict, left-to-right, immutable, monomorphic after specialization. The following 14 alternatives suffice. Products include records, sums include Bool and structural recursion is limited to bounded folds. Primitive δ is a closed catalogue of deterministic typed operations, including checked arithmetic and calendar arithmetic. A site label ℓ survives optimization.
 
@@ -44,7 +44,7 @@ E ::= ∅ | {L₁,…,Lₙ | ρ}           L ::= Sample | Believe | Observe | Da
 | belief(x \| @t), oracle(x) | scoped projection and reveal handlers over a quoted dependency graph |
 | fact, guess, calibrated, preference | mark fresh metadata source on a checked input |
 
-## Judgments and effects [v0-core]
+## Judgments and effects
 
 Write `K; Γ; Δ ⊢ e : T ! E ▷ Δ′`. K holds refinements, epoch inequalities, an implicit control grade pc and query authority. Γ is reusable, Δ is a set of live resource binders. A result grade g=(P,τ) joins pointwise: union of sources, and the later of each epoch coordinate. Inferred expressions join pc on exit. Rules below omit unchanged contexts. Evaluation threads Δ in written order. Join rows by set union after unification of indexed labels.
 
@@ -82,7 +82,7 @@ ABS above shows the unrestricted-argument case. For a resource argument put x in
 
 `expected` accepts a suspended numeric computation with residual row contained in {Sample, Believe, Observe} after outer providers and local handlers are accounted for. Reject an unresolved tail. Specifically Scenario<S> escaping this boundary is E-SCENARIO. `expected(by_scenario(S,e))` is ill-typed if the inner result is a table. Use stratified means via `by_scenario(S,expected(e))`, whose outer binder specializes e at each S before checking the inner reducer. No prior is implicit. Pure operations cannot discharge effects. A root may simulate Sample, Believe and Observe and bind declared data. It may never silently select a scenario, model or decision.
 
-## Units, refinements and standing [v0-core]
+## Units, refinements and standing
 
 Normalize dimensions to finite integer exponent maps. Atoms are the prelude's and those a program declares. Each has an exact positive size over atoms that stand alone, so `Weeks` is 604800 `Seconds` and `unit kWh = 1000 * Wh` is 1000 `Wh`. Two forms match when their expansions have equal exponents. Multiplication adds and division subtracts, after the right operand takes the scale of the left for each shared base, so no form holds two scales of one base. Comparison and addition require matching forms and use the scale of the left operand. Everything else, including subtyping, requires identical forms, and `convert(x, U)` moves between matching ones. The factors are definitions: they are in Math and add no source. USD/Seat times Seat is USD. Rates are quantities. See [ADR 0011](../adr/0011-user-and-scaled-units.md). Calendar months require an anchor for day conversion. PreTax<USD>, AfterTax<USD> and RealUSD<2026> are distinct nominal atoms, with no implicit erasure. Explicit conversions require typed rates or schedules and retain all input sources. Zero may be checked at any expected numeric unit.
 
@@ -112,7 +112,7 @@ body satisfies B / {Allowed}
 - Every definition has two summaries, inferred before optimization. Result transfer maps symbolic parameter grades and control context to field-sensitive result dependencies and epochs. Introductions I are the union of source IDs introduced or referenced by the body: globals, captures, policy choices, data reads, fit evidence, guards, argument expressions and transitive callees, over both arms before dead-code elimination. Reading a formal input introduces nothing. A callback's introduction summary is a parameter discharged at specialization. `introduces {Allowed}` checks `kinds(I) ⊆ Allowed`, and is never computed by subtracting input IDs from output IDs, so passing a Guess that the body also reads globally still fails. Violations are E-PROVENANCE with the source ID, definition, use path and contract span. It is independent of the total contract `/ {Kind}` and promises no purity.
 - Stale sources retain their IDs through all joins. Reported importance is dynamic and can never narrow a static grade.
 
-## Information and time [v0-core]
+## Information and time
 
 Each value has an epoch τ = (phys, pub). phys is the earliest time its physical dependencies have resolved. pub is the earliest time the decision maker can know it. Require phys ≤ pub. Use bottom ⊥ for static constants, ordered dates and loop indices, and top hidden. Compare and join componentwise, never erase an unresolved inequality, and mix dates with loop indices only through an explicit monotone mapping. A date payload may name a future appointment already known today.
 
@@ -164,7 +164,7 @@ Observation conditioning uses only records available by the query cut. PROJECT i
 
 **Handler grades.** A handler removes a row label only. Retain source IDs from handled operations, parameters, model selection, weights and observed values, plus the policy baseline when read. Keep the input time bound unless a specific rule permits lowering it. Aggregate query results are terminal analysis values, unavailable as policy inputs. The special projection rule integrates a law at a legal cut. It does not sample a secret realization into the public view. Specialize function summaries over caller epochs and prove all internal ACT premises at call sites. A fold with a sorted clock may assign the previous accumulator the previous tick's bound. Using the horizon as a bound inside each step would needlessly reject adapted policies.
 
-## Resources and resumption [v0-core]
+## Resources and resumption
 
 Products and collections containing a linear element are linear, otherwise affine if any component is affine. Disallow copying, field projections that would drop a live sibling, and implicit disposal of linear values. Consume by pattern, return or declared consuming operation. An affine remainder may be explicitly discarded by wildcard. An unrestricted lambda cannot capture a resource. A consuming lambda is itself single-use.
 
@@ -192,6 +192,6 @@ CASE compares the same residual binder identities after arm-local discharge. FOL
 
 Only the defining module constructs or destructures a linear record. Protected inventory tokens, their single issuance per execution from snapshot descriptions, and checked `split`, `merge` and `sort_by` are specified in [ADR 0005](../adr/0005-linear-inventories-evpi-and-prior-art.md) and are not available yet.
 
-## Random clocks [v2-research]
+## Random clocks
 
 A stopping time τ requires evidence that {τ ≤ t} is observable at every deterministic t. Compare τ ≤ σ only with a pathwise proof, including τ=∞. No observation of eventual completion from inside an earlier decision. Until such proof terms exist, use a bounded fold testing a public guard at each step and return Pending at the horizon. See [open questions](../../OPEN_QUESTIONS.md).

@@ -1,6 +1,6 @@
 # ADR 0003 — Policy linkage, conditional action and search
 
-**Decision for M2 · 2026-12-29.** Refines [ADR 0001](0001-decision-theories-and-extensibility.md) and supersedes the unconditional Act, cycle and EDT rules in [stochastic semantics L27–39](../spec/STOCHASTIC_SEMANTICS.md#interventions-and-optimization-v0-core). The descriptors stay built in. M2 has typed capability and effect rows, scoped graph interpreters and population reducers. Closed-root replay needs no user-visible continuation or general resumption API.
+**Decision for M2 · 2026-12-29.** Refines [ADR 0001](0001-decision-theories-and-extensibility.md) and supersedes the unconditional Act, cycle and EDT rules in [stochastic semantics L27–39](../spec/STOCHASTIC_SEMANTICS.md#interventions-and-optimization). The descriptors stay built in. M2 has typed capability and effect rows, scoped graph interpreters and population reducers. Closed-root replay needs no user-visible continuation or general resumption API.
 
 ## What a linked policy means
 

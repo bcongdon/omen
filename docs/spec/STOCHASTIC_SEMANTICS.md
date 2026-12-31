@@ -1,8 +1,8 @@
-# Stochastic and decision semantics [v0-core]
+# Stochastic and decision semantics
 
 Normative proposal. A root denotes a measurable function of a frozen data snapshot, an unweighted environment (scenario assignments), an intervention environment, posterior parameters and exogenous noise. Only probability laws induce weights. Competing mechanisms and Knightian cases share one `Scenario<S>` family with nominal axis IDs. Simulation evaluates that function with fixed addresses. Reducers consume the resulting weighted outcomes, including Pending.
 
-## Worlds, keys and reproducibility [v0-core]
+## Worlds, keys and reproducibility
 
 1. Resolve data and validate all guards once. A run pins edition, algorithm bundle, model digest, snapshot digest, as-of date, seed and world count. World IDs are zero-based. The model digest protects replay but is deliberately absent from random addresses.
 2. A semantic key is a string, integer, date, nullary enum or recursively finite tuple of these. No floats, object addresses, source offsets, map iteration indices or anonymous RNG. The namespace is the canonical project-relative module path including `.omn`, with `::functionName` appended for a stochastic function, so `a.omn::b` differs from `a/b.omn`. Ordinary helpers share their module namespace. The entry, import alias, checkout path and working directory never enter it. Distinct modules share a draw by importing the same generator. Include a stable occurrence ID when repetition is independent.
@@ -18,17 +18,17 @@ Normative proposal. A root denotes a measurable function of a frozen data snapsh
 
 Measurement noise is a Sample draw under the sensor's stable key. A sensor keeps one underlying noise law, so compared procedures share the base draw while the kernel is recomputed.
 
-## Numeric domains [v0-core]
+## Numeric domains
 
 `Rat` holds finite exact rationals, `Real` finite binary64. Retain literal lexemes, parse a decimal as an integer over a power of ten and reduce. Carry the domain through quantities, probabilities, simplexes and distribution parameters. Rat uses exact comparison and normalization, and resource exhaustion is E-BUDGET, never a floating fallback. Unannotated rational-capable arithmetic takes the enclosing exact or simulation domain. An explicit Real annotation fixes binary64 even inside a helper. There is no implicit Real-to-Rat conversion, and mixing a fixed Rat into Real arithmetic needs an explicit approximation. Unsupported exact paths are E-TYPE at the first incompatible operation. Annotate exact payoffs `Rat`.
 
-## Marked uncertainty and priors [v0-core]
+## Marked uncertainty and priors
 
 A module constant such as `guess(uniform(l, h), "why")` or `guess(lognormal90(l, h), "why")` is an immutable descriptor. Each read of the name inside a world is a hidden Believe draw, memoized and keyed by the qualified declaration ID, shared across dates and paired alternatives. Nothing is sampled at module load. Require matching units and l < h, and 0 < l for lognormal90, whose log-location is (ln l + ln h)/2 and log-scale (ln h − ln l)/(2 Φ⁻¹(0.95)), so l and h are the fifth and ninety-fifth percentiles. Both need simulation. A draw of `uniform(l, h)` lies in [l, h], which proves a refinement such as `Prob` where it fits, and one of `lognormal90` is only known to be nonnegative. A bare range supplies no prior, and a scalar guess has no identified information value.
 
 `assume_prior(S, w, e)` requires a nullary-variant enum S and a Simplex with an explicit Fact, Calibrated or Guess source for every weight in declaration order. It binds that axis once per world to a shared keyed Believe draw in a reserved prior namespace derived from the axis ID, keeps the state hidden from policy views and removes only that Scenario label. Two prior sites for one axis in a binding scope are invalid.
 
-## Processes [v0-core]
+## Processes
 
 Bundle `omen/rng/1` (engine suffix `+rng1`, MIR format 3) changes only AR(1) innovations. Concatenate raw ASCII `omen/ar1-xof/1`, seed as LE u64, then rule 3 encodings of string `sample`, world as Int, string `omen/ar1:` followed within the string by the code namespace, and tuple (key, start as Date). No subcounter follows. Read little-endian word i at byte 8i of the BLAKE3 XOF and use rule 3’s open-uniform conversion. Limit the tick to 0 through 1,048,575 inclusive. See [ADR 0008](../adr/0008-performance-sqlite-cache-soa-jit.md) for trace encoding and golden words. Old tokens fail E-REPLAY on the engine field.
 
@@ -36,7 +36,7 @@ Bundle `omen/rng/1` (engine suffix `+rng1`, MIR format 3) changes only AR(1) inn
 - `GaussianCopula((law₀,…),C)` is a law over tuples. Component i is the position in the tuple. C must be square with one row per law, symmetric, with unit diagonal and positive definite. Compute the unpivoted lower Cholesky factor L in binary64 and refuse a pivot ≤ 1e−12. Take Zᵢ=Φ⁻¹(Uᵢ) from uniform i of the draw's own address and return Fᵢ⁻¹(Φ((LZ)ᵢ)), where a Bernoulli orders false before true. The tuple is one draw with one descriptor over all laws and C, cached whole. A bad matrix is E-REFINEMENT where known, otherwise E-NUMERIC, and is never repaired. Correlation applies to latent normals. See [ADR 0012](../adr/0012-correlated-inputs.md).
 - `bootstrap_blocks(k,xs,b,n,t)` is the moving-block bootstrap, for 0<b≤min(n,len(xs)). For row i in 0…n−1 draw index J uniformly in 0…len(xs)−b at (k, floor(i/b)), then use row J+(i mod b). The last block may be cut. Each block is a `bootstrap_window` draw, whose descriptor holds the items, their order and b. Preserve contemporaneous columns. A discontinuity at each block boundary is part of the model. A larger n extends the same path.
 
-## Interventions and optimization [v0-core]
+## Interventions and optimization
 
 A policy declaration defines a **natural** structural cell N(P,v,U) from its body, restricted to pure computation, explicit exogenous draws and immutable inputs, with no nested Act or Shadow and no recursion. MIR retains a nominal PolicyId (module, declaration, specialization), canonical view v, unique decision SiteId and role Act or Shadow. Memoize natural reads by world, policy and view. A shared exogenous cause across views uses the same compatible key. Independent identical source bodies have different PolicyIds, imports preserve identity and inlining cannot split a cell. Equal source text, correlation or equal outputs never create a link.
 
@@ -69,13 +69,13 @@ Skipped weights are unchanged. Within a reached view keep the rows with a matchi
 
 Let Qπs be the normalized outcome law in stratum s. Higher is better. EU integrates utility Y. CVaR(α) uses the **lower** tail, 0<α≤1, integral of the quantile from 0 to α divided by α. Sort ascending and split the boundary atom. Define uπs=EU(Qπs) for the following robust rules.
 
-- `by_scenario(S,e)` binds each enum member once for the entire root and returns an ordered table. Multiple axes form an unweighted product of cells, which implies no distribution or independence. `assume_prior` is described [above](#marked-uncertainty-and-priors-v0-core). The prior's standing enters every affected outcome. A report whose row still contains Scenario<S> is E-SCENARIO: stratify, give a prior or rank with a robust rule. Checks may leave scenarios open and must hold in every one. No default model averaging.
+- `by_scenario(S,e)` binds each enum member once for the entire root and returns an ordered table. Multiple axes form an unweighted product of cells, which implies no distribution or independence. `assume_prior` is described [above](#marked-uncertainty-and-priors). The prior's standing enters every affected outcome. A report whose row still contains Scenario<S> is E-SCENARIO: stratify, give a prior or rank with a robust rule. Checks may leave scenarios open and must hold in every one. No default model averaging.
 - `by_policy(P,e)` evaluates e once per candidate table of P, as `under(CDT,R,P,e)` would, in the same worlds, and returns one entry per candidate without ranking them. The body of P never runs. P may be a `Grid`. e may be any result a report can show, including a path. A linked shadow is E-POLICY and an open scenario E-SCENARIO. Put `by_scenario` outside.
 - Maximin maximizes minₛ uπs. MinimaxRegret minimizes maxₛ(maxᵦ uᵦs − uπs). Both select a single table before seeing s. A policy may adapt only to its legal view.
 - EAdmissible keeps π iff there exists w≥0, Σw=1 satisfying Σwₛ(uπs−uᵦs)≥0 for every β, over the full closed simplex of joint cells. `EAdmissible(C)` further requires w to meet the bounds of the named credal set C, whose axes must be exactly the scenarios the compared model leaves open. Use rational linear feasibility in exact mode. In sampled mode flag tolerance-sensitive results as uncertain. Report componentwise dominance separately. Weakly dominated ties may survive on a face. No fictitious scalar score.
 - `best` returns all maximizers in declaration or menu order, flattening Unit tables to actions. `value` returns the optimal scalar criterion where defined (positive loss for regret). `value_of_waiting(a,b)` is value(b)−value(a) for commensurate EU studies with the same utility, data and environment. Include fees and changed opportunities in b. Equality with oracle value holds only for identical information gains and otherwise unchanged payoffs and choices.
 
-## Learning and conditioning [v0-core]
+## Learning and conditioning
 
 Take any prior law whose values can be the likelihood's parameter: probabilities for Bernoulli, nonnegative numbers for Poisson and numbers for Normal. The log is a validated `List<T>` or `List<Record<T>>` of observations, conditionally independent with no intervening transformation or selection. Conjugate pairs below stay exact, and so do finite categorical priors with Bernoulli. Other pairs need simulation. Priors use positive shapes, Normal uses variance and Gamma uses rate. The Normal pair is written `update p from log using Normal(r)` with a known pure positive Real variance r and no default. A prior over a unit `U` learns from a log in `U`, with r in `U*U`. No log may depend on a draw, directly or through a helper's argument, because each world would then learn from different data (E-EFFECT). The other pairs take a bare likelihood name. Validate each record and bind snapshot once. Empty logs return the prior unchanged.
 
@@ -89,13 +89,13 @@ For a small unrecognized block with evaluable likelihood, sample fixed-count par
 
 Trajectory `observe(b)` multiplies weight by 0 or 1. Numeric arguments are nonnegative finite likelihood factors. Conditional expectations are ΣwY/Σw. IS runs to completion. SMC requires aligned observation checkpoints and safe root replay. Compute ESS=(Σw)²/Σw² before every resampling and at exit. Warn below max(20,0.1N) for sampled estimates, report survival and log evidence, and flag very surprising events for review. All-zero sampled weights mean insufficient support in this run. Only exhaustive zero mass proves contradiction. Neither gives a posterior. Do not silently discard failed runs or re-use a log in both stages.
 
-## Reports and paired contrasts [v0-core]
+## Reports and paired contrasts
 
 Normalize weights per stratum. Use left inverse empirical CDF for quantiles. For By return Pending mass as never **by the bound**, conditional completed quantiles labeled with denominator, and unconditional quantiles with Pending ordered last. A quantile landing in Pending stays Pending. No mean date without an explicit loss for censoring.
 
 For shared unweighted worlds use Dᵢ=Yᵢ(a)−Yᵢ(b), mean D, sample sd(D)/√N and fraction D>0 with ties separate. For self-normalized IS use the difference of weighted means and paired influence values N[ŵᵢa(Yᵢa−μa)−ŵᵢb(Yᵢb−μb)] for SE. Win rates require a common target measure. For SMC use independent replicate banks or leave SE unavailable. Label SE conditional on a fixed fitted bank. Exact runs have zero sampling SE. No pooling over unweighted scenarios.
 
-## Exact finite information value [v0-core]
+## Exact finite information value
 
 For common-weight EU, finite rational support, a common legal action menu at each public history H and a pre-action signal X that the chosen intervention cannot affect, enumerate joint worlds once with weights w and paired utilities Yₐ, per scenario or under an explicit prior:
 
@@ -105,9 +105,9 @@ I(h,x,a) = Σ worlds with H=h,X=x   w Yₐ
 value    = Σh,x maxₐ I(h,x,a) − Σh maxₐ B(h,a)
 ~~~
 
-Drop empty cells and validate oracle obligations. With a restricted policy family compare the legal baseline and enriched menus directly. A signal determined by H adds zero. For CVaR and MinimaxRegret replace the sums by the criterion of the [whole informed plan](#information-value-under-risk-rules-v0-core). Post-action signals, candidate-dependent view laws, incompatible EDT weights, Maximin and EAdmissible are excluded. Report why a value is unavailable instead of substituting a sampled estimate.
+Drop empty cells and validate oracle obligations. With a restricted policy family compare the legal baseline and enriched menus directly. A signal determined by H adds zero. For CVaR and MinimaxRegret replace the sums by the criterion of the [whole informed plan](#information-value-under-risk-rules). Post-action signals, candidate-dependent view laws, incompatible EDT weights, Maximin and EAdmissible are excluded. Report why a value is unavailable instead of substituting a sampled estimate.
 
-### Information value under risk rules [v0-core]
+### Information value under risk rules
 
 Let δ map values of the input X to candidates, and R be the criterion of the ranking applied to the outcome law of the whole plan before X is known. EVPI(X)=max_δ R(δ)−max_π R(π) over plans without X. A constant δ is a plan, so EVPI≥0. Do not apply R after X is known and average: that is another preference and can make information harmful. See [ADR 0013](../adr/0013-information-value-under-risk-rules.md).
 
@@ -116,15 +116,15 @@ Let δ map values of the input X to candidates, and R be the criterion of the ra
 
 Estimates choose plans on training folds and value them on held-out worlds. For CVaR pool the held-out outcomes of all folds, then take the tail. For regret add the held-out values by scenario, then take the largest. Negative estimates are sampling error and stay visible.
 
-## One simulation pass, multiple analyses [v1-solver]
+## One simulation pass, multiple analyses
 
 Adapt the [Strong, Oakley and Brennan regression approach](https://pubmed.ncbi.nlm.nih.gov/24246566/). Retain one row per world with joint inputs, strategy outcomes, normalized weights and stratum. One simulation pass permits several subsequent fits. For common-weight EU:
 
 1. Group held-out folds by independent world or particle ancestry. Fit mₐ(X)=E[Yₐ|X] on other folds using weighted categorical cells for small factors and regularized splines or trees with interactions otherwise. Include observable context in both baseline and enriched fits. Preserve observed joint rows. Never permute correlated columns into impossible combinations.
-2. Estimate partial EVPI by the weighted mean of maxₐ mₐ(X) minus maxₐ mean(Yₐ) for a fixed baseline view. Also evaluate the learned argmax on held-out realized outcomes for a policy-value check. Bootstrap independent clusters including refitting, report intervals, extrapolation and sparse cells. The plug-in maximum can be optimistic. Keep negative estimates visible as sampling or fitting error. With a changing baseline view compare two cross-fitted policy values. CVaR and MinimaxRegret use [their own plans](#information-value-under-risk-rules-v0-core). Disable this shortcut for unsupported candidate-dependent weights and other objectives.
+2. Estimate partial EVPI by the weighted mean of maxₐ mₐ(X) minus maxₐ mean(Yₐ) for a fixed baseline view. Also evaluate the learned argmax on held-out realized outcomes for a policy-value check. Bootstrap independent clusters including refitting, report intervals, extrapolation and sparse cells. The plug-in maximum can be optimistic. Keep negative estimates visible as sampling or fitting error. With a changing baseline view compare two cross-fitted policy values. CVaR and MinimaxRegret use [their own plans](#information-value-under-risk-rules). Disable this shortcut for unsupported candidate-dependent weights and other objectives.
 3. For a specified Y estimate V(S)=Var(E[Y|X_S]) via held-out Var(Y) minus mean squared prediction error. Use group Shapley increments averaged over permutations of calibrated and guessed **random inputs**, with world residual Var(Y)−V(all parameters). Report signed estimation errors and fit quality. Shared sources get one group or an explicit mixed group. Conditional attribution is predictive, not a causal decomposition. Constant guesses have no identified EVPI. Preferences enter variance only with an explicit weighted sensitivity design, otherwise show a separate sweep. Never impute zero importance to unavailable estimates.
 4. Rank Research by positive credible information value for learnable inputs, Reflect by preference thresholds, Ignore only when an upper bound falls below a stated materiality threshold. Otherwise mark unresolved. Evaluate frontier on the declared grid with CRN, bracket every sign change in the paired EU difference and refine by bisection only with justified continuity. Report ties, discontinuities, uncertainty intervals and grid limits. Solve returns feasible grid points. Witness returns a concrete successful trace and replay token. Search exhaustion is inconclusive.
 
-## Exact islands and faster engines [v2-research]
+## Exact islands and faster engines
 
 Mark finite, rational, terminating MIR slices with explicit parent interfaces. Compile one variable per shared address to a BDD or deterministic decomposable circuit. Count weighted evidence and joint masses, divide only for positive evidence. Condition a slice on sampled boundary parents, pass its exact conditional kernel or integrated factor onward once, and preserve dependencies across repeated uses. A local zero at sampled parents cannot certify global impossibility. Require full support coverage and verified lowering for a proof. Compare with exhaustive v0 traces before enabling SIMD, SoA or JIT paths.

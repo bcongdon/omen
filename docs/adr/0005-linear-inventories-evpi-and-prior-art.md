@@ -1,6 +1,6 @@
 # ADR 0005 — Linear inventories, value of information and prior art
 
-**Decision for M2 and M3 · 2026-12-29.** M2 fixes the ownership and analysis interfaces and implements exact finite information value. M3 adds regression estimates and constrained credal sets. This record narrows the conservation claim in [core calculus](../spec/CORE_CALCULUS.md#resources-and-resumption-v0-core) and advances part of the [analysis roadmap](../spec/STOCHASTIC_SEMANTICS.md).
+**Decision for M2 and M3 · 2026-12-29.** M2 fixes the ownership and analysis interfaces and implements exact finite information value. M3 adds regression estimates and constrained credal sets. This record narrows the conservation claim in [core calculus](../spec/CORE_CALCULUS.md#resources-and-resumption) and advances part of the [analysis roadmap](../spec/STOCHASTIC_SEMANTICS.md).
 
 ## M2 — Single disposition of assets
 

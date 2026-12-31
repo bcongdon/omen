@@ -1,6 +1,6 @@
 # ADR 0007 — M3 runtime contracts
 
-**Decision for M3 · 2026-12-29.** Refines [ADR 0005](0005-linear-inventories-evpi-and-prior-art.md) on credal sets and supersedes the conjugate-only prior rule in [stochastic semantics](../spec/STOCHASTIC_SEMANTICS.md#learning-and-conditioning-v0-core). The static rules below are checked by `omen check`.
+**Decision for M3 · 2026-12-29.** Refines [ADR 0005](0005-linear-inventories-evpi-and-prior-art.md) on credal sets and supersedes the conjugate-only prior rule in [stochastic semantics](../spec/STOCHASTIC_SEMANTICS.md#learning-and-conditioning). The static rules below are checked by `omen check`.
 
 ## 1. Comparing actions without naming a theory
 

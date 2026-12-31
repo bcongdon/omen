@@ -1,12 +1,12 @@
-# Host ABI and compiler boundaries [v0-core]
+# Host ABI and compiler boundaries
 
 Edition 0. The language has no ambient authority. Native and wasm32-unknown-unknown use the same parser, checker, inference code, bytecode evaluator and wire objects. All operations take immutable bytes and explicit configuration. No clock, file, network, host callbacks, registries or entropy are visible inside a world.
 
-## Project root and module paths [v0-core]
+## Project root and module paths
 
 The project root is the nearest ancestor of the entry file's directory, that directory included, containing a regular file `omen.toml`. Without one it is the entry directory. The file is only a marker and may be empty. The CLI resolves the real entry location first and passes a project-relative entry and source map to the compiler. WASM callers supply the rooted map directly, and neither HIR nor WASM searches a filesystem. Keys are relative, case-sensitive UTF-8 paths with forward slashes ending in `.omn`, without absolute, drive-qualified, empty, `.` or `..` parts or colons. Import strings resolve from the importing file, and traversal above the root is rejected even if a later part would re-enter it. Native loading rejects symlink escapes and alternate spellings of one module. A nested marker does not rebase imports. Modules are deduplicated by normalized path, and ambiguous dotted stems are rejected. Entries that share draws need one marker above all of them.
 
-## Hooks and fixtures [v0-core]
+## Hooks and fixtures
 
 A declaration `data H: T;` generates a fully qualified hook and a schema fingerprint. A read adds Data<H> to the inferred needs row and sees the data as of now. Hooks are private unless declared `pub data`, but the host sees the exact ID and schema of every reachable hook. A root `provide H = literal;` is a deterministic in-source fixture. Host bindings replace fixtures by exact qualified ID when supplied. Tests always use fixtures unless given an explicit snapshot. Report each selected provider. Reject duplicates at the same priority, unused host IDs, absent required bindings and schema mismatches. No fetching from source_uri.
 
@@ -33,7 +33,7 @@ For a request with asOf 2030-01-01 the following is a snapshot entry. The source
   - *Errors.* E-DATA with `file`, and `row` and `column` where there is one, in the context. Rows count as a spreadsheet shows them: the header is row 1, and a quoted line break starts none.
 - Compare synced_at to asOf at 00:00:00 UTC. Reject future snapshots. Warn if elapsed seconds exceed max_age_days × 86400. Time-indexed evidence also requires a validated record cutoff. Snapshot labels attest availability, never truth. Fixtures use a synthetic urn:fixture ID, asOf and no expiry. Freeze validated bindings once, hash sorted canonical decoded records, propagate standing and freshness, then start fitting. Host reads are outside the replay loop. Publishing or registering predictions is a separate host action.
 
-## Invocation [v0-core]
+## Invocation
 
 ~~~text
 omen check ENTRY [--format human|json]
@@ -56,7 +56,7 @@ The WASM adapter exports `alloc(len:u32)->ptr:u32`, `invoke(ptr:u32,len:u32)->u6
 
 Request is an object with required abi="omen/0", op (command), entry (relative file or null for guide), files (path → source text), options (object) and data (array of entries and tables). Options mirror flag names in camelCase, seed is a decimal string and topic or root is a string. No absolute paths or parent traversal. The host resolves files before invocation. Each CLI `--data` adds to it, in order: a path ending `.csv` or `.tsv` (any case) as one table under its base name, any other path as the entries of its JSON array. `Hook=PATH` sets a table's `hook`; the part before the first `=` is one only if it is dotted identifiers, and a JSON path takes none. Response is one object with required abi, op, exit, diagnostics (array of [Diagnostic](DIAGNOSTICS.md) objects), report, graph and text. Use null for unused payloads. Text holds guide, formatted source or check summary. Run emits a report and a graph if requested in source. Test emits a report. Xray emits a graph. Exit 0 succeeds, 1 is a model/test/format mismatch, 2 is request/data/replay failure and 3 is internal. JSON stdout contains exactly the response. Unknown major versions, fields or enum values require renegotiation. Human rendering can change independently.
 
-## RunReport.schema.json [v0-core]
+## RunReport.schema.json
 
 The standalone JSON Schema below defines the report field. Every key is required. Null means unavailable or inapplicable. Empty arrays mean no rows. Use stable project-relative symbol IDs and declaration order, strata by enum order and quantiles by p. A stratum is an ordered list of qualified assignments such as Growth=Down. Report one outcome per root, stratum and policy. For By, pending mass is unconditional, completedMass supplies the conditional denominator and null unconditional quantile with pending=true denotes censoring. Dates are ISO strings. For choice tables expose every candidate and the ordered robust optimum separately. All estimates are finite, all probabilities lie in [0,1] and all counts are nonnegative. Attach diagnostic records to the envelope once. In an inference row logNormalizer is the log mean weight when arbitrary numeric `observe` scores are present; it depends on their scale and is not evidence, and logEvidence is null then.
 
@@ -219,7 +219,7 @@ An outcome's `distribution` is its shape. `cdf` holds the quantiles at p = 0, 0.
 }
 ~~~
 
-## Trajectories [v0-core]
+## Trajectories
 
 A report of type `List<(Date, T)>` or `List<(Int, T)>`, where `T` is a number or `By<H,T>`, gives one entry of `trajectories` per stratum and no outcome. Under `by_policy(P, …)` it gives one per stratum and candidate, in declaration order, and `policy` is the label that rankings use. Otherwise `policy` is null. Any other result under `by_policy` gives outcomes with `policy` in the same way. `at` is an ISO date or an integer and increases. `unit` is the unit of `T`.
 
@@ -227,7 +227,7 @@ A report of type `List<(Date, T)>` or `List<(Int, T)>`, where `T` is a number or
 
 If the times are empty, do not increase or differ between worlds, the report has a blank outcome and W-INCONCLUSIVE instead. One report keeps at most 50000000 numbers over all worlds, steps, strata and candidates, and more is E-BUDGET.
 
-## XRay.schema.json [v0-core]
+## XRay.schema.json
 
 Extract reachable typed MIR before destructive optimization. Represent bounded loops as a single fold node with an acyclic step summary or unroll into ordered steps. Never emit a feedback edge. Use a stable digest of module, qualified declaration, instantiation and named binding or normalized AST child path, excluding trivia and byte offsets. Anonymous sibling insertion may change paths. Site records a relative file and byte interval. Provenance lists source IDs from the ledger, also represented by source nodes with those IDs. Edges go from dependency to consumer. Linkage uses a common policy node feeding shadow and act, never a backward action-to-predictor arrow. Mark causal=true only for declared structural dependencies. Evidence and information links are distinct.
 
@@ -290,7 +290,7 @@ Validate unique IDs, reachable roots, endpoint integrity and acyclicity with a t
 }
 ~~~
 
-## Engine and changes [v0-core]
+## Engine and changes
 
 | Cargo crate | Owns | Boundary check |
 |---|---|---|
@@ -310,7 +310,7 @@ Front end feeds MIR, VM consumes verified bytecode, inference drives VM through 
 
 Canary–Cluster–Verify is Omen's proposed change process. Start with a smallest failing program and expected span or result. Change the owning phase and run its tests. Then run all golden compile failures, finite run passes, all corpus models, schema validation, formatter idempotence and native/WASM trace parity. Record semantic changes in numbered ADRs with rejected alternatives and migration tests. Generate guide signatures and skill examples from one registry. A drift test parses each example, checks mentioned codes and compares embedded cards to source.
 
-## Analysis extensions [v1-solver]
+## Analysis extensions
 
 Populate variance, leverage, edge weights and flip intervals only when supported. In v0 return an Unresolved row per applicable guess or preference with null rank and estimates. Report availability in method fields. A solver must keep scenario-specific estimates separate, identify its baseline and include uncertainty. Do not rank by magnitude of a static dependency count.
 
@@ -318,10 +318,10 @@ On run and weighted xray, optional Boolean `noSweeps` defaults to false. When tr
 
 A leverage row for an input has `sweep: null`, and `reason` says why it has no information value: some worlds never draw it, several draws per world, or a ranking the estimate does not cover. A row for a constant carries `sweep`. Its `lo` and `hi` are the least and greatest factors of the constant that ran. Factors that would take it where its uses do not allow it are not tried: outside [0, 1] for a probability, outside (-1, 1) for the persistence of `ar1`, and outside the bounds of a refinement that takes it by name. So `stable` means only that the best actions never changed between them. `flip.value` is the constant as it is now.
 
-## Backend experiments [v2-research]
+## Backend experiments
 
 Any alternate evaluator must preserve keys, causality, observations, error identities and resource safety. New inference guarantees require a distinct method ID and proof scope. Breaking wire changes require a new ABI major.
 
-## Design references [v0-core]
+## Design references
 
 Inspected [Blood at fc29d2a](https://github.com/anomalyco/blood/tree/fc29d2a5fe33c13fba1ce5cec152c03abd1084d2). The [agent guide](https://github.com/anomalyco/blood/blob/fc29d2a5fe33c13fba1ce5cec152c03abd1084d2/AGENTS.md), [skill](https://github.com/anomalyco/blood/blob/fc29d2a5fe33c13fba1ce5cec152c03abd1084d2/skills/blood/SKILL.md) and [offline cards](https://github.com/anomalyco/blood/tree/fc29d2a5fe33c13fba1ce5cec152c03abd1084d2/docs/guide) motivate a short edit loop, generated signatures and drift tests. The [compiler map](https://github.com/anomalyco/blood/blob/fc29d2a5fe33c13fba1ce5cec152c03abd1084d2/compiler/README.md) and [workflow](https://github.com/anomalyco/blood/blob/fc29d2a5fe33c13fba1ce5cec152c03abd1084d2/docs/compiler-workflow.md) motivate phase-local tests. The [effects guide](https://github.com/anomalyco/blood/blob/fc29d2a5fe33c13fba1ce5cec152c03abd1084d2/docs/guide/effects.md) and [language guide](https://github.com/anomalyco/blood/blob/fc29d2a5fe33c13fba1ce5cec152c03abd1084d2/docs/guide/language.md) inform typed providers and checked narrowing. Compare [JSON rendering](https://github.com/anomalyco/blood/blob/fc29d2a5fe33c13fba1ce5cec152c03abd1084d2/compiler/diag/render/json.blood), [reach tracking](https://github.com/anomalyco/blood/blob/fc29d2a5fe33c13fba1ce5cec152c03abd1084d2/pkg/verify/reach.blood) and [shrinking](https://github.com/anomalyco/blood/blob/fc29d2a5fe33c13fba1ce5cec152c03abd1084d2/pkg/verify/shrink.blood). Omen proposes an addressed trace in place of a sequential tape. Its algebraic resumption rules and phase labels are independent design choices.

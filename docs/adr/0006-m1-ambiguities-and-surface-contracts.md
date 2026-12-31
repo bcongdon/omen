@@ -75,7 +75,7 @@ report prior_mass = probability(assume_prior(Mix, weights, high()));
 
 The expected mass is 2/3 in exact arithmetic. A bare simplex is sufficient for validation but supplies no prior provenance. For a finite ordinary draw, `sample("mix", Categorical([Low, High], weights), now)` explicitly models a public event. Keep it distinct from a hidden epistemic prior.
 
-**Deferred to M3.** Gaussian `copula` and moving-block `bootstrap` remain algorithm descriptions in [stochastic semantics](../spec/STOCHASTIC_SEMANTICS.md#processes-v0-core). No M2 built-ins or implicit host fallbacks. Keep `ar1` as the Edition 0 process primitive. Both arrived with [ADR 0012](0012-correlated-inputs.md).
+**Deferred to M3.** Gaussian `copula` and moving-block `bootstrap` remain algorithm descriptions in [stochastic semantics](../spec/STOCHASTIC_SEMANTICS.md#processes). No M2 built-ins or implicit host fallbacks. Keep `ar1` as the Edition 0 process primitive. Both arrived with [ADR 0012](0012-correlated-inputs.md).
 
 ## 10. Mathematical constants
 

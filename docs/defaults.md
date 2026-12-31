@@ -102,4 +102,4 @@ W-SURPRISE fires when the observed evidence was less likely than 0.001 under the
   strategy you can follow, and W-ORACLE labels rankings that depend on it.
 - **Common random numbers are a modeling claim.** Sharing a key pairs alternatives in the same world.
   Equal marginals do not identify a joint law, so win rates and per-world differences depend on
-  the coupling you chose. See [open question 4](../OPEN_QUESTIONS.md).
+  the coupling you chose. See [open question 4](../OPEN_QUESTIONS.md#4-coupling-and-statistical-identification).

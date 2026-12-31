@@ -1,6 +1,6 @@
 # ADR 0004 — Physical time, public availability and measurements
 
-**Decision for M2 · 2026-12-29.** Replaces the single-epoch release exception in [core calculus](../spec/CORE_CALCULUS.md#information-and-time-v0-core). A simulated outcome can exist without the agent knowing it. Model these dates independently and make every disclosure explicit.
+**Decision for M2 · 2026-12-29.** Replaces the single-epoch release exception in [core calculus](../spec/CORE_CALCULUS.md#information-and-time). A simulated outcome can exist without the agent knowing it. Model these dates independently and make every disclosure explicit.
 
 ## Epoch algebra
 

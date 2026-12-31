@@ -3,21 +3,21 @@ name: omen
 description: Write, review and test Omen possible-worlds models, diagnose .omn programs, or change their compiler, decision rules and inference engine.
 ---
 
-# Omen [v0-core]
+# Omen
 
-Draft for edition 0. `omen check` runs the full static checker, `omen test` runs the checks and `omen run` simulates the reports. Report only what you ran and label any hand calculation.
+`omen check` runs the full static checker, `omen test` runs the model's own checks, and `omen run` simulates the reports. Report only what you actually ran, and label any hand calculation clearly.
 
-## Start with the question [v0-core]
+## Start with the question
 
-Identify the decision, legal information at its date, outcome unit, horizon, and who chooses the risk or ambiguity criterion. Inspect nearby models and run `omen guide`, then `omen guide std` or `omen guide policies`. The offline fallback is [grammar](../../docs/spec/GRAMMAR.md). Start with a finite example whose answer you can calculate.
+Before writing code, pin down the decision being made, what information is actually available at the decision date, the outcome unit, the time horizon, and who chooses the risk or ambiguity rule. Inspect nearby models and run `omen guide` (plus `omen guide std` or `omen guide policies`); the offline spec fallback is the [grammar](../../docs/spec/GRAMMAR.md). Start with a small finite model whose answer you can check by hand:
 
-~~~omn
+```rust
 fn delay() -> Bool { sample("delay", Bernoulli(guess(0.25, "provisional rate")), now) }
 report risk = probability(delay());
 check exact calibration { assert_eq(probability(delay()), 0.25) }
-~~~
+```
 
-## Write this [v0-core]
+## Write this
 
 | Write | Not |
 |---|---|
@@ -25,59 +25,59 @@ check exact calibration { assert_eq(probability(delay()), 0.25) }
 | `0 < x && x < 1` | `0 < x < 1` |
 | `1000000`, `0.5`, `-1` | `1e6`, `1_000_000`, `.5` |
 | `14.Days`, `35.USD` | `14 Days`, `$35` |
-| `fact(35.USD, "tariff")`, `guess(0.2, "why")` | `35.USD` alone. Only 0, 1 and 2 need no source |
+| `fact(35.USD, "tariff")`, `guess(0.2, "why")` | `35.USD` alone (only 0, 1 and 2 need no source) |
 | `fold(xs, 0, \|n, x\| n + x)`, `scan`, `map` | `for`, `while`, recursion |
 | `let y = 1; y + 1` | `let mut y`, `return y + 1;` |
-| `map(xs, \|x\| { x + 1 })` | `map(xs, \|x\| { x } + 1)`: the lambda ends at `}` |
+| `map(xs, \|x\| { x + 1 })` | `map(xs, \|x\| { x } + 1)` (the lambda ends at `}`) |
 | `P { ..p, x: 2 }` | `P { x: 2, ..p }` |
-| `get(xs, i)` for a computed `i`, `xs[0]` for a proved one | `xs.get(i)`, `xs[i]` for any `i` |
+| `get(xs, i)` for a computed `i`, `xs[0]` for a proved one | `xs.get(i)`, `xs[i]` for an arbitrary `i` |
 | `sample(("rain", day), law, latent)` | `sample(law)`, `"rain" + day` |
 | `check exact c { assert_eq(f(), 3) }` | `check c { f() == 3 }` |
 | `import "prices.omn" as prices;` | `use prices;` |
-| `compare_actions(EU, P, x)`, or `under(CDT, EU, P, x)` when a `shadow` predicts P | `under(EU, P, x)` |
+| `compare_actions(EU, P, x)`, or `under(CDT, EU, P, x)` when a `shadow` predicts `P` | `under(EU, P, x)` |
 | `fact(42.USD, "quote") / 1.MWh` for a price | `unit MWh = 42 * USD;` |
 
-[Traps](../../docs/guide/traps.md) shows each common error with its fix, [patterns](../../docs/guide/modeling-patterns.md) has working recipes, and [style](../../docs/guide/style.md) says how to lay a model out.
+See [traps](../../docs/guide/traps.md) for common errors and fixes, [patterns](../../docs/guide/modeling-patterns.md) for working recipes, and [style](../../docs/guide/style.md) for file layout.
 
-## Edit loop [v0-core]
+## Edit loop
 
-1. Run `omen check model.omn --format json`. Read the first primary span and related sources. Look up the code with `omen guide E-KEY` or the relevant card. Never silence a grade error by changing an assumption's label. Unsure what belongs somewhere? Write `?` and check: the error gives its type, unit, deadline, allowed sources and names that fit.
-2. Run `omen test model.omn --as-of 2030-01-01`. For failures keep the original snapshot and use `omen test model.omn --replay TOKEN`. Inspect coverage, support and ESS. A missed possible event can mean insufficient trials.
-3. Run `omen xray model.omn --format json`. Trace each report back through decision views, noise, source dates and implicit branches. Check shared procedure IDs against the intended causal story.
-4. Run `omen run model.omn --as-of 2030-01-01 --seed 0 --worlds 10000 --format json` for a fixture. Use the actual snapshot date for real inputs. Report conditional denominators, Pending mass, paired differences and assumptions that would change the answer.
-5. Finish with `omen fmt model.omn --check`, full check and test. Keep fixtures synthetic. Never paste sensitive snapshots into a test.
+1. Run `omen check model.omn --format json`. Read the first primary span and its related sources, and look up unfamiliar codes with `omen guide E-KEY` (or whichever code fired). Never silence a grade error by relabeling a guess as a fact. If you aren't sure what fits in a spot, put `?` there and check: the error tells you the expected type, unit, deadline, allowed sources, and names in scope that fit cleanly.
+2. Run `omen test model.omn --as-of 2030-01-01`. When a test fails, keep the original snapshot and rerun the exact world with `omen test model.omn --replay TOKEN`. Check coverage, support, and ESS -- a missed `possible` event can simply mean too few trials.
+3. Run `omen xray model.omn --format json` to trace each report back through decision views, noise, source dates, and implicit branches. Make sure shared procedure IDs match the intended causal story.
+4. Run `omen run model.omn --as-of 2030-01-01 --seed 0 --worlds 10000 --format json` for fixtures (or use the real snapshot date for live inputs). Report conditional denominators, `Pending` mass, paired differences, and whichever assumptions could flip the answer.
+5. Finish with `omen fmt model.omn --check`, plus a clean `omen check` and `omen test`. Keep fixtures synthetic, and never paste sensitive snapshots into a test.
 
-## Command line [v0-core]
+## Command line
 
 | Command | For |
 |---|---|
-| `omen check m.omn` | The full static checker. No simulation |
-| `omen run m.omn --as-of DATE` | Simulate the reports. The date is required |
-| `omen test m.omn` | Run `check` and `reject` items, as of 2030-01-01 unless told |
-| `omen xray m.omn` | What each report depends on. Add `--as-of` for simulated weights |
-| `omen fmt m.omn` | Print the canonical text, without writing the file |
-| `omen guide [TOPIC or CODE]` | Offline cards |
+| `omen check m.omn` | Run the full static checker with no simulation |
+| `omen run m.omn --as-of DATE` | Simulate the reports (`--as-of` is required) |
+| `omen test m.omn` | Run `check` and `reject` items (as of 2030-01-01 unless told) |
+| `omen xray m.omn` | Show what each report depends on (add `--as-of` for simulated weights) |
+| `omen fmt m.omn` | Print canonical source without overwriting the file |
+| `omen guide [TOPIC or CODE]` | Print offline reference cards |
 
 | Flag | On | Effect |
 |---|---|---|
-| `--format json` | all | One JSON envelope on stdout |
-| `--check` | `fmt` | Exit 1 if not canonical |
-| `--as-of DATE`, `--seed N`, `--worlds N` | `run`, `test`, `xray` | Seed 0 and 10,000 worlds by default |
-| `--data PATH`, `--data Hook=PATH` | `run`, `test`, `xray` | A JSON snapshot, or a `.csv` or `.tsv` table with a header. Repeats |
-| `--allow-unused-data` | `run`, `test`, `xray` | Accept entries for hooks nothing reads |
-| `--no-sweeps` | `run`, `xray` | Skip flip points. Faster drafts |
-| `--root NAME` | `xray` | One report or check |
+| `--format json` | all | Emit one JSON envelope on stdout |
+| `--check` | `fmt` | Exit 1 if the file is not in canonical form |
+| `--as-of DATE`, `--seed N`, `--worlds N` | `run`, `test`, `xray` | Defaults to seed 0 and 10,000 worlds |
+| `--data PATH`, `--data Hook=PATH` | `run`, `test`, `xray` | Supply a JSON snapshot or a `.csv`/`.tsv` table with a header (repeatable) |
+| `--allow-unused-data` | `run`, `test`, `xray` | Ignore entries for hooks that nothing reads |
+| `--no-sweeps` | `run`, `xray` | Skip flip-point sweeps for faster drafts |
+| `--root NAME` | `xray` | Inspect one report or check |
 | `--replay TOKEN` | `test` | Rerun one failing world |
-| `--cache`, `--cache-dir DIR`, `--no-cache` | `run`, `test`, `xray` | Keep results between runs. Off by default |
-| `--backend scalar\|soa\|jit`, `--jit` | `run`, `test`, `xray` | What runs the worlds. Same bytes |
+| `--cache`, `--cache-dir DIR`, `--no-cache` | `run`, `test`, `xray` | Persist results in SQLite between runs (off by default) |
+| `--backend scalar\|soa\|jit`, `--jit` | `run`, `test`, `xray` | Choose the world executor (identical bytes across all three) |
 
-Exit status is 0 for success, 1 for a model or test failure, 2 for a bad request or data. [Defaults](../../docs/defaults.md) lists the limits.
+Exit status is 0 for success, 1 for a model or test failure, and 2 for a bad request or data error. See [defaults](../../docs/defaults.md) for limits and defaults.
 
-## Presenting a model: Model Pages [v0-core]
+## Presenting a model: Model Pages
 
-Any `.omn` opens in the browser with a page made for it: verdict, shapes, odds, levers. When a person has to decide something, write `name.view.js` beside `name.omn` and say it properly. It is plain JavaScript with no build step.
+Any `.omn` opens in the browser with an auto-generated page of verdicts, distributions, odds, and levers. When an actual decision maker will read it, write `name.view.js` beside `name.omn` (plain JS, no build step):
 
-~~~js
+```js
 import { html, useState, Page, Verdict, Density, Cdf, Slider, Knob, Val, Levers, Assumptions, XrayPreview } from 'omen-ui';
 export const config = { title: 'Savings', labels: { average: 'On average', Growth: 'Mostly stocks', 'knob:Growth': 'Stocks in Growth' } };
 export default function View({ model }) {
@@ -92,43 +92,41 @@ export default function View({ model }) {
     <details class="appendix"><summary>Sources and structure</summary><${Assumptions} /><${XrayPreview} root="average" /></details>
   <//>`;
 }
-~~~
+```
 
-- **Order.** The question, the verdict, why, the shape of outcomes, what would change it, sources. Put the three to six assumptions that matter most in the rail.
-- **Names.** `root` and `policy` are names in the source. `knob` is a `let`, a match arm, a function that holds one unnamed guess, or `function.1` for the first of several. A wrong name shows the right ones on the page.
-- **More parts.** `Fan` for `(Date, number)` paths, `Simplex` for `simplex([...])` odds, `ScenarioPick`, and `Cdf mode="cdf"` for a `By<Date, _>`. Two rules over one outcome go in one `Verdict roots=${[...]}`.
-- **In code.** `model.stat(root, 'p50', { policy, stratum })`, `.prob(root, '>=', x, …)`, `.best(root)`, `.delta(root, a, b)`, `.knob(ref)`. They are null until the first run, so guard them. Draw your own SVG when the subject has a picture of its own, as in [the van page](../../examples/used_van.view.js).
+- **Order.** Lead with the question, then the verdict, why it comes out that way, the shape of outcomes, what would change the answer, and finally the sources. Put the three to six assumptions that matter most in the control rail.
+- **Names.** `root` and `policy` match names in the `.omn` source. `knob` can be a `let`, a match arm, a function holding a single unnamed guess, or `function.1` for the first of several. A typo shows the valid names right on the page.
+- **More components.** Use `Fan` for `(Date, number)` paths, `Simplex` for `simplex([...])` odds, `ScenarioPick` for scenario axes, and `Cdf mode="cdf"` for a `By<Date, _>` deadline. When two decision rules evaluate the same outcome, put both in one `Verdict roots=${[...]}`.
+- **In code.** `model.stat(root, 'p50', { policy, stratum })`, `.prob(root, '>=', x, …)`, `.best(root)`, `.delta(root, a, b)`, and `.knob(ref)` all return `null` until the first run completes, so guard them. Draw a custom SVG when the domain has a natural visual of its own, as in [the van page](../../examples/used_van.view.js).
 
-Never type a result into the prose. Use `Val` or `model`, and make any claim that an edit could falsify conditional. Never average over scenarios: name a `stratum` or show them side by side. Say when two rules disagree. A `Val` is underlined in the colour of the weakest thing it rests on, so do not restyle it.
+Never hard-code a simulated number into prose: always render it through `Val` or `model`, and keep any interpretive claim conditional on what the numbers actually say. Never average across scenarios (name a `stratum` or display them side by side), and call it out when two rules disagree. `Val` underlines numbers in the color of their weakest provenance standing, so leave its styling intact.
 
-Preview with `node ui/serve.mjs name.view.js` after `./ui/build.sh` (it reloads on save, only on this computer). Move every control, and fix every red box and console error. With `--wait` it exits when the reader presses "Send to agent", and prints what they changed, what moved and what they asked. The same text is in `name.feedback.md`, or in their clipboard from "Copy diff". Treat a changed assumption as the reader's view and ask before writing it into the model.
+Preview locally with `node ui/serve.mjs name.view.js` after `./ui/build.sh` (reloads on save, loopback only). Exercise every control and fix every red box or console error. With `--wait`, it exits when the reader clicks "Send to agent", printing what changed, what moved, and what they asked (also in `name.feedback.md`, or clipboard via "Copy diff"). Treat changed assumptions as the reader's view and ask before writing them into the model.
 
-## Repairs worth remembering [v0-core]
+## Repairs worth remembering
 
 | Symptom | Inspect |
 |---|---|
-| Incompatible key | Use one Uniform01 draw and compare different thresholds for a shared population. Index independent events by stable occurrence. |
-| Unweighted alternatives | Keep a table or choose a robust rule. A prior is a substantive input. |
-| Future information | Restrict the view, use an available predictive law or price a later decision separately. Mark oracle runs as benchmarks. |
-| Missing provenance | Cite a real source, fit a log, explain a guess or label a preference. Preserve uncertainty in control flow. |
-| Consumed lot | Construct inside the replay root and consume once per branch. |
-| Misleading median | Show non-completion by the horizon beside any completed-only summary. |
-| No theory in mind | `compare_actions` when nothing predicts the policy. E-POLICY means a linked shadow does, so ask which of CDT, EDT or FDT is meant. |
-| Partly known odds | Bound scenario weights with a sourced `credal` set and rank with `EAdmissible(C)`. Do not collapse the range into a prior. |
-| History in a table | `bootstrap_window` draws one block of whole rows, `bootstrap_blocks` a path of them. `xs[i]` needs a position proved in range, from a literal, `month(m) - 1` or `UniformIndex(xs)`. Use `get` otherwise. |
-| Balance over time | `scan` over `months(a, b)` with a record state, `S { ..s, cash: … }` for the changed fields. Report `map(path, \|s\| (s.month, s.cash))` for a fan of quantiles and sample worlds. |
-| Bad things come together | `let (a, b) = sample(k, GaussianCopula((law, law), [[1, r], [r, 1]]), latent)`. The correlation is a guess with a source and gets swept. |
-| A fan per action | `by_policy(P, path)` runs every candidate in the same worlds. Put `by_scenario` outside. Do not copy the report per action. |
-| What to learn first | EVPI rows exist for `EU`, `CVaR` and `MinimaxRegret`, by the criterion of the ranking. Zero under `CVaR` can be true: the input may not change the worst worlds. |
-| Counting seats, tons, MWh | Declare it: `unit Seat;`, `unit MWh = 1000 * kWh;`. Operators convert between scales, signatures do not: `convert(x, kWh)`. A price or exchange rate is a sourced value, `fact(42.USD, "…") / 1.MWh`, never a unit. |
-| Prior is not conjugate | `update` takes any law that fits the likelihood. Beta/Bernoulli, Gamma/Poisson, Normal/Normal and Categorical priors stay exact; other pairs need simulation. |
+| Incompatible key | Draw one `Uniform01()` and compare different thresholds for a shared population; index independent events by a stable occurrence ID. |
+| Unweighted alternatives | Keep a stratified table or pick a robust rule (`Maximin`, `MinimaxRegret`, `EAdmissible`). A prior is a substantive modeling input. |
+| Future information | Restrict the view, use an available predictive law, or price a later decision separately. Keep `oracle` runs labeled as benchmarks. |
+| Missing provenance | Cite a real source, fit a log, explain a guess, or label a preference. Preserve uncertainty through control flow. |
+| Consumed lot | Construct linear lots inside the replay root and consume them once per branch. |
+| Misleading median | Always show non-completion (`Pending`) mass alongside any completed-only summary. |
+| No theory in mind | Use `compare_actions` when nothing predicts the policy. `E-POLICY` means a linked `shadow` exists, so ask whether CDT, EDT, or FDT is intended. |
+| Partly known odds | Bound scenario weights with a sourced `credal` set and rank with `EAdmissible(C)` instead of collapsing the range into a single prior. |
+| History in a table | `bootstrap_window` draws one block of whole rows and `bootstrap_blocks` chains them. `xs[i]` needs a proved in-range index (a literal, `month(m) - 1`, or `UniformIndex(xs)`); otherwise use `get`. |
+| Balance over time | `scan` over `months(a, b)` with a record state (`S { ..s, cash: … }`), and report `map(path, \|s\| (s.month, s.cash))` for quantiles and sample worlds. |
+| Bad things come together | `let (a, b) = sample(k, GaussianCopula((law, law), [[1, r], [r, 1]]), latent)`. The correlation is a sourced guess and gets swept. |
+| A fan per action | `by_policy(P, path)` runs every candidate in the same worlds (put `by_scenario` outside). Do not duplicate the report per action. |
+| What to learn first | EVPI rows are computed for `EU`, `CVaR`, and `MinimaxRegret` under the ranking's own criterion. Zero under `CVaR` can be real if the input never changes the worst tail. |
+| Counting seats, tons, MWh | Declare `unit Seat;` or `unit MWh = 1000 * kWh;`. Operators convert between scales; signatures need `convert(x, kWh)`. Prices and exchange rates are sourced values (`fact(42.USD, "…") / 1.MWh`), never units. |
+| Prior is not conjugate | `update` accepts any law matching the likelihood. Beta/Bernoulli, Gamma/Poisson, Normal/Normal, and Categorical priors stay exact; other pairs run via simulation. |
 
-For theory changes use the [eight analytical games](../../tests/decision-theory/) and [composed models](../../tests/corpus/). For compiler changes find the owner in [invariants](../../docs/invariants.md) and follow the [workflow](../../docs/compiler-workflow.md). Add a failing canary, run local tests, then verify both targets, JSON, guide drift and all fixtures.
+For theory changes, check the [eight analytical games](../../tests/decision-theory/) and [composed models](../../tests/corpus/). For compiler changes, find the owning crate in [invariants](../../docs/invariants.md) and follow the [workflow](../../docs/compiler-workflow.md): add a failing canary, run local tests, then verify native + WASM targets, JSON schemas, doc drift, and all fixtures.
 
-## Optional analyses [v1-solver]
+## Interpreting evidence and proofs
 
-Use minimized replay only if failure identity is unchanged. Inspect research and reflection separately. Quote frontier brackets and statistical uncertainty. Keep original campaign evidence.
-
-## Proof claims [v2-research]
-
-Only call an impossibility proved when an exhaustive or certified backend reports complete support coverage. State the scope and assumptions.
+- Use minimized replay only when the failure identity stays unchanged, and keep original campaign evidence intact alongside any shrunk trace.
+- Keep `Research` (learnable uncertainty) and `Reflect` (preference thresholds) separate, and quote frontier brackets with their statistical uncertainty.
+- Only call an impossibility "proved" when an exhaustive or certified backend reports complete support coverage; always state the scope and assumptions.

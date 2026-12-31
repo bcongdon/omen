@@ -1,6 +1,6 @@
 # ADR 0001 — Decision theories and extensibility
 
-**Status** Proposed for Milestone 2 · 2026-12-29
+**Status** Accepted (Edition 0 built-ins implemented; Edition 1/2 custom hooks deferred) · 2026-12-29
 
 ## Decision
 
@@ -10,7 +10,7 @@ The distinction matters for a question like “What if I care twice as much abou
 
 ## Two operations behind one call
 
-[Core calculus](../spec/CORE_CALCULUS.md#kernel-v0-core) lowers `under(T, R, P, e)` to `handle Rank(R) in handle Compare(T,P) in e`. Preserve that split in MIR. Compare binds before the suspended model runs. Rank consumes its results. For each candidate table π and unweighted scenario s, the comparison defines a normalized outcome law Q(π,s) where support exists.
+[Core calculus](../spec/CORE_CALCULUS.md#kernel) lowers `under(T, R, P, e)` to `handle Rank(R) in handle Compare(T,P) in e`. Preserve that split in MIR. Compare binds before the suspended model runs. Rank consumes its results. For each candidate table π and unweighted scenario s, the comparison defines a normalized outcome law Q(π,s) where support exists.
 
 | Compare handler | What the runtime must control |
 |---|---|
@@ -18,7 +18,7 @@ The distinction matters for a question like “What if I care twice as much abou
 | EDT | Run the natural graph, condition within each view on the candidate action and reconstruct the original view mixture. Reject missing support before scoring. |
 | FDT | Replace the nominal PolicyId’s entire table before any linked Act or Shadow reads it, including earlier predictor reads. |
 
-These choices require verified site identity, access to the pre-intervention graph and control over replay. A payoff callback cannot recover the unchosen predictor state from a realized payoff. Running an arbitrary callback with that authority would also give it access to hidden values, continuation state and resource-bearing frames. The [intervention rules](../spec/STOCHASTIC_SEMANTICS.md#interventions-and-optimization-v0-core) deliberately restrict Edition 0 to one unconditional target Act and finite policy tables.
+These choices require verified site identity, access to the pre-intervention graph and control over replay. A payoff callback cannot recover the unchosen predictor state from a realized payoff. Running an arbitrary callback with that authority would also give it access to hidden values, continuation state and resource-bearing frames. The [intervention rules](../spec/STOCHASTIC_SEMANTICS.md#interventions-and-optimization) deliberately restrict Edition 0 to one unconditional target Act and finite policy tables.
 
 **Milestone 2 boundary.** Have `omen-types` validate the two descriptors separately, including effect discharge, legal views, score units and remaining scenario axes. Have `omen-mir` retain them as distinct typed descriptors with policy and site IDs, source dependencies and replay requirements. Have `omen-infer` construct the candidate laws and apply the ranker. This is a semantic interface. EU can stream sums without allocating a table of every world. Keep the VM independent of host callbacks.
 

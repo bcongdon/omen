@@ -1,6 +1,6 @@
 # ADR 0008 — Deterministic execution, SQLite reuse, batched worlds and native JIT
 
-**Proposed · 2026-12-30 · Edition 0.** Based on M3 at `c6bb68f` and both post-M3 audits. Reconcile with M3.5 and establish its scalar oracle before implementation. The proposal itself changed no running engine. It refines [ADR 0007](0007-m3-runtime-contracts.md), [stochastic semantics](../spec/STOCHASTIC_SEMANTICS.md) and the [host ABI](../spec/HOST_ABI.md).
+**Accepted and implemented · 2026-12-30 · Edition 0.** Originally drafted against M3 at `c6bb68f`; §1–§4 have landed as summarized below (the JIT remains opt-in). It refines [ADR 0007](0007-m3-runtime-contracts.md), [stochastic semantics](../spec/STOCHASTIC_SEMANTICS.md) and the [host ABI](../spec/HOST_ABI.md).
 
 ### Status of the parts
 
@@ -90,7 +90,7 @@ The practical test is a change to `grid_fee` in [power_contract_composed](../../
 
 ### Freeze AR(1) XOF version 1
 
-[`Machine::walk`](../../crates/omen-vm/src/machine.rs) hashes the full address with `(key, start, tick)` and subcounter zero on every missing day. Use the following exact input instead. Concatenation has no implicit framing or terminator. `S`, `I`, `D`, `K` and `Tuple` use [rule 3](../spec/STOCHASTIC_SEMANTICS.md#worlds-keys-and-reproducibility-v0-core) tags, lengths and little-endian payloads. `namespace` is the existing canonical code namespace. `K` uses the site's declared key type.
+[`Machine::walk`](../../crates/omen-vm/src/machine.rs) hashes the full address with `(key, start, tick)` and subcounter zero on every missing day. Use the following exact input instead. Concatenation has no implicit framing or terminator. `S`, `I`, `D`, `K` and `Tuple` use [rule 3](../spec/STOCHASTIC_SEMANTICS.md#worlds-keys-and-reproducibility) tags, lengths and little-endian payloads. `namespace` is the existing canonical code namespace. `K` uses the site's declared key type.
 
 ~~~text
 P = ASCII("omen/ar1-xof/1") || LE64(seed) || S("sample") || I(world)
@@ -132,7 +132,7 @@ Land the spec, version checks and vectors in one isolated change. Preserve a v0 
 
 ### Host boundary and trust
 
-Follow the [Blood precedent](../spec/HOST_ABI.md#design-references-v0-core) of naming immutable work by its inputs. Add native-only `omen-cache` as a dependency of the CLI behind a Cargo feature. To respect the host ABI's no-implicit-writes rule, make disk use explicit. `--cache` selects `~/.cache/omen/store.sqlite`, `--cache-dir DIR` selects `DIR/store.sqlite` and enables caching, and `--no-cache` bypasses opening, reading, creating and updating the store. Reject conflicting selectors. Default to off without opt-in. A persistent native editor can opt in once. These are native driver options only. Update CLI guidance at implementation. WASM uses an empty store stub, no SQLite dependency, filesystem, host imports or new JSON keys.
+Follow the [Blood precedent](../spec/HOST_ABI.md#design-references) of naming immutable work by its inputs. Add native-only `omen-cache` as a dependency of the CLI behind a Cargo feature. To respect the host ABI's no-implicit-writes rule, make disk use explicit. `--cache` selects `~/.cache/omen/store.sqlite`, `--cache-dir DIR` selects `DIR/store.sqlite` and enables caching, and `--no-cache` bypasses opening, reading, creating and updating the store. Reject conflicting selectors. Default to off without opt-in. A persistent native editor can opt in once. These are native driver options only. Update CLI guidance at implementation. WASM uses an empty store stub, no SQLite dependency, filesystem, host imports or new JSON keys.
 
 The driver resolves and checks source paths, loads candidate entries by key, and passes **immutable bytes or decoded input tables** into portable phases. Split preparation at compilation, validated binding, fit planning and world planning. Enumerate statically identifiable calls and arguments there. A dynamic lookup absent from the prepared index is an in-memory miss. Collect bounded successful outputs for publication after evaluation. No callback from inside a world can read a file, query a clock, run SQL, fetch a URI or observe a hit. Do not expose timing or cache state to model code.
 
